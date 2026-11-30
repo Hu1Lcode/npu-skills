@@ -33,7 +33,8 @@ metadata:
 - `<out_dir>/agent/experience_recall.json` 或 `$NPU_TUNE_EXPERIENCE_DIR`（可选，独立调用时由 Step 0 召回 `device` 类环境/计时经验）。
 
 ### Standardized Outputs
-- `<out_dir>/baseline.json`：3 次独立任务耗时、各阶段耗时与占比、抖动统计；
+- `<out_dir>/baseline_report.md`：**阶段可读分析报告**（含 3 次独立任务明细、抖动门禁结论、各阶段耗时与占比表、DiT 单步/训练步时及主要耗时瓶颈观察）；
+- `<out_dir>/baseline.json`：3 次独立任务耗时、各阶段耗时与占比、抖动统计（机器可读）；
 - `<out_dir>/artifacts/baseline_stats.json`：抖动门禁校验结果；
 - `<out_dir>/artifacts/probes.patch`：默认关闭（`NPU_TUNE_PROBE=1` 开启）的分段打点补丁，测完后源码还原。
 
@@ -51,7 +52,7 @@ metadata:
    - **推理口径**：固定 denoise steps 在 **10 步左右**；至少拆分 `prompt_encode`、`image_encode`（如有）、`dit_denoise`、`vae_decode`；额外记录 **DiT 单步时间（5 步预热后）**；推理仅报时间指标，不报 P50/P99/吞吐。
    - **训练口径**：不报 E2E；`s/step`、P50/P99、吞吐直接读取完整训练日志；打点仅用于单步内阶段拆解（`dataloader` / `forward` / `backward` / `optimizer` / `zero_grad`）。
 4. **Validate jitter threshold（抖动有效性校验）**：运行 `scripts/baseline_stats.py` 校验 `抖动 = (max - min) / median * 100% <= 10%`。超限说明存在抢卡、降频或环境噪声，必须排查后重测。
-5. **Export results and restore code（输出并还原打点）**：写入 `<out_dir>/baseline.json` 与阶段占比表，测完后还原工作区中的 probe 改动。
+5. **Export results and restore code（输出并还原打点）**：写入 `<out_dir>/baseline.json` 并生成人类可读的 `<out_dir>/baseline_report.md`（含 3 轮表格、抖动校验、各阶段耗时占比与关键瓶颈结论），测完后还原工作区中的 probe 改动。
 
 ## Available Scripts
 

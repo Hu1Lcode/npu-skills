@@ -34,7 +34,8 @@ metadata:
 - `<out_dir>/agent/experience_recall.json` 或 `$NPU_TUNE_EXPERIENCE_DIR`（可选，独立调用时由 Step 0 召回精度坑点与算子 caveat 经验）。
 
 ### Standardized Outputs
-- `<out_dir>/artifacts/precision/precision_report.json`（或用户指定的 `--json` 路径）：包含 `pass`、`cosine`、`max_abs_diff`、`mean_abs_diff`、`rel_l2`（图像/视频另含 `psnr`、`ssim`）；
+- `<out_dir>/precision_report.md`：**阶段可读分析报告**（含 PASS/FAIL 结论、对齐条件、cosine/max_abs_diff/rel_l2/PSNR/SSIM 对比表，以及未达标时的逐层偏差轨迹与根因分析）；
+- `<out_dir>/artifacts/precision/precision_report.json`（或用户指定的 `--json` 路径）：结构化指标数据（机器可读）；
 - 逐层排查模式下：首个异常层报告（层名、输入/输出 cosine 与误差变化轨迹）。
 
 ## Instructions
@@ -51,7 +52,7 @@ metadata:
 4. **未达标时逐层定位**：
    - 若 `cosine < 0.999` 或出现明显视觉/数值异常，按 `references/precision-validation.md` 注册 forward hook 导出关键模块输出；
    - 按执行顺序逐层运行 `scripts/compare_outputs.py`，定位首个 `cosine` 显著下跌的层，检查 dtype 转换、融合算子累加精度、mask/layout 差异。
-5. **输出结论**：写入结构化 JSON 报告与结论摘要（`PASS` / `FAIL` + 关键指标 + 异常层定位）。
+5. **输出结论**：写入 JSON 数据并生成人类可读的 `<out_dir>/precision_report.md`（含 `PASS`/`FAIL` 结论、指标对比表、训练曲线观察与异常层定位）。
 
 ## Available Scripts
 

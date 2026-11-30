@@ -30,12 +30,12 @@ flowchart LR
 
 | 类型 | Skill | 对应阶段 | 最小输入（单点可用） | 规范化输出 | 典型独立场景 |
 | --- | --- | --- | --- | --- | --- |
-| **SOP 总控** | [`npu-model-tuning`](./skills/npu-model-tuning/SKILL.md) | P0–P8 编排 | 代码目录 + 启动脚本 | `final_report.md`、`patches/`、`agent/` | 端到端全流程调优（含 P0 建档、P6 安全红线、P7 栈验、P8 报告与经验库） |
+| **SOP 总控** | [`npu-model-tuning`](./skills/npu-model-tuning/SKILL.md) | P0–P8 编排 | 代码目录 + 启动脚本 | `env_intake_report.md`、`stack_verification.md`、`final_report.md`、`patches/` | 端到端全流程调优（含 P0 建档、P6 安全红线、P7 栈验、P8 报告与经验库） |
 | **子 Skill** | [`npu-pipeline-analysis`](./skills/npu-pipeline-analysis/SKILL.md) | P1 | 代码目录 + 启动脚本 | `pipeline_breakdown.md` | 纯静态分析调用链、定位模型与算子 `file:line`、画 Mermaid 与打点位（无需 NPU） |
-| **子 Skill** | [`npu-baseline-benchmark`](./skills/npu-baseline-benchmark/SKILL.md) | P2 | 代码目录 + 启动脚本 | `baseline.json`、`artifacts/probes.patch` | 注入可开关同步打点、跑 3 次独立基线并校验抖动 `<= 10%` |
+| **子 Skill** | [`npu-baseline-benchmark`](./skills/npu-baseline-benchmark/SKILL.md) | P2 | 代码目录 + 启动脚本 | `baseline_report.md`、`baseline.json`、`artifacts/probes.patch` | 注入可开关同步打点、跑 3 次独立基线并校验抖动 `<= 10%` |
 | **子 Skill** | [`npu-profiling`](./skills/npu-profiling/SKILL.md) | P4 | 已有 `prof/` **或** 代码+启动脚本 | `prof/`、`artifacts/npu_smi.csv`、`profiling_analysis.md` | 采集 `torch_npu.profiler` + `npu-smi`，或直接分析已有 trace 定位 AICPU/HCCL/Hostbound |
 | **子 Skill** | [`npu-op-optimize`](./skills/npu-op-optimize/SKILL.md) | P3 + P5 | 代码目录 + 启动脚本 | `artifacts/fusion_ops.json`、`optimization_ledger.md`、`invasive_candidates.md` | 扫描本机可用 `npu_*` 融合算子、单变量实施无侵入优化、按预期收益排序侵入性清单 |
-| **子 Skill** | [`npu-precision-compare`](./skills/npu-precision-compare/SKILL.md) | P7 / 独立 | 参考 vs 候选输出（文件/目录） | `artifacts/precision/precision_report.json` | 日常张量/图像/视频输出级精度对齐（`cosine >= 0.999` + PSNR/SSIM）与 forward hook 逐层定位 |
+| **子 Skill** | [`npu-precision-compare`](./skills/npu-precision-compare/SKILL.md) | P7 / 独立 | 参考 vs 候选输出（文件/目录） | `precision_report.md`、`artifacts/precision/precision_report.json` | 日常张量/图像/视频输出级精度对齐（`cosine >= 0.999` + PSNR/SSIM）与 forward hook 逐层定位 |
 
 > **适用范围**：DiT 视频/图像生成模型（`text_encoder` → `DiT` → `VAE`）与 cosmos 类 World Model 的推理和训练。当前不覆盖 VLA / 机器人策略模型、单个 AscendC 算子底层开发、或尚未在 NPU 上跑通模型的深度迁移适配。
 

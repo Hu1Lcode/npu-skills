@@ -40,6 +40,7 @@ metadata:
 ### Standardized Outputs
 所有产物写入目标代码目录下的 `perf_reports/<YYYYMMDD>/`（以下简称 `<out_dir>`，绝不写进技能目录）：
 - 核心交付：`<out_dir>/final_report.md`（固定 8 节，模板见 `references/report-template.md`）、`<out_dir>/patches/001-*.patch`、`<out_dir>/patches/all.patch`、`<out_dir>/patches/index.json`、`<out_dir>/patches/stack_verify.json`；
+- **每阶段可读 MD 文档**：`<out_dir>/env_intake_report.md`（P0）、`<out_dir>/pipeline_breakdown.md`（P1）、`<out_dir>/baseline_report.md`（P2）、`<out_dir>/profiling_analysis.md`（P4）、`<out_dir>/optimization_ledger.md` 与 `<out_dir>/invasive_candidates.md`（P3/P5）、`<out_dir>/precision_report.md` 与 `<out_dir>/stack_verification.md`（P7）、`<out_dir>/final_report.md`（P8）；
 - 中间契约：`<out_dir>/artifacts/env_info.json`、`<out_dir>/artifacts/model_info.json`、`<out_dir>/pipeline_breakdown.md`、`<out_dir>/baseline.json`、`<out_dir>/prof/`、`<out_dir>/profiling_analysis.md`、`<out_dir>/optimization_ledger.md`、`<out_dir>/invasive_candidates.md`、`<out_dir>/artifacts/precision/`、`<out_dir>/agent/`。
 
 ## Instructions
@@ -59,7 +60,8 @@ metadata:
    - 按 `assets/model-info-template.json` 记录 `<out_dir>/artifacts/model_info.json`（未知字段填 `"unknown"`，禁止编造）；
    - 运行 `scripts/experience.py search` 召回历史经验写入 `<out_dir>/agent/experience_recall.json`（经验库位于 `assets/experience/`，仅作假设，须实测验证）；
    - 建立安全工作区：git 仓库新建 `npu-tuning/<YYYYMMDD>` 分支；非 git 仓库将源码完整备份至 `<out_dir>/backup_src/`（排除 `perf_reports/`）；
-   - 确认并跑通 `smoke` 与 `full` 命令，固化步数、warmup 与精度口径。
+   - 确认并跑通 `smoke` 与 `full` 命令，固化步数、warmup 与精度口径；
+   - 汇总输出可读文档 `<out_dir>/env_intake_report.md` 供用户审阅。
 2. **P1 调用链拆解** → 委派 `npu-pipeline-analysis`，产出 `<out_dir>/pipeline_breakdown.md`（含模型定义与算子 `file:line` 映射 + Mermaid 图）。
 3. **P2 分段打点基线** → 委派 `npu-baseline-benchmark`，产出 3 次有效基线（抖动 `<= 10%`）`<out_dir>/baseline.json` 与 `<out_dir>/artifacts/probes.patch`（测完还原打点）。
 4. **P3 Warm-start & P4 Profiling 诊断**
@@ -72,7 +74,8 @@ metadata:
    - 最终交付代码与 patch 严禁残留打点代码（`StageTimer` / `NPU_TUNE_PROBE`）。
 7. **P7 全栈集成复测与精度验收**
    - 运行 `scripts/verify_stack.py` 在临时 worktree 按顺序叠加所有 patch 并验证可应用性与 smoke/full；
-   - 叠加全部固化优化后，关闭打点按 P2 同口径复测最终权威性能，并调用 `npu-precision-compare` 完成最终输出精度验收与开关关闭回归检查。
+   - 叠加全部固化优化后，关闭打点按 P2 同口径复测最终权威性能，并调用 `npu-precision-compare` 完成最终输出精度验收与开关关闭回归检查；
+   - 汇总输出可读文档 `<out_dir>/stack_verification.md`（逐 patch 状态、全栈复测对比表与回归结论）。
 8. **P8 报告 · Patch 导出 · 经验沉淀（本 SOP 直接执行）**
    - 运行 `scripts/make_patches.py` 导出 `<out_dir>/patches/001-*.patch`、`<out_dir>/all.patch` 与 `<out_dir>/index.json`；
    - 严格按 `references/report-template.md` 固定 8 节结构编写 `<out_dir>/final_report.md`；
