@@ -1,23 +1,140 @@
 # npu-skills
 
-Ascend NPU 模型性能调优与精度对齐的模块化 Agent Skills 集合（**1 个 SOP 总控 + 5 个独立子 Skill**）。
+面向 **Huawei Ascend NPU**（PyTorch / `torch_npu`）的模块化 Agent Skills 套件，覆盖 **DiT 类生成模型**与 **cosmos 类 World Model（推理与训练）**的端到端性能调优、分段性能拆解、Profiling 瓶颈诊断、融合算子优化与精度对齐。
 
-每个子 Skill 均具备规范化的输入/输出契约（详见 [docs/artifact-contracts.md](./docs/artifact-contracts.md)），既可以通过总控 SOP 端到端完成全流程调优，也可以按需单独或局部组合调用任意子阶段。
+项目采用 **「1 个 SOP 总控 + 5 个独立子 Skill」** 架构：
+
+- **端到端 SOP**：直接调用总控 `npu-model-tuning`，自动编排 P0 → P8 全流程（支持多 Agent 协作与单 Agent 降级），交付固定 8 节报告与可回放 patch。
+- **按需局部组合**：每个子 Skill 均具备规范化的输入/输出契约（见 [docs/artifact-contracts.md](./docs/artifact-contracts.md)），可单独或自由串联调用——例如**只做调用链分析 + 分段性能拆解**而不进入 profiling 与调优，或**单独做日常精度对齐**。
+- **质量与安全门禁**：全部 6 个 Skill 均通过 [NVIDIA/SkillEvaluator](https://github.com/NVIDIA/SkillEvaluator) Tier 1 全量检查（11/11 PASS、Quality 100/100 Grade A、6 大 Agent Harness 全兼容）。
+
+---
+
+## 架构与数据流
+
+所有阶段通过目标代码目录下的 `<repo>/perf_reports/<YYYYMMDD>/`（简称 `<out_dir>`）交换标准化产物，实现 SOP 串联与子 Skill 独立运行的无缝解耦：
+
+```mermaid
+flowchart LR
+    P0["SOP P0<br/>环境自检 · 模型建档 · 经验召回"] --> P1["npu-pipeline-analysis<br/>P1 调用链拆解"]
+    P1 -->|pipeline_breakdown.md| P2["npu-baseline-benchmark<br/>P2 分段打点 · 3次基线"]
+    P2 -->|baseline.json| P4["npu-profiling<br/>P4 Profiling 采集与诊断"]
+    P4 -->|profiling_analysis.md| P5["npu-op-optimize<br/>P3/P5 无侵入优化 · 侵入清单"]
+    P5 -->|候选改动| P7["npu-precision-compare<br/>精度对齐 · 逐层排查"]
+    P7 -->|precision_report.json| P8["SOP P7/P8<br/>栈集成验证 · 8节报告 · Patch · 经验沉淀"]
+```
+
+---
 
 ## Skills 总览
 
-| 类型 | Skill | 对应阶段 | 说明 |
-|---|---|---|---|
-| **SOP 总控** | [`npu-model-tuning`](./skills/npu-model-tuning/SKILL.md) | P0–P8 编排 | Ascend NPU 上 DiT / World Model 端到端性能调优 SOP：P0 环境与模型建档、经验召回、多 Agent / 单 Agent 串联 5 个子 Skill、P7 全栈集成验证、P8 固定 8 节报告与 patch 导出。 |
-| **子 Skill** | [`npu-pipeline-analysis`](./skills/npu-pipeline-analysis/SKILL.md) | P1 | 纯静态调用链拆解：定位入口 → Pipeline → 模型组件与算子 `file:line`，产出 `pipeline_breakdown.md`（含 Mermaid 与打点位）。 |
-| **子 Skill** | [`npu-baseline-benchmark`](./skills/npu-baseline-benchmark/SKILL.md) | P2 | 可开关同步分段打点（`NPU_TUNE_PROBE=1`）与 3 次独立基线测量（抖动 ≤ 10% 门禁），产出 `baseline.json` 与 `probes.patch`。 |
-| **子 Skill** | [`npu-profiling`](./skills/npu-profiling/SKILL.md) | P4 | `torch_npu.profiler` 采集与 `npu-smi` 遥测，或直接分析已有 `prof/` 目录，输出瓶颈分型、热点算子与 `profiling_analysis.md`。 |
-| **子 Skill** | [`npu-op-optimize`](./skills/npu-op-optimize/SKILL.md) | P3 + P5 | 本机 `torch_npu` 融合算子扫描、无侵入环境变量/算子单变量优化迭代，以及按预期收益降序排列的 `invasive_candidates.md`。 |
-| **子 Skill** | [`npu-precision-compare`](./skills/npu-precision-compare/SKILL.md) | P7 / 独立 | 张量/图像/视频输出级精度对比（主判据 `cosine >= 0.999` + PSNR/SSIM）与未达标时的 forward hook 逐层对齐排查。 |
+| 类型 | Skill | 对应阶段 | 最小输入（单点可用） | 规范化输出 | 典型独立场景 |
+| --- | --- | --- | --- | --- | --- |
+| **SOP 总控** | [`npu-model-tuning`](./skills/npu-model-tuning/SKILL.md) | P0–P8 编排 | 代码目录 + 启动脚本 | `final_report.md`、`patches/`、`agent/` | 端到端全流程调优（含 P0 建档、P6 安全红线、P7 栈验、P8 报告与经验库） |
+| **子 Skill** | [`npu-pipeline-analysis`](./skills/npu-pipeline-analysis/SKILL.md) | P1 | 代码目录 + 启动脚本 | `pipeline_breakdown.md` | 纯静态分析调用链、定位模型与算子 `file:line`、画 Mermaid 与打点位（无需 NPU） |
+| **子 Skill** | [`npu-baseline-benchmark`](./skills/npu-baseline-benchmark/SKILL.md) | P2 | 代码目录 + 启动脚本 | `baseline.json`、`artifacts/probes.patch` | 注入可开关同步打点、跑 3 次独立基线并校验抖动 `<= 10%` |
+| **子 Skill** | [`npu-profiling`](./skills/npu-profiling/SKILL.md) | P4 | 已有 `prof/` **或** 代码+启动脚本 | `prof/`、`artifacts/npu_smi.csv`、`profiling_analysis.md` | 采集 `torch_npu.profiler` + `npu-smi`，或直接分析已有 trace 定位 AICPU/HCCL/Hostbound |
+| **子 Skill** | [`npu-op-optimize`](./skills/npu-op-optimize/SKILL.md) | P3 + P5 | 代码目录 + 启动脚本 | `artifacts/fusion_ops.json`、`optimization_ledger.md`、`invasive_candidates.md` | 扫描本机可用 `npu_*` 融合算子、单变量实施无侵入优化、按预期收益排序侵入性清单 |
+| **子 Skill** | [`npu-precision-compare`](./skills/npu-precision-compare/SKILL.md) | P7 / 独立 | 参考 vs 候选输出（文件/目录） | `artifacts/precision/precision_report.json` | 日常张量/图像/视频输出级精度对齐（`cosine >= 0.999` + PSNR/SSIM）与 forward hook 逐层定位 |
 
-## 常用组合模式
+> **适用范围**：DiT 视频/图像生成模型（`text_encoder` → `DiT` → `VAE`）与 cosmos 类 World Model 的推理和训练。当前不覆盖 VLA / 机器人策略模型、单个 AscendC 算子底层开发、或尚未在 NPU 上跑通模型的深度迁移适配。
 
-- **端到端调优**：直接触发 `npu-model-tuning`（自动串联 P0 → P8）。
-- **仅做调用链分析 + 性能拆解**：顺序调用 `npu-pipeline-analysis` → `npu-baseline-benchmark`。
-- **仅做 Profiling 诊断**：直接调用 `npu-profiling`（支持传入已有 `prof/` 目录）。
-- **仅做日常精度对齐**：直接调用 `npu-precision-compare`（支持 `.pt/.pth/.npy`、图像、视频与逐层 dump）。
+---
+
+## 快速安装
+
+克隆仓库后，将 `skills/` 下的目录软链到对应 Agent 的技能目录即可（支持 Claude Code、Codex、OpenCode、Copilot CLI、Hermes、OpenClaw 等）：
+
+```bash
+git clone https://github.com/Hu1Lcode/npu-skills.git
+cd npu-skills
+
+# 一键安装全部 6 个 Skill 到 Claude Code（Codex 改为 ~/.codex/skills）
+mkdir -p ~/.claude/skills
+for s in skills/*; do
+  ln -sfn "$(pwd)/$s" ~/.claude/skills/"$(basename "$s")"
+done
+```
+
+如果只需要单独使用某几个子 Skill（例如只装精度对比与 Profiling 诊断）：
+
+```bash
+ln -sfn "$(pwd)/skills/npu-precision-compare" ~/.claude/skills/npu-precision-compare
+ln -sfn "$(pwd)/skills/npu-profiling" ~/.claude/skills/npu-profiling
+```
+
+---
+
+## 典型使用方式
+
+### 1. 端到端全流程调优（SOP 模式）
+> 「帮我用 `npu-model-tuning` 对 `/path/to/model` 做端到端性能调优，启动脚本是 `scripts/run_infer.sh`，输出完整报告和 patch。」
+
+### 2. 只做调用链分析 + 分段性能拆解（局部组合）
+> 「只对 `/path/to/model`（启动脚本 `scripts/run_infer.sh`）做调用链拆解和 3 次基线性能拆解，不需要采集 profiling 和改代码优化。」
+- 自动按顺序执行：`npu-pipeline-analysis` → `npu-baseline-benchmark`，交付 `pipeline_breakdown.md` 与 `baseline.json`。
+
+### 3. 直接分析已有 Profiling 数据
+> 「帮我分析 `/path/to/prof_dir` 这份 `torch_npu.profiler` 数据，定位主要瓶颈并给出优化方向。」
+- 触发 `npu-profiling`，直接产出 `profiling_analysis.md`。
+
+### 4. 日常精度对齐与逐层排查
+> 「帮我对比 `ref_out.pt` 和 `npu_out.pt` 的精度，如果 `cosine < 0.999`，用 forward hook 定位首个出现偏差的层。」
+- 触发 `npu-precision-compare`，输出量化对比报告与异常层定位。
+
+---
+
+## 仓库结构
+
+```text
+npu-skills/
+├── README.md
+├── docs/
+│   └── artifact-contracts.md              # 阶段间统一目录与 JSON/MD 产物契约
+└── skills/
+    ├── npu-model-tuning/                  # [SOP 总控] 编排、多 Agent 协作、8 节报告、经验库
+    │   ├── SKILL.md
+    │   ├── assets/                        # model-info 模板与 experience/*.jsonl 经验库
+    │   ├── references/                    # multi-agent-workflow.md, report-template.md
+    │   └── scripts/                       # env_check.py, check_cards.py, experience.py, verify_stack.py, make_patches.py
+    ├── npu-pipeline-analysis/             # [P1] 调用链拆解与模型定义映射
+    │   ├── SKILL.md
+    │   └── references/                    # pipeline-analysis.md
+    ├── npu-baseline-benchmark/            # [P2] 分段打点与 3 次基线抖动校验
+    │   ├── SKILL.md
+    │   ├── references/                    # instrumentation.md
+    │   └── scripts/                       # stage_timer.py, baseline_stats.py, check_cards.py
+    ├── npu-profiling/                     # [P4] Profiling 采集与瓶颈诊断
+    │   ├── SKILL.md
+    │   ├── references/                    # profiling-recipes.md, profiling-analysis.md, diagnosis-playbook.md
+    │   └── scripts/                       # profile_summary.py, npu_monitor.py
+    ├── npu-op-optimize/                   # [P3+P5] 融合算子/环境变量优化与侵入清单
+    │   ├── SKILL.md
+    │   ├── assets/                        # env.default.sh, invasive-candidates-template.md
+    │   ├── references/                    # warmstart-defaults.md, fusion-op-catalog.md, optimization-loop.md, inference/training playbooks
+    │   └── scripts/                       # scan_fusion_ops.py
+    └── npu-precision-compare/             # [P7/独立] 输出级精度对比与逐层排查
+        ├── SKILL.md
+        ├── references/                    # precision-validation.md
+        └── scripts/                       # compare_outputs.py
+```
+
+---
+
+## 质量校验（SkillEvaluator）
+
+修改任意 Skill 后，建议使用 [NVIDIA/SkillEvaluator](https://github.com/NVIDIA/SkillEvaluator) 跑一遍零门槛 Tier 1 静态校验（无需 API Key）：
+
+```bash
+for s in skills/*; do
+  echo "=== $s ==="
+  uvx skillevaluator tier1 "$s" --no-llm
+done
+```
+
+---
+
+## 贡献与维护
+
+- 新增或调整阶段产物时，请同步更新 [docs/artifact-contracts.md](./docs/artifact-contracts.md)。
+- 经验库位于 `skills/npu-model-tuning/assets/experience/`（可通过环境变量 `NPU_TUNE_EXPERIENCE_DIR` 覆盖），沉淀经验时请确保附带实测证据与适用版本，且不包含私有路径或密钥。
