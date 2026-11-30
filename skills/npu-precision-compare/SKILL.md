@@ -31,6 +31,8 @@ metadata:
 - `<out_dir>/pipeline_breakdown.md`（逐层排查时快速确定需要挂载 hook 的关键模块）；
 - 自定义精度阈值（默认主判据 `cosine >= 0.999`）。
 
+- `<out_dir>/agent/experience_recall.json` 或 `$NPU_TUNE_EXPERIENCE_DIR`（可选，独立调用时由 Step 0 召回精度坑点与算子 caveat 经验）。
+
 ### Standardized Outputs
 - `<out_dir>/artifacts/precision/precision_report.json`（或用户指定的 `--json` 路径）：包含 `pass`、`cosine`、`max_abs_diff`、`mean_abs_diff`、`rel_l2`（图像/视频另含 `psnr`、`ssim`）；
 - 逐层排查模式下：首个异常层报告（层名、输入/输出 cosine 与误差变化轨迹）。
@@ -39,6 +41,7 @@ metadata:
 
 详细精度判据、训练监控口径与逐层 hook 方法请先阅读 `references/precision-validation.md`。
 
+0. **Recall prior experience（Step 0 · 经验召回）**：若上游已生成 `<out_dir>/agent/experience_recall.json` 则直接复用；独立调用时，优先检索 `$NPU_TUNE_EXPERIENCE_DIR` 或同级 `<skills_root>/npu-model-tuning/assets/experience/`（执行 `python <skills_root>/npu-model-tuning/scripts/experience.py search --query "<精度/cosine/融合算子/模型>"`），重点参考历史算子舍入误差、dtype 降级与精度对齐坑点；未找到经验库则跳过不阻塞。
 1. **统一对齐前置条件**：确保 reference 与 candidate 使用**相同随机种子、相同输入样本、相同步数与配置**；训练精度比对使用固定数据 batch。
 2. **执行输出级对比**：
    - 运行 `scripts/compare_outputs.py <ref> <cand> --json <out_json>`；

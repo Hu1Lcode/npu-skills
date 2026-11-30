@@ -38,6 +38,8 @@
 | `npu-op-optimize` | 代码目录 + 启动脚本 | `<out_dir>/profiling_analysis.md`、`<out_dir>/pipeline_breakdown.md`、`<out_dir>/baseline.json` | `<out_dir>/artifacts/fusion_ops.json`、`<out_dir>/artifacts/env.applied.sh`、`<out_dir>/optimization_ledger.md`、`<out_dir>/invasive_candidates.md` |
 | `npu-precision-compare` | 参考输出 vs 候选输出（文件/目录）**或** 两组运行命令 | `<out_dir>/pipeline_breakdown.md` | `<out_dir>/artifacts/precision/precision_report.json`（及可选逐层 dump） |
 
+> **Step 0 经验召回约定**：所有 5 个子 Skill 均支持在执行前通过 Step 0 检索经验库——在 SOP 模式下直接复用 `<out_dir>/agent/experience_recall.json`；独立调用时自动查询 `$NPU_TUNE_EXPERIENCE_DIR` 或同级 `npu-model-tuning/assets/experience/`，未找到则优雅跳过不阻塞。
+
 ## 3. 关键 JSON Schema 约定
 
 ### `baseline.json`

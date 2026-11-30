@@ -31,6 +31,8 @@ metadata:
 - `<out_dir>/pipeline_breakdown.md`（用于精准定位替换点 `file:line`）；
 - `<out_dir>/baseline.json`（作为同口径性能对比基线）。
 
+- `<out_dir>/agent/experience_recall.json` 或 `$NPU_TUNE_EXPERIENCE_DIR`（可选，独立调用时由 Step 0 召回 `optimization`/`device` 类调优经验）。
+
 ### Standardized Outputs
 - `<out_dir>/artifacts/fusion_ops.json`：当前环境实际导出的 `npu_*` 融合算子清单（含签名与说明）；
 - `<out_dir>/artifacts/env.applied.sh`：已固化的环境变量脚本（可 `source`）；
@@ -45,6 +47,7 @@ metadata:
 - 迭代与台账：`references/optimization-loop.md`
 - 场景候选池：`references/inference-optimization-playbook.md`（推理）或 `references/training-optimization-playbook.md`（训练）
 
+0. **Recall prior experience（Step 0 · 经验召回）**：若上游已生成 `<out_dir>/agent/experience_recall.json` 则直接复用；独立调用时，优先检索 `$NPU_TUNE_EXPERIENCE_DIR` 或同级 `<skills_root>/npu-model-tuning/assets/experience/`（执行 `python <skills_root>/npu-model-tuning/scripts/experience.py search --category optimization --query "<算子/模型/框架>"`），重点参考历史融合算子收益、精度 caveat 与环境变量经验（采用时在台账标注 `experience_id`）；未找到经验库则跳过不阻塞。
 1. **扫描本机融合算子能力**：运行 `scripts/scan_fusion_ops.py --detail --json <out_dir>/artifacts/fusion_ops.json`，严禁照抄文档而不校验当前 `torch_npu` 版本导出接口。
 2. **Warm-start 接入与环境变量组**：
    - 检查入口是否已导入 `torch_npu` / `transfer_to_npu`；

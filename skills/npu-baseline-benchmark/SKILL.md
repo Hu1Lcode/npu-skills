@@ -30,6 +30,8 @@ metadata:
 ### Optional Inputs
 - `<out_dir>/pipeline_breakdown.md`（若存在，直接按其中标注的 `T1`/`T2`… 打点位插入计时器；若不存在，先快速定位主循环与核心阶段边界）。
 
+- `<out_dir>/agent/experience_recall.json` 或 `$NPU_TUNE_EXPERIENCE_DIR`（可选，独立调用时由 Step 0 召回 `device` 类环境/计时经验）。
+
 ### Standardized Outputs
 - `<out_dir>/baseline.json`：3 次独立任务耗时、各阶段耗时与占比、抖动统计；
 - `<out_dir>/artifacts/baseline_stats.json`：抖动门禁校验结果；
@@ -39,6 +41,7 @@ metadata:
 
 详细计时口径与打点规范请先阅读 `references/instrumentation.md`。
 
+0. **Recall prior experience（Step 0 · 经验召回）**：若上游已生成 `<out_dir>/agent/experience_recall.json` 则直接复用；独立调用时，优先检索 `$NPU_TUNE_EXPERIENCE_DIR` 或同级 `<skills_root>/npu-model-tuning/assets/experience/`（执行 `python <skills_root>/npu-model-tuning/scripts/experience.py search --category device --query "<模型/打点/抖动>"`），参考设备抢卡、冷启动与同步计时避坑经验；未找到经验库则跳过不阻塞。
 1. **Verify idle NPU cards（卡空闲门禁）**：运行 `scripts/check_cards.py` 确认目标 NPU 卡无其他进程占用（不能只看 HBM 显存）。
 2. **Inject toggleable probes（注入可开关分段打点）**：
    - 使用 `scripts/stage_timer.py` 中的 `StageTimer`；默认关闭，仅在 `NPU_TUNE_PROBE=1` 时记录；

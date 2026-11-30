@@ -30,6 +30,8 @@ metadata:
 ### Optional Inputs
 - `<out_dir>/artifacts/model_info.json`（若上游已采集模型信息，直接复用其中的模型名与输入规格）。
 
+- `<out_dir>/agent/experience_recall.json` 或 `$NPU_TUNE_EXPERIENCE_DIR`（可选，独立调用时由 Step 0 召回 `code` 类读码经验）。
+
 ### Standardized Outputs
 - `<out_dir>/pipeline_breakdown.md`（默认 `<out_dir>` 为 `<repo>/perf_reports/<YYYYMMDD>`），必须包含：
   1. 启动入口解析（环境变量、启动命令、实际入口 Python 文件与关键参数）；
@@ -41,6 +43,7 @@ metadata:
 
 深入规则与拆解模板请先阅读 `references/pipeline-analysis.md`。
 
+0. **Recall prior experience（Step 0 · 经验召回）**：若上游已生成 `<out_dir>/agent/experience_recall.json` 则直接复用；独立调用时，优先检索 `$NPU_TUNE_EXPERIENCE_DIR` 或同级 `<skills_root>/npu-model-tuning/assets/experience/`（执行 `python <skills_root>/npu-model-tuning/scripts/experience.py search --category code --query "<框架/模型名>"`），重点参考框架入口与调用链读取经验；未找到经验库则跳过不阻塞。命中条目仅作线索，须以源码实证为准。
 1. **解析启动脚本**：提取环境变量、`python -m` / `torchrun` 入口脚本、核心参数（分辨率、步数、batch、并行配置等）。
 2. **定位主 Pipeline**：
    - 推理：定位 `DiffusionPipeline` / `WanPipeline` / 自研 Pipeline 的 `__call__`、`forward` 或 `generate`；

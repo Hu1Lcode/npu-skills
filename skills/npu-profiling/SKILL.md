@@ -31,6 +31,8 @@ metadata:
 - `<out_dir>/baseline.json`（用于将算子热点映射回各阶段耗时占比）；
 - `<out_dir>/pipeline_breakdown.md`（用于将热点算子回指到模型代码 `file:line`）。
 
+- `<out_dir>/agent/experience_recall.json` 或 `$NPU_TUNE_EXPERIENCE_DIR`（可选，独立调用时由 Step 0 召回 `device`/`optimization` 类瓶颈诊断经验）。
+
 ### Standardized Outputs
 - `<out_dir>/prof/` 与 `<out_dir>/prof/manifest.json`（采集模式下持久化原始产物及配置元数据）；
 - `<out_dir>/artifacts/npu_smi.csv`（采集期间的 HBM / AICore% / 功耗 / 温度遥测）；
@@ -40,6 +42,7 @@ metadata:
 
 按需阅读：`references/profiling-recipes.md`（采集配置）、`references/profiling-analysis.md`（分型与下钻）、`references/diagnosis-playbook.md`（证据到优化方向映射）。
 
+0. **Recall prior experience（Step 0 · 经验召回）**：若上游已生成 `<out_dir>/agent/experience_recall.json` 则直接复用；独立调用时，优先检索 `$NPU_TUNE_EXPERIENCE_DIR` 或同级 `<skills_root>/npu-model-tuning/assets/experience/`（执行 `python <skills_root>/npu-model-tuning/scripts/experience.py search --query "<模型类型/AICPU/HCCL/Hostbound>"`），参考 `device` 与 `optimization` 类典型瓶颈经验；未找到经验库则跳过不阻塞。经验仅作候选假设，须以当前 trace 实证为准。
 1. **Run profiler collection（若尚无 `<out_dir>/prof/` 则采集 Profiling）**：
    - 使用 torch_npu.profiler 包住目标流水线：推理默认仅采主 rank 且 denoise steps 降为 **5 步**；训练采 **3–5 个 step**（避免产生 GB 级 trace）；
    - 开启 `ProfilerActivity.CPU + NPU` 与 `_ExperimentalConfig(profiler_level=Level1, aic_metrics=PipeUtilization)`；
