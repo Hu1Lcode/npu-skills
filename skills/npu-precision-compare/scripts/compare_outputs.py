@@ -21,10 +21,10 @@ import numpy as np
 
 def load_tensor(path):
     if path.endswith(".npy"):
-        return np.load(path)
+        return np.load(path, allow_pickle=False)
     import torch
 
-    obj = torch.load(path, map_location="cpu")
+    obj = torch.load(path, map_location="cpu", weights_only=True)
     if isinstance(obj, dict):
         # 常见 checkpoint/dump 结构：优先取唯一张量或 "output"/"latents" 字段
         tensor_values = [value for value in obj.values() if hasattr(value, "detach")]

@@ -1,0 +1,50 @@
+# Artifact Contracts（阶段产物契约）
+
+所有子 Skill 与总控 SOP（`npu-model-tuning`）统一通过目标模型代码目录下的 `perf_reports/<YYYYMMDD>/`（以下简称 `<out_dir>`，支持用户通过参数覆盖）交换标准化产物。每个子 Skill 均支持**单点独立运行**与**SOP 串联运行**。
+
+## 1. 统一目录布局
+
+```text
+<out_dir>/                           # 默认: <repo>/perf_reports/<YYYYMMDD>/
+├── artifacts/
+│   ├── env_info.json                # [SOP P0] 硬件/CANN/驱动/torch_npu/git 自检
+│   ├── model_info.json              # [SOP P0] 模型类型、结构、参数量、输入规格
+│   ├── probes.patch                 # [npu-baseline-benchmark] 可开关分段打点补丁
+│   ├── baseline_stats.json          # [npu-baseline-benchmark] 3 次基线抖动校验
+│   ├── npu_smi.csv                  # [npu-profiling] npu-smi 遥测采样
+│   ├── fusion_ops.json              # [npu-op-optimize] 本机可用 npu_* 算子清单
+│   ├── env.applied.sh               # [npu-op-optimize] 已固化环境变量脚本
+│   ├── precision/                   # [npu-precision-compare] 精度对比报告与逐层 dump
+│   ├── tests/<opt_id>/result.json   # [SOP/测试] 单点成对测试结果
+│   └── backups/                     # [SOP P6] 非 git 仓库文件级备份
+├── pipeline_breakdown.md            # [npu-pipeline-analysis] 调用链、模型映射、打点位
+├── baseline.json                    # [npu-baseline-benchmark] 分段基线数据
+├── prof/                            # [npu-profiling] torch_npu.profiler 原始产物 + manifest.json
+├── profiling_analysis.md            # [npu-profiling] 瓶颈分型、热点算子与优化方向
+├── optimization_ledger.md           # [npu-op-optimize / SOP] 优化实验台账
+├── invasive_candidates.md           # [npu-op-optimize] 侵入性候选清单（按预期收益降序）
+├── patches/                         # [SOP P7/P8] 001-*.patch、all.patch、index.json、stack_verify.json
+├── agent/                           # [SOP] plan.md、state.json、experience_recall.json
+└── final_report.md                  # [SOP P8] 固定 8 节交付报告
+```
+
+## 2. 子 Skill 衔接矩阵
+
+| 子 Skill | 最小必需输入（单点可用） | 可选上游输入（存在则自动复用） | 标准产出 |
+|---|---|---|---|
+| `npu-pipeline-analysis` | 代码目录 + 启动脚本 | `<out_dir>/artifacts/model_info.json` | `<out_dir>/pipeline_breakdown.md` |
+| `npu-baseline-benchmark` | 代码目录 + 启动脚本 | `<out_dir>/pipeline_breakdown.md` | `<out_dir>/baseline.json`、`<out_dir>/artifacts/probes.patch`、`<out_dir>/artifacts/baseline_stats.json` |
+| `npu-profiling` | 已有 `prof/` 目录 **或**（代码目录 + 启动脚本） | `<out_dir>/baseline.json`、`<out_dir>/pipeline_breakdown.md` | `<out_dir>/prof/`、`<out_dir>/artifacts/npu_smi.csv`、`<out_dir>/profiling_analysis.md` |
+| `npu-op-optimize` | 代码目录 + 启动脚本 | `<out_dir>/profiling_analysis.md`、`<out_dir>/pipeline_breakdown.md`、`<out_dir>/baseline.json` | `<out_dir>/artifacts/fusion_ops.json`、`<out_dir>/artifacts/env.applied.sh`、`<out_dir>/optimization_ledger.md`、`<out_dir>/invasive_candidates.md` |
+| `npu-precision-compare` | 参考输出 vs 候选输出（文件/目录）**或** 两组运行命令 | `<out_dir>/pipeline_breakdown.md` | `<out_dir>/artifacts/precision/precision_report.json`（及可选逐层 dump） |
+
+## 3. 关键 JSON Schema 约定
+
+### `baseline.json`
+- **推理模式 (`mode: "inference"`)**：包含 3 轮 `e2e_ms`、各阶段耗时与占比、`dit_step_ms`（5 步预热后）、`denoise_steps`（固定 10 步左右）；不报 P50/P99/吞吐。
+- **训练模式 (`mode: "training"`)**：包含 3 轮日志 `s_per_step`、完整日志 `p50_ms` / `p99_ms` / `throughput`、单步内阶段拆解；不报 E2E。
+- **有效性门禁**：3 轮抖动 `(max - min) / median * 100% <= 10%`。
+
+### `precision_report.json`
+- 主判据：`cosine >= 0.999`（`pass: true/false`）。
+- 辅助指标：`max_abs_diff`、`mean_abs_diff`、`rel_l2`；图像/视频另含 `psnr`、`ssim`。

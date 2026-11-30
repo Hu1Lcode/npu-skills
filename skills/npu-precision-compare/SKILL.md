@@ -1,0 +1,95 @@
+---
+name: npu-precision-compare
+description: >-
+  Use when comparing tensor, image, or video outputs for Ascend NPU precision
+  alignment (cosine, PSNR, SSIM) or locating divergent layers via hooks.
+metadata:
+  author: Hu1Lcode
+  tags:
+    - ascend-npu
+    - precision
+    - accuracy-alignment
+    - verification
+    - tensor-compare
+---
+
+# NPU Precision Compare（精度对比与逐层对齐排查）
+
+## Purpose
+
+对 Ascend NPU 与标杆（或优化前基线 vs 优化后候选）的张量、图像、视频输出进行标准化精度对比（主判据 `cosine >= 0.999`，辅以 `max_abs_diff`、`mean_abs_diff`、`rel_l2` 及图像/视频 PSNR/SSIM）；当输出级精度不达标时，使用 forward hook 做逐层 dump 对比，定位首个出现精度偏差的模块。
+
+本技能可**独立运行**（广泛用于日常精度对齐、跨卡/跨框架/跨版本数值比对、量化或融合算子验收），也可作为 `npu-model-tuning` SOP 的精度硬门禁。
+
+## Input / Output Contract
+
+### Required Inputs（二选一）
+- **文件/目录对比模式**：参考输出路径（`reference`）与候选输出路径（`candidate`），支持 `.pt` / `.pth` / `.npy`、`.png` / `.jpg` / `.bmp`、`.mp4` / `.avi` / `.mov` 或包含同名文件的目录；
+- **逐层排查模式**：模型代码目录、两组运行配置/开关与固定输入样本（固定 seed 与 deterministic 条件）。
+
+### Optional Inputs
+- `<out_dir>/pipeline_breakdown.md`（逐层排查时快速确定需要挂载 hook 的关键模块）；
+- 自定义精度阈值（默认主判据 `cosine >= 0.999`）。
+
+### Standardized Outputs
+- `<out_dir>/artifacts/precision/precision_report.json`（或用户指定的 `--json` 路径）：包含 `pass`、`cosine`、`max_abs_diff`、`mean_abs_diff`、`rel_l2`（图像/视频另含 `psnr`、`ssim`）；
+- 逐层排查模式下：首个异常层报告（层名、输入/输出 cosine 与误差变化轨迹）。
+
+## Instructions
+
+详细精度判据、训练监控口径与逐层 hook 方法请先阅读 `references/precision-validation.md`。
+
+1. **统一对齐前置条件**：确保 reference 与 candidate 使用**相同随机种子、相同输入样本、相同步数与配置**；训练精度比对使用固定数据 batch。
+2. **执行输出级对比**：
+   - 运行 `scripts/compare_outputs.py <ref> <cand> --json <out_json>`；
+   - 默认主判据：`cosine >= 0.999`；`max_abs_diff`、`mean_abs_diff`、`rel_l2` 作为辅助定位指标（不作第二硬门槛）；
+   - 图像/视频同步检查 PSNR / SSIM 与采样帧视觉差异。
+3. **训练场景辅助监控**：除固定 batch 前向输出 `cosine >= 0.999` 外，连续观察若干 step 的 loss 与 gradient norm 曲线，持续偏离或发散即判定不通过。
+4. **未达标时逐层定位**：
+   - 若 `cosine < 0.999` 或出现明显视觉/数值异常，按 `references/precision-validation.md` 注册 forward hook 导出关键模块输出；
+   - 按执行顺序逐层运行 `scripts/compare_outputs.py`，定位首个 `cosine` 显著下跌的层，检查 dtype 转换、融合算子累加精度、mask/layout 差异。
+5. **输出结论**：写入结构化 JSON 报告与结论摘要（`PASS` / `FAIL` + 关键指标 + 异常层定位）。
+
+## Available Scripts
+
+| Script | Purpose | Arguments |
+|---|---|---|
+| `scripts/compare_outputs.py` | 对比张量（`.pt/.pth/.npy`）、图像或视频输出，输出 cosine/误差/PSNR/SSIM | `<ref> <cand>`, `--frames 10`, `--threshold 0.999`, `--json <out>` |
+
+调用示例（`run_script` 或终端执行）：
+```bash
+# run_script("scripts/compare_outputs.py", "/path/to/ref.pt /path/to/cand.pt --json /tmp/precision_report.json")
+python scripts/compare_outputs.py /path/to/ref.pt /path/to/cand.pt --json /tmp/precision_report.json
+
+# 对比视频输出（等间隔采样 10 帧）
+python scripts/compare_outputs.py /path/to/ref.mp4 /path/to/cand.mp4 --frames 10 --json /tmp/video_precision.json
+```
+
+## Examples
+
+### Example 1：日常独立精度对齐（张量目录对比）
+```bash
+python scripts/compare_outputs.py /path/to/ref_dumps /path/to/npu_dumps --json /tmp/precision_report.json
+```
+
+### Example 2：调优单点精度验收
+```bash
+python scripts/compare_outputs.py   /path/to/repo/perf_reports/20261130/artifacts/precision/baseline_out.pt   /path/to/repo/perf_reports/20261130/artifacts/precision/opt01_out.pt   --json /path/to/repo/perf_reports/20261130/artifacts/precision/opt01.json
+```
+
+## Prerequisites
+
+- Python 3 + `numpy`；对比 `.pt/.pth` 需 `torch`；对比图像需 `Pillow`；对比视频需 `av`（PyAV）。
+
+## Limitations
+
+- `scripts/compare_outputs.py` 默认使用 `torch.load(..., weights_only=True)` 与 `np.load(..., allow_pickle=False)`，不加载包含自定义任意对象的非安全 pickle 文件；
+- 当输出包含多个张量且无法通过唯一张量或 `"output"` 键自动选取时，需先拆分为单张量文件或同名目录。
+
+## Troubleshooting
+
+| Error / 现象 | Cause | Solution |
+|---|---|---|
+| `ValueError: shape mismatch` | 两次运行输入分辨率、步数或输出维度不一致 | 核对两次运行参数与输出切分逻辑，确认 shape 一致后再比对 |
+| torch.load 报错无法反序列化自定义对象 | 文件含非纯张量 pickle 对象，被 `weights_only=True` 拦截 | 保存输出时仅存纯 `Tensor` 或 `{str: Tensor}` 字典，或导出为 `.npy` |
+| 视频对比提示缺少模块 | 环境未安装 PyAV | 安装 `av` 或先将关键帧导出为 `.png` 目录后再用本脚本比对 |

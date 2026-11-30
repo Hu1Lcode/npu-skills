@@ -25,7 +25,10 @@ import uuid
 from datetime import date
 
 SKILL_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-DEFAULT_STORE = os.environ.get("NPU_TUNE_EXPERIENCE_DIR") or os.path.join(SKILL_ROOT, "experience")
+_ASSETS_EXP = os.path.join(SKILL_ROOT, "assets", "experience")
+DEFAULT_STORE = os.environ.get("NPU_TUNE_EXPERIENCE_DIR") or (
+    _ASSETS_EXP if os.path.isdir(_ASSETS_EXP) else os.path.join(SKILL_ROOT, "experience")
+)
 CATEGORY_FILES = {
     "optimization": "optimization-methods.jsonl",
     "device": "device-issues.jsonl",

@@ -17,6 +17,7 @@ import argparse
 import glob
 import json
 import os
+import shlex
 import shutil
 import subprocess
 import sys
@@ -95,8 +96,9 @@ def main():
             print(f"[verify_stack] applied {os.path.basename(patch)}")
 
         if ok and args.command:
+            cmd_args = shlex.split(args.command)
             command_result = subprocess.run(
-                args.command, cwd=worktree, shell=True, text=True, check=False
+                cmd_args, cwd=worktree, shell=False, text=True, check=False
             )
             result["command_returncode"] = command_result.returncode
             if command_result.returncode != 0:

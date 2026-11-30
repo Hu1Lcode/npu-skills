@@ -1,0 +1,103 @@
+---
+name: npu-op-optimize
+description: >-
+  Use when optimizing Ascend NPU models via env vars, torch_npu fusion op
+  scanning/replacement, and ranking invasive optimization candidates.
+metadata:
+  author: Hu1Lcode
+  tags:
+    - ascend-npu
+    - fusion-ops
+    - optimization
+    - torch-npu
+    - performance-tuning
+---
+
+# NPU Op Optimize（无侵入调优与侵入性优化清单）
+
+## Purpose
+
+针对 Ascend NPU 上的 DiT / World Model（推理与训练），先穷尽**无侵入优化**（环境变量组 + `torch_npu` 融合算子/后端替换），遵循单变量逐点测量与精度门禁；再将所有**侵入性改动**按预期性能收益降序整理为决策清单交用户拍板。
+
+本技能可**独立运行**（如针对已知热点直接扫描并替换融合算子，或快速生成优化候选清单），也可作为 `npu-model-tuning` SOP 的 P3 + P5 阶段。
+
+## Input / Output Contract
+
+### Required Inputs
+- **代码目录**与**启动脚本/命令**（明确推理或训练）。
+
+### Optional Inputs
+- `<out_dir>/profiling_analysis.md`（优先按 profiling 热点选择优化点）；
+- `<out_dir>/pipeline_breakdown.md`（用于精准定位替换点 `file:line`）；
+- `<out_dir>/baseline.json`（作为同口径性能对比基线）。
+
+### Standardized Outputs
+- `<out_dir>/artifacts/fusion_ops.json`：当前环境实际导出的 `npu_*` 融合算子清单（含签名与说明）；
+- `<out_dir>/artifacts/env.applied.sh`：已固化的环境变量脚本（可 `source`）；
+- `<out_dir>/optimization_ledger.md`：逐点实验台账（含有效固化、负收益/精度失败回滚、待决策三态记录）；
+- `<out_dir>/invasive_candidates.md`：按预期收益降序排列的侵入性优化候选清单（基于 `assets/invasive-candidates-template.md`）。
+
+## Instructions
+
+按阶段阅读对应参考文档：
+- 接入与环境变量：`references/warmstart-defaults.md`、`assets/env.default.sh`
+- 融合算子选型：`references/fusion-op-catalog.md`
+- 迭代与台账：`references/optimization-loop.md`
+- 场景候选池：`references/inference-optimization-playbook.md`（推理）或 `references/training-optimization-playbook.md`（训练）
+
+1. **扫描本机融合算子能力**：运行 `scripts/scan_fusion_ops.py --detail --json <out_dir>/artifacts/fusion_ops.json`，严禁照抄文档而不校验当前 `torch_npu` 版本导出接口。
+2. **Warm-start 接入与环境变量组**：
+   - 检查入口是否已导入 `torch_npu` / `transfer_to_npu`；
+   - 从 `assets/env.default.sh` 挑选适配当前场景与 CANN 版本的环境变量，**成组应用、成组测量**。
+3. **无侵入融合算子逐点替换（单变量）**：
+   - 基于热点证据与模型定义 `file:line`，每次**仅替换一个算子/后端**（如 Attention / RMSNorm / RoPE / SwiGLU / Add+Norm）；
+   - 每个替换必须**可开关、可回退**（默认关闭或保持原行为），改动后先跑 `python -m py_compile` 校验；
+   - 性能由 `npu-baseline-benchmark` 同口径复测，精度由 `npu-precision-compare` 校验（`cosine >= 0.999`）；
+   - 三态处理：有效且精度达标 → 固化提交（git 分支 `opt(N): ...`，非 git 备份 + `<out_dir>/artifacts/changes.log`）；无效/负收益/精度不达标 → 安全回滚（如 `git revert` 或隔离分支恢复）并记录台账；冲突 → 标 `[!] 待决策`。
+4. **输出侵入性候选清单（只列不改）**：
+   - 无侵入项穷尽后，将结构改写、并行范式、图模式、量化、Attention Cache / 稀疏注意力、多流预取、VAE patch parallel 等改动按 `assets/invasive-candidates-template.md` 写入 `<out_dir>/invasive_candidates.md`，按预期收益降序交用户决策后再实施。
+
+## Available Scripts
+
+| Script | Purpose | Arguments |
+|---|---|---|
+| `scripts/scan_fusion_ops.py` | 扫描当前 `torch_npu` 实际导出的 `npu_*` 融合算子并按族分组 | `--grep <kw>`, `--detail`, `--json <out>` |
+
+调用示例（`run_script` 或终端执行）：
+```bash
+# run_script("scripts/scan_fusion_ops.py", "--detail --json <out_dir>/artifacts/fusion_ops.json")
+python scripts/scan_fusion_ops.py --detail --json <out_dir>/artifacts/fusion_ops.json
+
+# 按算子族过滤查看签名
+python scripts/scan_fusion_ops.py --grep norm --detail
+```
+
+## Examples
+
+### Example 1：仅扫描当前环境可用融合算子
+```bash
+python scripts/scan_fusion_ops.py --detail --json /tmp/fusion_ops.json
+```
+
+### Example 2：结合上游诊断做单点无侵入优化
+```text
+输入：profiling_analysis.md（显示 RMSNorm 占 14% AICPU）+ pipeline_breakdown.md（指向 /path/to/repo/model/norm.py:42）
+步骤：scan_fusion_ops.py 确认 npu_rms_norm 签名 → 可开关替换 → 性能+精度复测 → 固化并记台账
+```
+
+## Prerequisites
+
+- 已安装 `torch` 与 `torch_npu` 的 Ascend NPU 环境；建议在隔离 git 分支或已完成代码备份的目录中操作。
+
+## Limitations
+
+- 不自动实施侵入性架构改动（需先输出 `<out_dir>/invasive_candidates.md` 经用户确认）；
+- 融合算子并非默认全开：收益取决于热点占比，且可能因 dtype/累加顺序引入舍入误差，必须逐点测性能与精度。
+
+## Troubleshooting
+
+| Error / 现象 | Cause | Solution |
+|---|---|---|
+| `AttributeError: module 'torch_npu' has no attribute ...` | 不同版本 `torch_npu` 接口有增删或签名变更 | 先跑 `scripts/scan_fusion_ops.py --detail` 以本机真实签名为准 |
+| 替换融合算子后精度不达标（`cosine < 0.999`） | fp16/bf16 中间精度降级或近似激活误差 | 先尝试精度保持变体（如 fp32 累加/敏感层跳过），仍不达标即回滚 |
+| 开了多个环境变量后无法归因回退 | 混改环境变量与代码替换 | 严格单变量：环境变量成组单独测，融合算子逐个测 |
