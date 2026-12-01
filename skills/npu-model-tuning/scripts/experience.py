@@ -18,8 +18,10 @@
 经验不是教条：命中只作为候选假设，必须结合当前模型的 profiling/测量结果验证。
 """
 import argparse
+import difflib
 import json
 import os
+import re
 import sys
 import uuid
 from datetime import date
@@ -144,39 +146,101 @@ def entry_text(entry):
     return " ".join(parts).lower()
 
 
-def score_entry(entry, terms, model_type=None, framework=None):
-    text = entry_text(entry)
+def _normalize_text(value):
+    value = str(value or "").lower()
+    return re.sub(r"[\s\W_]+", "", value)
+
+
+def _similarity(left, right):
+    return difflib.SequenceMatcher(None, _normalize_text(left), _normalize_text(right)).ratio()
+
+
+def find_duplicates(store, category, candidate):
+    """返回标题相同或正文高度相似的经验，供 add 去重。"""
+    duplicates = []
+    for entry in load_entries(store, category):
+        if entry.get("id") == candidate.get("id"):
+            continue
+        title_same = _normalize_text(entry.get("title")) == _normalize_text(candidate.get("title"))
+        similarity = _similarity(
+            entry.get("title", "") + " " + entry.get("symptom", "") + " " + entry.get("action", ""),
+            candidate.get("title", "") + " " + candidate.get("symptom", "") + " " + candidate.get("action", ""),
+        )
+        if title_same or similarity >= 0.82:
+            duplicates.append({
+                "id": entry.get("id"),
+                "title": entry.get("title"),
+                "similarity": round(similarity, 3),
+            })
+    return duplicates
+
+
+def verified_errors(entry):
+    """校验 verified 条目是否真正有可追溯的证据。"""
+    if entry.get("confidence") != "verified":
+        return []
+    errors = []
+    evidence = entry.get("evidence")
+    source = entry.get("source_run") or ""
+    if isinstance(evidence, dict):
+        source = source or evidence.get("source", "")
+    if not str(source).strip():
+        errors.append("verified 条目必须提供 source_run（或 evidence.source）")
+    if not evidence:
+        errors.append("verified 条目必须提供非空 evidence")
+    return errors
+
+
+def score_entry(entry, terms, model_type=None, framework=None, query=None):
+    title = str(entry.get("title", "")).lower()
+    symptom = str(entry.get("symptom", "")).lower()
+    action = str(entry.get("action", "")).lower()
+    tags = [str(item).lower() for item in entry.get("tags", [])]
     score = 0.0
+    query_text = (query or " ".join(terms)).strip().lower()
+    if query_text and query_text in entry_text(entry):
+        score += 3.0
     for term in terms:
-        if term:
-            score += text.count(term.lower()) * 2.0
+        term = term.lower()
+        if not term:
+            continue
+        if term in title:
+            score += 4.0
+        if term in tags:
+            score += 3.0
+        if term in symptom or term in action:
+            score += 2.0
+        if term in entry_text(entry):
+            score += 1.0
     applies = entry.get("applies_to", {}) or {}
     model_types = [str(item).lower() for item in applies.get("model_types", [])]
     frameworks = [str(item).lower() for item in applies.get("frameworks", [])]
     if model_type:
         needle = model_type.lower()
         if needle in model_types:
-            score += 5.0
+            score += 6.0
         elif "any" in model_types:
             score += 2.0
         elif model_types:
-            score -= 1.0
+            score -= 1.5
     if framework:
         needle = framework.lower()
         if needle in frameworks:
-            score += 5.0
+            score += 6.0
         elif "any" in frameworks:
             score += 2.0
         elif frameworks:
-            score -= 1.0
+            score -= 1.5
     confidence = entry.get("confidence", "observed")
-    score += {"verified": 2.0, "observed": 0.5, "hypothesis": 0.0}.get(confidence, 0.0)
+    score += {"verified": 3.0, "observed": 1.0, "hypothesis": 0.0}.get(confidence, 0.0)
+    if entry.get("last_verified"):
+        score += 0.5
     usage = entry.get("usage", {}) or {}
     applied = int(usage.get("applied", 0) or 0)
     if applied:
         success = int(usage.get("success", 0) or 0)
         failed = int(usage.get("failed", 0) or 0)
-        score += max(-1.5, min(1.5, 1.5 * (success - failed) / applied))
+        score += max(-2.0, min(2.0, 2.0 * (success - failed) / applied))
     return score
 
 
@@ -213,7 +277,7 @@ def cmd_search(args):
             tags = {str(item).lower() for item in entry.get("tags", [])}
             if not all(tag.strip().lower() in tags for tag in args.tag.split(",")):
                 continue
-        score = score_entry(entry, terms, args.model_type, args.framework)
+        score = score_entry(entry, terms, args.model_type, args.framework, query=args.query)
         if terms and score <= 0 and not args.all:
             continue
         scored.append((score, entry))
@@ -278,6 +342,17 @@ def cmd_add(args):
         if not entry.get(field):
             print(f"[experience] add 失败：缺少 {field}", file=sys.stderr)
             return 1
+    errors = verified_errors(entry)
+    if errors:
+        for error in errors:
+            print(f"[experience] add 失败：{error}", file=sys.stderr)
+        return 1
+    duplicates = find_duplicates(args.store, entry["category"], entry)
+    if duplicates and not getattr(args, "force", False):
+        print("[experience] add 失败：发现相似经验，请先 update 或加 --force：", file=sys.stderr)
+        for item in duplicates[:5]:
+            print(f"  - {item['id']}  {item['title']}  (similarity={item['similarity']})", file=sys.stderr)
+        return 1
     append_entry(args.store, entry["category"], entry)
     print(f"[experience] added {entry['id']} -> {store_path(args.store, entry['category'])}")
     print(json.dumps(entry, ensure_ascii=False, indent=2))
@@ -314,6 +389,11 @@ def cmd_update(args):
             target["evidence"] = {"detail": target["evidence"], "updates": [args.evidence]}
     if args.confidence:
         target["confidence"] = args.confidence
+    errors = verified_errors(target)
+    if errors:
+        for error in errors:
+            print(f"[experience] update 失败：{error}", file=sys.stderr)
+        return 1
     category = target.get("category")
     rewrite_category(args.store, category, [entry for entry in entries if entry.get("category") == category])
     print(f"[experience] updated {args.id}")
@@ -373,6 +453,7 @@ def main():
     add.add_argument("--caveats", default=None, help="分号分隔")
     add.add_argument("--error-patterns", default=None)
     add.add_argument("--source-run", default=None)
+    add.add_argument("--force", action="store_true", help="跳过相似经验去重检查")
 
     update = subparsers.add_parser("update", help="更新经验的使用结果")
     update.add_argument("--id", required=True)
@@ -381,9 +462,14 @@ def main():
     update.add_argument("--evidence", default=None)
     update.add_argument("--confidence", choices=CONFIDENCES, default=None)
 
-    subparsers.add_parser("stats", help="统计经验库")
+    stats = subparsers.add_parser("stats", help="统计经验库")
+
+    for subparser in (search, add, update, stats):
+        subparser.add_argument("--store", default=argparse.SUPPRESS, help="经验库目录（覆盖全局 --store）")
 
     args = parser.parse_args()
+    if not getattr(args, "store", None):
+        args.store = DEFAULT_STORE
     handlers = {"search": cmd_search, "add": cmd_add, "update": cmd_update, "stats": cmd_stats}
     return handlers[args.command](args)
 

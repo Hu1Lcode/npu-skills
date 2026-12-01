@@ -1,0 +1,44 @@
+# 阶段验收清单
+
+架构师在接收任何子 Agent 交付物前逐项检查。任何一项失败，不得进入下一阶段。
+
+## 通用
+
+- [ ] 产物文件存在且非空。
+- [ ] 数字成对出现（基线 vs 优化后），并写清 warmup、重复次数、denoise steps、是否多卡、卡号与计时边界。
+- [ ] 文件中的路径可追溯，原始日志/result.json 未被覆盖。
+- [ ] 子 Agent 没有修改验收阈值或替其他角色下结论。
+- [ ] 经验引用有 `experience_id`，无伪造证据。
+
+## P0–P2
+
+- [ ] `env_info.json` 与 `model_info.json` 字段齐全；缺失项写 `unknown`。
+- [ ] `baseline.json` 3 次独立任务，抖动 ≤ 10%；推理含 DiT 单步，训练含 P50/P99/吞吐。
+- [ ] `prof/baseline/manifest.json` 的 profiler 配置、rank、warmup、active/denoise steps、输入规格已记录。
+- [ ] `probes.patch` 可开关，测试后源码已还原。
+
+## P3–P6
+
+- [ ] `optimization_candidates.json` 的 non-invasive / invasive 分组清晰，优先级可解释。
+- [ ] 每个无侵入候选有单变量 patch、开关与回退方式。
+- [ ] 侵入性候选只列不改，等待用户决策。
+- [ ] 工作区无未提交打点代码；最终 patch 无 `StageTimer` / `NPU_TUNE_PROBE`。
+
+## P7
+
+- [ ] `stack_verify.json` 全部 patch `applied=true`，smoke/full 结果明确。
+- [ ] `precision_report.json` 的 cosine ≥ 0.999 且 `pass=true`。
+- [ ] 最终权威性能数字来自 probe 关闭的成对复测，不来自 profiling run。
+
+## P7.5
+
+- [ ] baseline/final manifest 的 `profiler_config`、`rank`、`warmup`、`active/denoise_steps`、`input_spec` 一致。
+- [ ] `optimization_verification.md` 每个已采纳点状态合法；`failed=0`。
+- [ ] 每个 `time_only` 项都有 P7 同卡 control/candidate 成对证据。
+- [ ] `final_profiling_analysis.md` 与 `profile_compare.json` 的结论一致。
+
+## P8
+
+- [ ] `final_report.md` 严格 8 节，第 7 节有 P7.5 摘要，第 8 节有基线 vs 优化后对比。
+- [ ] `final_summary.json` 与报告数字一致；`patches/index.json` 与 `all.patch` 存在。
+- [ ] `validate_artifacts.py --stage P8` 通过。

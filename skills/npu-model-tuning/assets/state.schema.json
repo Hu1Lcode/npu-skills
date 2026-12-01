@@ -1,0 +1,58 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "npu-model-tuning/state.schema.json",
+  "title": "NPU tuning SOP state",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "goal",
+    "protocol",
+    "repo",
+    "out_dir",
+    "phase",
+    "status",
+    "created_at",
+    "updated_at",
+    "history"
+  ],
+  "properties": {
+    "schema_version": {"type": "integer", "const": 1},
+    "goal": {
+      "type": "object",
+      "required": ["mode", "metric", "target", "precision"],
+      "properties": {
+        "mode": {"enum": ["inference", "training"]},
+        "metric": {"type": "string"},
+        "target": {"type": "string"},
+        "precision": {"type": "string"}
+      }
+    },
+    "protocol": {"type": "object"},
+    "repo": {"type": "string"},
+    "repo_type": {"enum": ["git", "non_git"]},
+    "branch": {"type": "string"},
+    "baseline_commit": {"type": "string"},
+    "out_dir": {"type": "string"},
+    "phase": {
+      "enum": ["P0", "P1", "P2", "P3", "P4", "P5", "P6", "P7", "P7.5", "P8"]
+    },
+    "status": {"enum": ["in_progress", "blocked", "completed"]},
+    "created_at": {"type": "string"},
+    "updated_at": {"type": "string"},
+    "history": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["phase", "at"],
+        "properties": {
+          "phase": {"type": "string"},
+          "at": {"type": "string"},
+          "note": {"type": "string"}
+        }
+      }
+    },
+    "tasks": {"type": "array"},
+    "optimizations": {"type": "array"},
+    "cards": {"type": "object"}
+  }
+}

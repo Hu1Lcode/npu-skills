@@ -23,11 +23,48 @@ def git(repo, *args):
     return result.stdout
 
 
+PROBE_MARKERS = ("StageTimer", "NPU_TUNE_PROBE", "stage_timer")
+
+
 def slugify(subject):
     cleaned = re.sub(r"^opt\(?\d+\)?[:：\s-]*", "", subject, flags=re.IGNORECASE).strip()
     cleaned = re.sub(r"[^\w一-鿿.-]+", "-", cleaned)
     cleaned = cleaned.strip("-_.")
     return cleaned[:80] or "optimization"
+
+
+def _status_paths(line):
+    """从 `git status --porcelain` 一行提取路径（兼容 rename 的 `a -> b`）。"""
+    path = line[3:].strip()
+    return [item.strip() for item in path.split(" -> ")]
+
+
+def _inside(path, root):
+    path = os.path.abspath(path)
+    root = os.path.abspath(root)
+    return path == root or path.startswith(root + os.sep)
+
+
+def dirty_worktree(repo, output):
+    """返回不允许的未提交路径；输出目录和 perf_reports 生成物不计入脏工作区。"""
+    result = git(repo, "status", "--porcelain")
+    dirty = []
+    for line in result.splitlines():
+        if not line.strip():
+            continue
+        for path in _status_paths(line):
+            absolute = os.path.abspath(os.path.join(repo, path))
+            if _inside(absolute, output):
+                continue
+            if path.startswith("perf_reports/"):
+                continue
+            dirty.append(path)
+    return dirty
+
+
+def has_probe_markers(diff_bytes):
+    text = diff_bytes.decode("utf-8", errors="replace")
+    return [marker for marker in PROBE_MARKERS if marker in text]
 
 
 def main():
@@ -38,6 +75,15 @@ def main():
     parser.add_argument("--pattern", default=r"^opt\(?\d+\)?[:：]", help="匹配优化 commit 的 subject 正则")
     args = parser.parse_args()
 
+    dirty = dirty_worktree(args.repo, args.output)
+    if dirty:
+        print(
+            "[make_patches] 拒绝在脏工作区生成 patch；请先提交/还原以下路径：\n  "
+            + "\n  ".join(dirty[:20]),
+            file=sys.stderr,
+        )
+        return 2
+
     os.makedirs(args.output, exist_ok=True)
     log = git(args.repo, "log", "--reverse", "--format=%H%x00%s", f"{args.base}..HEAD")
     entries = []
@@ -47,23 +93,30 @@ def main():
         sha, subject = line.split("\x00", 1)
         entries.append((sha, subject))
 
-    probe_like = [subject for _sha, subject in entries if "probe" in subject.lower()]
+    probe_like = [
+        subject for _sha, subject in entries
+        if any(marker.lower() in subject.lower() for marker in ("probe", "打点", "instrument"))
+    ]
     if probe_like:
         print(
-            "[make_patches] 警告：历史中存在 probe 相关 commit：\n  " + "\n  ".join(probe_like) +
-            "\n请确认最终 patch 不包含打点代码（建议在 P8 前先 revert 这些 commit）。",
+            "[make_patches] 警告：历史中存在 probe/打点相关 commit，已从逐点 patch 中排除：\n  "
+            + "\n  ".join(probe_like)
+            + "\nall.patch 仍会做 probe 标记检查；建议在 P8 前 revert 这些 commit。",
             file=sys.stderr,
         )
 
     matched = []
     for sha, subject in entries:
-        if re.match(args.pattern, subject):
-            matched.append((sha, subject))
+        if not re.match(args.pattern, subject):
+            continue
+        if any(marker.lower() in subject.lower() for marker in ("probe", "打点", "instrument")):
+            continue
+        matched.append((sha, subject))
 
     if not matched:
         print("[make_patches] 未找到以 opt(N): 开头的 commit，只生成 all.patch", file=sys.stderr)
 
-    index = []
+    generated = []
     for number, (sha, subject) in enumerate(matched, start=1):
         parent = git(args.repo, "rev-parse", f"{sha}^").strip()
         diff = subprocess.run(
@@ -73,26 +126,57 @@ def main():
         if diff.returncode != 0:
             print(f"[make_patches] diff {sha} 失败: {diff.stderr.decode(errors='replace')}", file=sys.stderr)
             continue
-        filename = f"{number:03d}-{slugify(subject)}.patch"
-        path = os.path.join(args.output, filename)
-        with open(path, "wb") as handle:
-            handle.write(diff.stdout)
-        index.append({"number": number, "commit": sha, "subject": subject, "patch": filename})
+        markers = has_probe_markers(diff.stdout)
+        if markers:
+            print(
+                f"[make_patches] 错误：commit {sha} 的 patch 包含打点标记 {markers}；"
+                "请先 revert 打点代码再生成最终 patch。",
+                file=sys.stderr,
+            )
+            return 3
+        generated.append((number, sha, subject, diff.stdout))
 
     all_diff = subprocess.run(
         ["git", "-C", args.repo, "diff", "--binary", args.base, "HEAD"],
         capture_output=True, check=False,
     )
+    if all_diff.returncode != 0:
+        print(f"[make_patches] all.patch diff 失败: {all_diff.stderr.decode(errors='replace')}", file=sys.stderr)
+        return 1
+    markers = has_probe_markers(all_diff.stdout)
+    if markers:
+        print(
+            f"[make_patches] 错误：all.patch 包含打点标记 {markers}；"
+            "请先 revert 打点代码再生成最终 patch。",
+            file=sys.stderr,
+        )
+        return 3
+
+    index = []
+    for number, sha, subject, diff_bytes in generated:
+        filename = f"{number:03d}-{slugify(subject)}.patch"
+        path = os.path.join(args.output, filename)
+        with open(path, "wb") as handle:
+            handle.write(diff_bytes)
+        index.append({"number": number, "commit": sha, "subject": subject, "patch": filename, "probe_free": True})
+
     all_path = os.path.join(args.output, "all.patch")
     with open(all_path, "wb") as handle:
         handle.write(all_diff.stdout)
-    index.append({"number": "all", "commit": "HEAD", "subject": "all optimizations", "patch": "all.patch"})
+    index.append({
+        "number": "all",
+        "commit": "HEAD",
+        "subject": "all optimizations",
+        "patch": "all.patch",
+        "probe_free": True,
+    })
 
     with open(os.path.join(args.output, "index.json"), "w", encoding="utf-8") as handle:
         json.dump(index, handle, ensure_ascii=False, indent=2)
 
-    print(f"[make_patches] wrote {len(matched)} per-optimization patch(es) + all.patch -> {args.output}")
+    print(f"[make_patches] wrote {len(generated)} per-optimization patch(es) + all.patch -> {args.output}")
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

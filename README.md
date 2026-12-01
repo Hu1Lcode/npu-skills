@@ -31,11 +31,11 @@ flowchart LR
 
 | 类型 | Skill | 对应阶段 | 最小输入（单点可用） | 规范化输出 | 典型独立场景 |
 | --- | --- | --- | --- | --- | --- |
-| **SOP 总控** | [`npu-model-tuning`](./skills/npu-model-tuning/SKILL.md) | P0–P8 编排 | 代码目录 + 启动脚本 | `env_intake_report.md`、`stack_verification.md`、`final_profiling_analysis.md`、`optimization_verification.md`、`final_report.md`、`patches/` | 端到端全流程调优（含 P0 建档、P6 安全红线、P7 栈验、P7.5 最终 Profiling 复核、P8 报告与经验库） |
+| **SOP 总控** | [`npu-model-tuning`](./skills/npu-model-tuning/SKILL.md) | P0–P8 编排 | 代码目录 + 启动脚本 | `env_intake_report.md`、`stack_verification.md`、`final_profiling_analysis.md`、`optimization_verification.md`、`final_report.md`、`final_summary.json`、`patches/` | 端到端全流程调优（含 P0 建档与状态管理、P6 安全红线、P7 栈验、P7.5 最终 Profiling 复核、P8 报告与经验库） |
 | **子 Skill** | [`npu-pipeline-analysis`](./skills/npu-pipeline-analysis/SKILL.md) | P1 | 代码目录 + 启动脚本 | `pipeline_breakdown.md` | 纯静态分析调用链、定位模型与算子 `file:line`、画 Mermaid 与打点位（无需 NPU） |
 | **子 Skill** | [`npu-baseline-benchmark`](./skills/npu-baseline-benchmark/SKILL.md) | P2 | 代码目录 + 启动脚本 | `baseline_report.md`、`baseline.json`、`artifacts/probes.patch` | 注入可开关同步打点、跑 3 次独立基线并校验抖动 `<= 10%` |
 | **子 Skill** | [`npu-profiling`](./skills/npu-profiling/SKILL.md) | P4 / P7.5 | 已有 `prof/` **或** 代码+启动脚本 | `prof/`、`artifacts/npu_smi.csv`、`profiling_analysis.md`；P7.5：`final_profiling_analysis.md`、`artifacts/profile_compare.json` | 采集 `torch_npu.profiler` + `npu-smi`，直接分析已有 trace 定位 AICPU/HCCL/Hostbound，或做 baseline→final 最终复核 |
-| **子 Skill** | [`npu-op-optimize`](./skills/npu-op-optimize/SKILL.md) | P3 + P5 | 代码目录 + 启动脚本 | `artifacts/fusion_ops.json`、`optimization_ledger.md`、`invasive_candidates.md` | 扫描本机可用 `npu_*` 融合算子、单变量实施无侵入优化、按预期收益排序侵入性清单 |
+| **子 Skill** | [`npu-op-optimize`](./skills/npu-op-optimize/SKILL.md) | P3 + P5 | 代码目录 + 启动脚本 | `artifacts/fusion_ops.json`、`artifacts/optimization_candidates.json`、`optimization_ledger.md`、`invasive_candidates.md` | 扫描本机可用 `npu_*` 融合算子、单变量实施无侵入优化、按预期收益排序侵入性清单 |
 | **子 Skill** | [`npu-precision-compare`](./skills/npu-precision-compare/SKILL.md) | P7 / 独立 | 参考 vs 候选输出（文件/目录） | `precision_report.md`、`artifacts/precision/precision_report.json` | 日常张量/图像/视频输出级精度对齐（`cosine >= 0.999` + PSNR/SSIM）与 forward hook 逐层定位 |
 
 > **适用范围**：DiT 视频/图像生成模型（`text_encoder` → `DiT` → `VAE`）与 cosmos 类 World Model 的推理和训练。当前不覆盖 VLA / 机器人策略模型、单个 AscendC 算子底层开发、或尚未在 NPU 上跑通模型的深度迁移适配。
@@ -83,6 +83,12 @@ ln -sfn "$(pwd)/skills/npu-profiling" ~/.claude/skills/npu-profiling
 > 「帮我对比 `ref_out.pt` 和 `npu_out.pt` 的精度，如果 `cosine < 0.999`，用 forward hook 定位首个出现偏差的层。」
 - 触发 `npu-precision-compare`，输出量化对比报告与异常层定位。
 
+### 5. 断点恢复与阶段产物校验
+> 「上次调到 P5 中断了，从 `perf_reports/20260101` 继续。」
+- `sop_state.py resume --out-dir perf_reports/20260101` 返回当前/下一阶段；
+- `validate_artifacts.py --out-dir perf_reports/20260101 --stage P5` 校验已有产物后再继续；
+- 每个阶段结束时均可运行 `validate_artifacts.py --stage <P0..P8>`，P7.5 会硬校验 baseline/final manifest 同口径与 `optimization_verification.md` 的 `failed` 阻断。
+
 ---
 
 ## 仓库结构
@@ -95,9 +101,9 @@ npu-skills/
 └── skills/
     ├── npu-model-tuning/                  # [SOP 总控] 编排、多 Agent 协作、8 节报告、经验库
     │   ├── SKILL.md
-    │   ├── assets/                        # model-info 模板与 experience/*.json 经验库
+    │   ├── assets/                        # model-info/final-summary/state schema 模板、多 Agent 交接模板、experience/*.json 经验库
     │   ├── references/                    # multi-agent-workflow.md, report-template.md
-    │   └── scripts/                       # env_check.py, check_cards.py, experience.py, verify_stack.py, make_patches.py
+    │   └── scripts/                       # env_check.py, check_cards.py, experience.py, verify_stack.py, make_patches.py, sop_state.py, validate_artifacts.py
     ├── npu-pipeline-analysis/             # [P1] 调用链拆解与模型定义映射
     │   ├── SKILL.md
     │   └── references/                    # pipeline-analysis.md
@@ -108,7 +114,7 @@ npu-skills/
     ├── npu-profiling/                     # [P4] Profiling 采集与瓶颈诊断
     │   ├── SKILL.md
     │   ├── references/                    # profiling-recipes.md, profiling-analysis.md, diagnosis-playbook.md
-    │   └── scripts/                       # profile_summary.py, npu_monitor.py
+    │   └── scripts/                       # profile_summary.py, profile_compare.py, npu_monitor.py
     ├── npu-op-optimize/                   # [P3+P5] 融合算子/环境变量优化与侵入清单
     │   ├── SKILL.md
     │   ├── assets/                        # env.default.sh, invasive-candidates-template.md

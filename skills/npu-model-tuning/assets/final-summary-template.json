@@ -1,0 +1,54 @@
+{
+  "schema_version": 1,
+  "model": "<模型名>",
+  "mode": "inference",
+  "baseline": {
+    "e2e_ms_median": null,
+    "e2e_jitter_pct": null,
+    "dit_step_ms_median": null,
+    "dit_step_jitter_pct": null,
+    "s_per_step_median": null,
+    "p50_s_per_step": null,
+    "p99_s_per_step": null,
+    "samples_per_s": null,
+    "memory_peak": {}
+  },
+  "final": {
+    "e2e_ms_median": null,
+    "e2e_jitter_pct": null,
+    "dit_step_ms_median": null,
+    "dit_step_jitter_pct": null,
+    "s_per_step_median": null,
+    "p50_s_per_step": null,
+    "p99_s_per_step": null,
+    "samples_per_s": null,
+    "memory_peak": {}
+  },
+  "delta_pct": {
+    "e2e_ms": null,
+    "dit_step_ms": null,
+    "s_per_step": null,
+    "samples_per_s": null
+  },
+  "precision": {
+    "cosine": null,
+    "pass": false,
+    "threshold": 0.999
+  },
+  "p7_5": {
+    "manifest_match": false,
+    "verified": 0,
+    "mechanism_verified": 0,
+    "time_only": 0,
+    "failed": 0
+  },
+  "patches": [
+    {
+      "number": 1,
+      "subject": "opt(1): <优化点>",
+      "patch": "001-<优化点>.patch"
+    }
+  ],
+  "conclusion": "<一句话结论；数字必须与 final_report.md 一致>",
+  "generated_at": "<YYYY-MM-DDTHH:MM:SS+00:00>"
+}

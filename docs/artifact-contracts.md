@@ -14,6 +14,7 @@
 │   ├── npu_smi.csv                  # [npu-profiling] npu-smi 遥测采样
 │   ├── fusion_ops.json              # [npu-op-optimize] 本机可用 npu_* 算子清单
 │   ├── env.applied.sh               # [npu-op-optimize] 已固化环境变量脚本
+│   ├── optimization_candidates.json # [npu-op-optimize] 优化候选清单（non_invasive / invasive_pending_decision）
 │   ├── precision/                   # [npu-precision-compare] 精度对比报告与逐层 dump
 │   ├── profile_compare.json         # [npu-profiling P7.5] baseline vs final profile 结构化对比
 │   ├── tests/<opt_id>/result.json   # [SOP/测试] 单点成对测试结果
@@ -35,6 +36,7 @@
 ├── stack_verification.md            # [SOP P7] Patch 栈集成验证与全栈复测可读报告
 ├── patches/                         # [SOP P7/P8] 001-*.patch、all.patch、index.json、stack_verify.json
 ├── agent/                           # [SOP] plan.md、state.json、experience_recall.json
+├── final_summary.json               # [SOP P8] 机器可读汇总（与 final_report.md 数字一致）
 └── final_report.md                  # [SOP P8] 固定 8 节交付报告
 ```
 
@@ -45,7 +47,7 @@
 | `npu-pipeline-analysis` | 代码目录 + 启动脚本 | `<out_dir>/artifacts/model_info.json` | `<out_dir>/pipeline_breakdown.md` |
 | `npu-baseline-benchmark` | 代码目录 + 启动脚本 | `<out_dir>/pipeline_breakdown.md` | `<out_dir>/baseline_report.md`、`<out_dir>/baseline.json`、`<out_dir>/artifacts/probes.patch`、`<out_dir>/artifacts/baseline_stats.json`；SOP 模式下另产出 `<out_dir>/prof/baseline/` + `manifest.json` |
 | `npu-profiling` | 已有 `prof/` 目录 **或**（代码目录 + 启动脚本） | `<out_dir>/baseline.json`、`<out_dir>/pipeline_breakdown.md`、`<out_dir>/prof/baseline/` | `<out_dir>/prof/`、`<out_dir>/artifacts/npu_smi.csv`、`<out_dir>/profiling_analysis.md`；P7.5 模式另产出 `<out_dir>/final_profiling_analysis.md`、`<out_dir>/artifacts/profile_compare.json` |
-| `npu-op-optimize` | 代码目录 + 启动脚本 | `<out_dir>/profiling_analysis.md`、`<out_dir>/pipeline_breakdown.md`、`<out_dir>/baseline.json` | `<out_dir>/artifacts/fusion_ops.json`、`<out_dir>/artifacts/env.applied.sh`、`<out_dir>/optimization_ledger.md`、`<out_dir>/invasive_candidates.md` |
+| `npu-op-optimize` | 代码目录 + 启动脚本 | `<out_dir>/profiling_analysis.md`、`<out_dir>/pipeline_breakdown.md`、`<out_dir>/baseline.json` | `<out_dir>/artifacts/fusion_ops.json`、`<out_dir>/artifacts/env.applied.sh`、`<out_dir>/artifacts/optimization_candidates.json`、`<out_dir>/optimization_ledger.md`、`<out_dir>/invasive_candidates.md` |
 | `npu-precision-compare` | 参考输出 vs 候选输出（文件/目录）**或** 两组运行命令 | `<out_dir>/pipeline_breakdown.md` | `<out_dir>/precision_report.md`、`<out_dir>/artifacts/precision/precision_report.json`（及可选逐层 dump） |
 
 > **Step 0 经验召回约定**：所有 5 个子 Skill 均支持在执行前通过 Step 0 检索经验库——在 SOP 模式下直接复用 `<out_dir>/agent/experience_recall.json`；独立调用时自动查询 `$NPU_TUNE_EXPERIENCE_DIR` 或同级 `npu-model-tuning/assets/experience/`，未找到则优雅跳过不阻塞。
@@ -74,12 +76,28 @@
 
 ### `stack_verify.json`
 - 必备字段：`repo`、`base`、`patches`（数组，元素含 `patch`、`applied`、`error`）、`command`、`command_returncode`、`ok`。
+- 可选字段：`commands`（数组，元素含 `name`、`command`、`returncode`、`ok`、`skipped`），用于 smoke/full 两条命令的逐条结果；`command`/`command_returncode` 保留兼容。
 
 ### `patches/index.json`
-- 数组；每个元素含 `number`（整数或 `"all"`）、`commit`、`subject`、`patch`（相对 `patches/` 的文件名）。
+- 数组；每个元素含 `number`（整数或 `"all"`）、`commit`、`subject`、`patch`（相对 `patches/` 的文件名）；`probe_free` 为可选的打点检查标记。
+
+### `optimization_candidates.json`
+- 顶层：`mode`（inference/training）、`items`（数组）。
+- 每项必备：`id`、`category`（`non_invasive` / `invasive_pending_decision`）、`priority_rank`（唯一，按预期收益升序）、`name`、`why`、`change`、`expected_gain`、`expected_gain_basis`、`change_scope`、`rollback`；`intrusion`（none/low/medium/high）。
+- `non_invasive` 项必须附 `experiment_spec`（patch、command、protocol、repeats、jitter_threshold_pct、precision_threshold）；来自经验的项填 `experience_id`。
+
+### `final_summary.json`
+- 必备字段：`schema_version`、`model`、`mode`、`baseline`、`final`、`precision`、`p7_5`、`patches`、`conclusion`、`generated_at`。
+- `baseline`/`final` 使用与 `baseline.json` 相同的推理或训练口径；`p7_5` 含 `manifest_match` 与四态计数；数字必须与 `final_report.md` 第 7/8 节一致。
+- 模板：`skills/npu-model-tuning/assets/final-summary-template.json`。
 
 ### `optimization_verification.md`
-- 每个已采纳优化点一行，状态仅允许 `verified` / `mechanism_verified` / `time_only` / `failed`；`failed` 必须回查或回滚，`time_only` 必须附 P7 同卡成对性能证据。
+- 每个已采纳优化点一行，状态仅允许 `verified` / `mechanism_verified` / `time_only` / `failed`；`failed` **阻断 P8**，必须回查或回滚；`time_only` 必须附 P7 同卡成对性能证据（`result.json` 或报告中注明）。
+- `validate_artifacts.py --stage P7.5` 会解析状态列并阻断 `failed`/缺少 `time_only` 证据的矩阵。
+
+### `agent/state.json`
+- 由 `sop_state.py init` 初始化；必备字段：`schema_version`、`goal`、`protocol`、`repo`、`out_dir`、`phase`、`status`、`created_at`、`updated_at`、`history`。
+- 阶段只允许 `P0`–`P8`；schema 见 `skills/npu-model-tuning/assets/state.schema.json`。
 
 ## 4. 每阶段可读 Markdown 交付清单
 
@@ -91,8 +109,8 @@
 | P1 调用链拆解 | `npu-pipeline-analysis` | `<out_dir>/pipeline_breakdown.md` | 启动参数解析、模型定义与算子 `file:line` 映射表、Mermaid 流程图、打点位 |
 | P2 基线拆解 | `npu-baseline-benchmark` | `<out_dir>/baseline_report.md` | 3 次任务耗时与抖动校验、各阶段耗时/占比表、DiT 单步或训练步时拆解结论 |
 | P4 Profiling 诊断 | `npu-profiling` | `<out_dir>/profiling_analysis.md` | Computing/Communication/Free 分型、Task Type 占比、Top-N 热点与候选优化方向 |
-| P3+P5 优化迭代 | `npu-op-optimize` | `<out_dir>/optimization_ledger.md` + `invasive_candidates.md` | 逐点实验台账（收益/精度/状态）与按预期收益降序的侵入性优化决策清单 |
+| P3+P5 优化迭代 | `npu-op-optimize` | `<out_dir>/optimization_ledger.md` + `invasive_candidates.md` + `artifacts/optimization_candidates.json` | 逐点实验台账（收益/精度/状态）、按预期收益降序的侵入性优化决策清单，以及供 P7.5 复核的机器可读候选清单 |
 | P7 精度对齐 | `npu-precision-compare` | `<out_dir>/precision_report.md` | PASS/FAIL 结论、cosine/误差/PSNR/SSIM 对比表、异常层逐层排查轨迹 |
 | P7 全栈集成 | `npu-model-tuning` | `<out_dir>/stack_verification.md` | 逐个 patch 应用结果、全栈复测对比表、最终精度与开关关闭回归结论 |
 | P7.5 最终复核 | `npu-model-tuning` + `npu-profiling` | `<out_dir>/final_profiling_analysis.md` + `<out_dir>/optimization_verification.md` | baseline→final 瓶颈迁移、逐优化点生效证据与 `failed`/`time_only` 处置结论 |
-| P8 最终交付 | `npu-model-tuning` | `<out_dir>/final_report.md` | 固定 8 节正式交付报告与复现/回退指南 |
+| P8 最终交付 | `npu-model-tuning` | `<out_dir>/final_report.md` + `<out_dir>/final_summary.json` | 固定 8 节正式交付报告、机器可读汇总（数字与报告第 7/8 节一致）与复现/回退指南 |

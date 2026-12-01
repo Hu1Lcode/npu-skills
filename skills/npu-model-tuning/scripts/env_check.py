@@ -5,8 +5,11 @@
     python env_check.py                 # 人类可读
     python env_check.py --json          # 机器可读
     python env_check.py --repo /path/to/model --json
+    python env_check.py --ascend-home /opt/Ascend --driver-info /opt/Ascend/driver/version.info
 
 只依赖标准库 + 已安装的 torch/torch_npu；任何探测失败都降级为说明字符串，不抛异常。
+CANN/驱动路径默认从 ASCEND_HOME_PATH / ASCEND_DRIVER_INFO（或常见安装路径）读取，
+也可通过 --ascend-home / --driver-info 显式覆盖。
 """
 import argparse
 import glob
@@ -17,6 +20,9 @@ import socket
 import subprocess
 import sys
 import warnings
+
+DEFAULT_ASCEND_HOME = "/usr/local/Ascend/ascend-toolkit/latest"
+DEFAULT_DRIVER_INFO = "/usr/local/Ascend/driver/version.info"
 
 ENV_KEYS = [
     "ASCEND_RT_VISIBLE_DEVICES",
@@ -62,12 +68,15 @@ def _read_text(path):
         return handle.read()
 
 
-def _cann_version():
+def _cann_version(ascend_home=None):
     candidates = []
+    if ascend_home:
+        candidates.append(ascend_home)
     home = os.environ.get("ASCEND_HOME_PATH")
-    if home:
+    if home and home not in candidates:
         candidates.append(home)
-    candidates.append("/usr/local/Ascend/ascend-toolkit/latest")
+    if DEFAULT_ASCEND_HOME not in candidates:
+        candidates.append(DEFAULT_ASCEND_HOME)
     for root in candidates:
         for pattern in ("*/ascend_toolkit_install.info", "ascend_toolkit_install.info"):
             for path in glob.glob(os.path.join(root, pattern)):
@@ -83,8 +92,8 @@ def _cann_version():
     return "<not found>"
 
 
-def _driver_version():
-    path = "/usr/local/Ascend/driver/version.info"
+def _driver_version(driver_info=None):
+    path = driver_info or os.environ.get("ASCEND_DRIVER_INFO") or DEFAULT_DRIVER_INFO
     if os.path.exists(path):
         info = {}
         for line in _read_text(path).splitlines():
@@ -93,6 +102,36 @@ def _driver_version():
                 info[key.strip()] = value.strip()
         return info
     return "<not found>"
+
+
+def _expand_device_ids(raw):
+    """展开 `0,1,4-5` 这类可见卡配置；非法片段原样保留。"""
+    ids = []
+    for chunk in (raw or "").split(","):
+        chunk = chunk.strip()
+        if not chunk:
+            continue
+        if "-" in chunk:
+            start, _, end = chunk.partition("-")
+            if start.strip().isdigit() and end.strip().isdigit():
+                left, right = int(start), int(end)
+                if left <= right:
+                    ids.extend(str(index) for index in range(left, right + 1))
+                    continue
+        ids.append(chunk)
+    return ids
+
+
+def _visible_device_mapping():
+    raw = os.environ.get("ASCEND_RT_VISIBLE_DEVICES")
+    if raw is None or not raw.strip():
+        return {"raw": raw or "<unset>", "physical_ids": [], "logical_to_physical": {}}
+    physical_ids = _expand_device_ids(raw)
+    return {
+        "raw": raw,
+        "physical_ids": physical_ids,
+        "logical_to_physical": {str(index): physical for index, physical in enumerate(physical_ids)},
+    }
 
 
 def _npu_smi_head():
@@ -141,14 +180,21 @@ def _npu_info():
         import torch
         import torch_npu  # noqa: F401
 
-    info = {"torch_npu": getattr(torch_npu, "__version__", "unknown")}
+    visible = _visible_device_mapping()
+    info = {
+        "torch_npu": getattr(torch_npu, "__version__", "unknown"),
+        "visible_devices": visible,
+    }
     try:
         info["npu_available"] = bool(torch.npu.is_available())
         info["device_count"] = int(torch.npu.device_count())
         if info["npu_available"]:
             devices = []
             for index in range(info["device_count"]):
-                entry = {"index": index}
+                entry = {
+                    "index": index,
+                    "physical_id": visible["logical_to_physical"].get(str(index), str(index)),
+                }
                 try:
                     entry["name"] = torch.npu.get_device_name(index)
                 except Exception:  # noqa: BLE001
@@ -204,13 +250,13 @@ def _git_info(repo):
     }
 
 
-def collect(repo=None):
+def collect(repo=None, ascend_home=None, driver_info=None):
     info = {
         "python": sys.version.split()[0],
         "platform": platform.platform(),
         "hostname": socket.gethostname(),
-        "cann": _try(_cann_version, "<not found>"),
-        "driver": _try(_driver_version, "<not found>"),
+        "cann": _try(lambda: _cann_version(ascend_home), "<not found>"),
+        "driver": _try(lambda: _driver_version(driver_info), "<not found>"),
         "npu_smi": _npu_smi_head(),
         "packages": _try(_package_versions, {}),
         "env": {key: os.environ.get(key, "<unset>") for key in ENV_KEYS},
@@ -226,8 +272,10 @@ def main():
     parser = argparse.ArgumentParser(description="NPU 环境自检")
     parser.add_argument("--json", action="store_true", help="输出 JSON")
     parser.add_argument("--repo", default=None, help="代码仓库路径（用于 git 信息）")
+    parser.add_argument("--ascend-home", default=None, help="CANN 安装目录（默认 ASCEND_HOME_PATH 或标准路径）")
+    parser.add_argument("--driver-info", default=None, help="driver version.info 路径（默认 ASCEND_DRIVER_INFO 或标准路径）")
     args = parser.parse_args()
-    info = collect(args.repo)
+    info = collect(args.repo, ascend_home=args.ascend_home, driver_info=args.driver_info)
     if args.json:
         print(json.dumps(info, ensure_ascii=False, indent=2))
         return

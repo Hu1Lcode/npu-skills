@@ -27,7 +27,7 @@
 |---|---|---|---|---|
 | **架构师**（主 Agent） | 项目经理 + 验收人 | 定目标/指标/口径/验收标准；维护 `state.json` 和台账；给 A/B/C 派活；检查每个交付物；升级需要用户拍板的决策；汇总最终报告和 patch | 不深入算子分析、不亲自写优化代码 | `final_report.md`、`optimization_ledger.md`、`invasive_candidates.md`、`patches/`、`agent/state.json` |
 | **小弟 A** | 调用链与基线分析师 | P1 静态调用链拆解；P2 设计打点、生成 `probes.patch`、跑分段基线；P2 末采集 `prof/baseline/` 并写 manifest；输出 `pipeline_breakdown.md` 与 `baseline.json` | 不提优化建议、不改模型逻辑（打点除外） | `pipeline_breakdown.md`、`baseline.json`、`prof/baseline/`、`artifacts/probes.patch`、`agent/handoff_A.md` |
-| **小弟 B** | Profiling 分析与优化工程师 | P3/P4 分析 profiling 和基础无侵入手段；P5 形成优化点候选；**实施无侵入 patch（环境变量/融合算子）**；写实验 spec（含验收阈值）；P7.5 分析 final profile 并填生效矩阵 | 不自己宣布测试通过（以 C 的数据为准）；不实现侵入性方案（只列清单并按预期收益排序） | `profiling_analysis.md`、`optimization_candidates.json`、`patches/NNN-*.patch`、`final_profiling_analysis.md`、`optimization_verification.md`、`agent/handoff_B.md` |
+| **小弟 B** | Profiling 分析与优化工程师 | P3/P4 分析 profiling 和基础无侵入手段；P5 形成优化点候选；**实施无侵入 patch（环境变量/融合算子）**；写实验 spec（含验收阈值）；P7.5 分析 final profile 并填生效矩阵 | 不自己宣布测试通过（以 C 的数据为准）；不实现侵入性方案（只列清单并按预期收益排序） | `profiling_analysis.md`、`artifacts/optimization_candidates.json`、`patches/NNN-*.patch`、`final_profiling_analysis.md`、`optimization_verification.md`、`agent/handoff_B.md` |
 | **小弟 C** | 独立测试工程师 | 按 B 的 experiment spec 做单点测试：同轮 control vs candidate、同卡同输入、warmup/重复次数、性能 + 精度；P7.5 在干净卡/干净工作区按 manifest 采集 `prof/final/`（含最终环境变量）；保存原始日志和结果 | 不修改优化代码、不调整验收阈值、不替 B 下“是否采纳”的结论 | `artifacts/tests/<opt_id>/result.json`、`run.log`、`precision/`、`prof/final/`、`agent/handoff_C.md`（结果文件同时供 B 判定和架构师验收） |
 
 > **关键**：如果 B 只做分析不做实现，必须增加“小弟 D · 优化实施工程师”，否则流程会断在“谁改代码”。本技能默认 B 兼任实施。
@@ -89,7 +89,7 @@ agent/
 
 ### 3.2 架构师派活时的 Context Pack 模板
 
-每次给子 Agent 的任务描述都必须包含以下内容，缺一不可：
+规范模板见 `assets/context-pack-template.md`；每次给子 Agent 的任务描述都必须包含以下内容，缺一不可：
 
 ```markdown
 # 任务：<角色> · <阶段> · <任务名>
@@ -132,8 +132,11 @@ agent/
 
 ### 3.3 state.json 建议结构
 
+机器可读 schema 见 `assets/state.schema.json`；推荐用 `scripts/sop_state.py init` 初始化、`advance` 推进、`resume` 断点恢复。示例：
+
 ```json
 {
+  "schema_version": 1,
   "goal": {"mode": "inference", "metric": "e2e_ms", "target": "<= 800", "precision": "cosine>=0.999"},
   "protocol": {
     "baseline_runs": 3,
@@ -147,7 +150,15 @@ agent/
   "backup": "非 git 仓库填 backup_src/ 路径",
   "branch": "npu-tuning/20260101",
   "baseline_commit": "abc1234",
-  "phase": "P5a",
+  "out_dir": "/path/to/model/perf_reports/20260101",
+  "phase": "P5",
+  "status": "in_progress",
+  "created_at": "2026-01-01T09:00:00+08:00",
+  "updated_at": "2026-01-01T12:00:00+08:00",
+  "history": [
+    {"phase": "P0", "at": "2026-01-01T09:00:00+08:00", "note": "SOP 初始化"},
+    {"phase": "P5", "at": "2026-01-01T12:00:00+08:00", "note": "进入迭代优化"}
+  ],
   "current_baseline": {"metric": "e2e_ms", "median": 1234.5, "jitter_pct": 0.9, "file": "baseline.json", "commit": "abc1234"},
   "profiles": {
     "baseline": {"dir": "prof/baseline", "manifest": "prof/baseline/manifest.json", "purpose": "P2 pre-P3 baseline"},
@@ -210,7 +221,7 @@ agent/
 1. 先读 `agent/experience_recall.json` 中的 `optimization-methods` 和 `device-issues` 条目，把匹配项作为候选假设，不要直接照搬。
 2. P4 采集并分析 profiling：按 `references/profiling-recipes.md` 采集（**默认只采主 rank，全 rank 需用户确认**；扩散 profiling 可用 5 步），按 `references/profiling-analysis.md` 做 step_trace 分型、算子透视、Roofline 与慢卡判断，写 `profiling_analysis.md`。
 3. P3 评估基础无侵入手段：按 `references/warmstart-defaults.md` 检查 `torch_npu` 接入与候选环境变量，作为一个优化点成组提出。
-4. P5 形成候选清单 `optimization_candidates.json`，分两组（推理场景优先查 `references/inference-optimization-playbook.md` 的路线图与"症状 → 候选"表；训练场景查 `references/training-optimization-playbook.md`）：
+4. P5 形成候选清单 `artifacts/optimization_candidates.json`，分两组（推理场景优先查 `references/inference-optimization-playbook.md` 的路线图与"症状 → 候选"表；训练场景查 `references/training-optimization-playbook.md`）：
    - `non_invasive`：**只允许环境变量组与融合算子替换**。融合算子必须先跑 `python scripts/scan_fusion_ops.py --detail --json <repo>/perf_reports/<date>/artifacts/fusion_ops.json`，只列本机实际存在的接口，并从 A 的 `pipeline_breakdown.md` 模型定义映射定位到具体 `file:line`，参考签名/说明确认参数，按 `fusion-op-catalog.md` 的收益/精度规则筛选；
    - `invasive_pending_decision`：其余全部改动，**按预期性能收益从高到低排序**（依据优先级：P4 热点占比 × 预计消除比例 > 经验库实测 > 理论估算）。
 
@@ -392,6 +403,8 @@ python scripts/check_cards.py --devices 0,1,2,3 --json artifacts/tests/<opt_id>/
 7. **更新台账**：`optimization_ledger.md` 至少记录两列——`standalone_gain`（并行筛选值）和 `stacked_gain`（集成后增量）；最终报告以 `stacked_gain` 为准。另加 `profiling_status`（`verified` / `mechanism_verified` / `time_only` / `failed`）。
 
 ## 6. 质量控制（防止自证与移动球门）
+
+阶段验收逐项清单见 `assets/acceptance-checklist.md`。
 
 1. **验收标准前置**：B 在把候选交给 C 之前，把 `precision_threshold`、性能判定口径写进 `experiment_spec`；C 按此测试，B 不得在看到结果后改阈值。
 2. **原始数据留存**：C 保留 `run.log`、profiler 产物、输出张量/图片；`result.json` 中的每个数字都能追溯。

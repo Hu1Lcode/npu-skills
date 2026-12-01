@@ -36,6 +36,7 @@ metadata:
 ### Standardized Outputs
 - `<out_dir>/artifacts/fusion_ops.json`：当前环境实际导出的 `npu_*` 融合算子清单（含签名与说明）；
 - `<out_dir>/artifacts/env.applied.sh`：已固化的环境变量脚本（可 `source`）；
+- `<out_dir>/artifacts/optimization_candidates.json`：机器可读优化候选清单（`non_invasive` 项含 `experiment_spec`，`invasive_pending_decision` 项只列不改；schema 见 `docs/artifact-contracts.md`）；
 - `<out_dir>/optimization_ledger.md`：逐点实验台账（含有效固化、负收益/精度失败回滚、待决策三态记录）；
 - `<out_dir>/invasive_candidates.md`：按预期收益降序排列的侵入性优化候选清单（基于 `assets/invasive-candidates-template.md`）。
 
@@ -57,8 +58,9 @@ metadata:
    - 每个替换必须**可开关、可回退**（默认关闭或保持原行为），改动后先跑 `python -m py_compile` 校验；
    - 性能由 `npu-baseline-benchmark` 同口径复测，精度由 `npu-precision-compare` 校验（`cosine >= 0.999`）；
    - 三态处理：有效且精度达标 → 固化提交（git 分支 `opt(N): ...`，非 git 备份 + `<out_dir>/artifacts/changes.log`）；无效/负收益/精度不达标 → 安全回滚（如 `git revert` 或隔离分支恢复）并记录台账；冲突 → 标 `[!] 待决策`。
-4. **输出侵入性候选清单（只列不改）**：
-   - 无侵入项穷尽后，将结构改写、并行范式、图模式、量化、Attention Cache / 稀疏注意力、多流预取、VAE patch parallel 等改动按 `assets/invasive-candidates-template.md` 写入 `<out_dir>/invasive_candidates.md`，按预期收益降序交用户决策后再实施。
+4. **输出优化候选清单（机器可读 + 人类可读）**：
+   - 将已实施/待实施的无侵入项与所有侵入性候选同步写入 `<out_dir>/artifacts/optimization_candidates.json`：`non_invasive` 项必须附 `experiment_spec`（patch、command、protocol、repeats、jitter_threshold_pct、precision_threshold），`invasive_pending_decision` 项只列不改；`priority_rank` 唯一且按预期收益升序；
+   - 无侵入项穷尽后，将结构改写、并行范式、图模式、量化、Attention Cache / 稀疏注意力、多流预取、VAE patch parallel 等改动按 `assets/invasive-candidates-template.md` 写入 `<out_dir>/invasive_candidates.md`，按预期收益降序交用户决策后再实施；两份清单内容必须一致。
 
 ## Available Scripts
 

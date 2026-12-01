@@ -186,7 +186,7 @@ flowchart TD
   | AICPU Task Type 占比 | ... | ... | ... |
   | Top-1 热点 kernel | ... | ... | ... |
   - 优化点生效矩阵摘要：`verified` <N> 项、`mechanism_verified` <N> 项、`time_only` <N> 项、`failed` <N> 项；完整矩阵见 `optimization_verification.md`
-  - 说明：profiling run 不作为上方性能数字来源；完整对比见 `final_profiling_analysis.md`
+  - 说明：profiling run 不作为上方性能数字来源；完整对比见 `final_profiling_analysis.md`；本节数字必须与 `final_summary.json` 一致
 - 精度/质量结论：<...>
 
 ## 8. 优化后 vs 基线对比
@@ -214,6 +214,7 @@ flowchart TD
 - 结论：<一句话总结>
 - 产物索引：
   - patches：`patches/`（含 `all.patch`）
+  - 机器可读汇总：`final_summary.json`（字段与本节数字一致）
   - profiling：`prof/baseline/`、`prof/final/`（各自 `manifest.json`；`warmstart/` 可选）
   - profiling 分析：`profiling_analysis.md`
   - 最终 profiling 对比：`final_profiling_analysis.md`（结构化数据 `artifacts/profile_compare.json`）
@@ -239,7 +240,8 @@ flowchart TD
 - 每个优化点的性能收益是**单点增量**，并注明基于哪个固化状态；推理必须同时给出 E2E、各阶段耗时和 DiT 单步时间，训练必须给出日志 `s/step`、P50/P99、吞吐和单步内阶段拆解，不能只给一个总数。
 - 推理只有时间指标，**禁止写 P50/P99/吞吐**；训练 **禁止写 E2E 任务时间**，P50/P99 必须来自完整训练日志。
 - 精度影响必须写具体数值（主判据 `cosine ≥ 0.999`），不能只写"通过"；`max_abs_diff` 等辅助指标不作为通过门槛。
-- 每个已采纳优化点都必须有 **Profiling 复核**状态（`verified` / `mechanism_verified` / `time_only` / `failed`）；`failed` 项不得写成有效优化，`time_only` 必须给出 P7 同卡成对性能证据。
+- 每个已采纳优化点都必须有 **Profiling 复核**状态（`verified` / `mechanism_verified` / `time_only` / `failed`）；`failed` 项不得写成有效优化，`time_only` 必须给出 P7 同卡成对性能证据；`failed` 非零时不得生成 P8 报告。
 - 第 7 节必须给出 P7.5 的 baseline vs final profile 总览和生效矩阵摘要；profiling run 不能用作性能数字，性能数字必须来自同口径非 profiling 复测。
+- P8 必须同时产出 `final_summary.json`，其基线/最终指标、精度、P7.5 四态计数与 `final_report.md` 第 7/8 节逐项一致。
 - 侵入性候选（环境变量与融合算子以外的改动）只列清单，明确写"待用户决策"，按预期收益从高到低排序，不写成已实施。
 - 报告最后一节必须是"优化后 vs 基线对比"；产物索引和复现命令放在该节末尾。
