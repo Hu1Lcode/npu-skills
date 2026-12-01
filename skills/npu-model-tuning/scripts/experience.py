@@ -2,10 +2,10 @@
 """经验库：检索、沉淀、更新调优经验。
 
 默认经验库目录：<skill_root>/experience/（可用环境变量 NPU_TUNE_EXPERIENCE_DIR 覆盖）。
-三类经验：
-  - optimization-methods.jsonl : 常用有效的优化手段
-  - device-issues.jsonl         : 设备/驱动/CANN/torch_npu 常见问题与对策
-  - code-reading.jsonl          : 看代码、找调用链、识别框架结构的经验
+三类经验（JSON 数组文件；同时兼容读取历史 JSONL 库）：
+  - optimization-methods.json : 常用有效的优化手段
+  - device-issues.json         : 设备/驱动/CANN/torch_npu 常见问题与对策
+  - code-reading.json          : 看代码、找调用链、识别框架结构的经验
 
 用法:
     python experience.py search --query "AICPU RMSNorm" --model-type DiT --framework diffusers
@@ -25,8 +25,16 @@ import uuid
 from datetime import date
 
 SKILL_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-DEFAULT_STORE = os.environ.get("NPU_TUNE_EXPERIENCE_DIR") or os.path.join(SKILL_ROOT, "experience")
+_ASSETS_EXP = os.path.join(SKILL_ROOT, "assets", "experience")
+DEFAULT_STORE = os.environ.get("NPU_TUNE_EXPERIENCE_DIR") or (
+    _ASSETS_EXP if os.path.isdir(_ASSETS_EXP) else os.path.join(SKILL_ROOT, "experience")
+)
 CATEGORY_FILES = {
+    "optimization": "optimization-methods.json",
+    "device": "device-issues.json",
+    "code": "code-reading.json",
+}
+LEGACY_CATEGORY_FILES = {
     "optimization": "optimization-methods.jsonl",
     "device": "device-issues.jsonl",
     "code": "code-reading.jsonl",
@@ -55,41 +63,72 @@ def store_path(store, category):
     return os.path.join(store, CATEGORY_FILES[category])
 
 
+def legacy_store_path(store, category):
+    return os.path.join(store, LEGACY_CATEGORY_FILES[category])
+
+
+def _load_json_array(path):
+    with open(path, "r", encoding="utf-8") as handle:
+        data = json.load(handle)
+    if isinstance(data, dict):
+        data = data.get("entries", [data])
+    if not isinstance(data, list):
+        raise ValueError("经验库 JSON 顶层必须是数组（或含 entries 数组的对象）")
+    return data
+
+
+def _load_jsonl(path):
+    entries = []
+    with open(path, "r", encoding="utf-8") as handle:
+        for line_number, line in enumerate(handle, 1):
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                entries.append(json.loads(line))
+            except json.JSONDecodeError as exc:
+                print(f"[experience] 警告：{path}:{line_number} JSON 解析失败：{exc}", file=sys.stderr)
+    return entries
+
+
 def load_entries(store, category=None):
     entries = []
     categories = [category] if category else list(CATEGORY_FILES)
     for cat in categories:
         path = store_path(store, cat)
-        if not os.path.exists(path):
-            continue
-        with open(path, "r", encoding="utf-8") as handle:
-            for line_number, line in enumerate(handle, 1):
-                line = line.strip()
-                if not line:
-                    continue
-                try:
-                    entry = json.loads(line)
-                except json.JSONDecodeError as exc:
-                    print(f"[experience] 警告：{path}:{line_number} JSON 解析失败：{exc}", file=sys.stderr)
-                    continue
-                entry["category"] = canonical_category(entry.get("category", cat), fallback=cat)
-                entries.append(entry)
+        if os.path.exists(path):
+            try:
+                raw_entries = _load_json_array(path)
+            except (json.JSONDecodeError, ValueError) as exc:
+                print(f"[experience] 警告：{path} 经验库解析失败：{exc}", file=sys.stderr)
+                continue
+        else:
+            legacy_path = legacy_store_path(store, cat)
+            if not os.path.exists(legacy_path):
+                continue
+            raw_entries = _load_jsonl(legacy_path)
+        for entry in raw_entries:
+            if not isinstance(entry, dict):
+                print(f"[experience] 警告：{path} 中存在非对象条目，已跳过", file=sys.stderr)
+                continue
+            entry["category"] = canonical_category(entry.get("category", cat), fallback=cat)
+            entries.append(entry)
     return entries
-
-
-def append_entry(store, category, entry):
-    os.makedirs(store, exist_ok=True)
-    path = store_path(store, category)
-    with open(path, "a", encoding="utf-8") as handle:
-        handle.write(json.dumps(entry, ensure_ascii=False) + "\n")
 
 
 def rewrite_category(store, category, entries):
     os.makedirs(store, exist_ok=True)
     path = store_path(store, category)
     with open(path, "w", encoding="utf-8") as handle:
-        for entry in entries:
-            handle.write(json.dumps(entry, ensure_ascii=False) + "\n")
+        json.dump(entries, handle, ensure_ascii=False, indent=2)
+        handle.write("\n")
+
+
+def append_entry(store, category, entry):
+    os.makedirs(store, exist_ok=True)
+    entries = load_entries(store, category)
+    entries.append(entry)
+    rewrite_category(store, category, entries)
 
 
 def entry_text(entry):

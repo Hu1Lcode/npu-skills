@@ -6,13 +6,13 @@
 
 | 文件 | 内容 | 例子 |
 |---|---|---|
-| `optimization-methods.jsonl` | 常用有效的优化手段 | `npu_rms_norm` 融合、attention 后端替换、VAE 快路径 |
-| `device-issues.jsonl` | 设备/驱动/CANN/torch_npu 常见问题与对策 | HCCL 不支持 float64、`torchrun --standalone` 挂起、HBM 预留 |
-| `code-reading.jsonl` | 看代码、找调用链、识别框架结构的经验 | diffusers 的 text_encoder/DiT/VAE 位置、自研框架入口追法 |
+| `optimization-methods.json` | 常用有效的优化手段 | `npu_rms_norm` 融合、attention 后端替换、VAE 快路径 |
+| `device-issues.json` | 设备/驱动/CANN/torch_npu 常见问题与对策 | HCCL 不支持 float64、`torchrun --standalone` 挂起、HBM 预留 |
+| `code-reading.json` | 看代码、找调用链、识别框架结构的经验 | diffusers 的 text_encoder/DiT/VAE 位置、自研框架入口追法 |
 
 ## 经验条目格式
 
-每行一个 JSON 对象（JSONL，UTF-8）：
+每个文件是一个 JSON 数组（UTF-8），数组元素为经验对象；`experience.py` 也兼容读取历史 JSONL 库（同目录下无对应 `.json` 时回退到 `.jsonl`）：
 
 ```json
 {

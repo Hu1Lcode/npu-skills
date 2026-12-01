@@ -1,0 +1,243 @@
+"""产物契约测试：JSON schema 与关键脚本的输入/输出兼容性。
+
+这里不依赖真实 NPU：用最小 fixture 覆盖 `docs/artifact-contracts.md` 中的核心契约，
+并用真实脚本解析这些 fixture，防止文档与实现漂移。
+"""
+from __future__ import annotations
+
+import importlib.util
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+SKILLS = ROOT / "skills"
+
+
+def load_module(path: Path, name: str):
+    spec = importlib.util.spec_from_file_location(name, path)
+    assert spec and spec.loader
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+BASELINE_STATS = load_module(
+    SKILLS / "npu-baseline-benchmark/scripts/baseline_stats.py", "_test_baseline_stats"
+)
+COMPARE_OUTPUTS = load_module(
+    SKILLS / "npu-precision-compare/scripts/compare_outputs.py", "_test_compare_outputs"
+)
+EXPERIENCE = load_module(
+    SKILLS / "npu-model-tuning/scripts/experience.py", "_test_experience"
+)
+
+
+def _assert_required_keys(payload: dict, required: set[str], label: str):
+    missing = required - payload.keys()
+    assert not missing, f"{label} missing keys: {sorted(missing)}"
+
+
+def test_baseline_stats_inference_contract(tmp_path: Path):
+    baseline = {
+        "mode": "inference",
+        "denoise_steps": 10,
+        "runs": [
+            {"run": 1, "e2e_ms": 1000.0, "dit_step_ms_median": 90.0},
+            {"run": 2, "e2e_ms": 1010.0, "dit_step_ms_median": 91.0},
+            {"run": 3, "e2e_ms": 1005.0, "dit_step_ms_median": 89.5},
+        ],
+    }
+    path = tmp_path / "baseline.json"
+    path.write_text(json.dumps(baseline), encoding="utf-8")
+    values, label, secondary = BASELINE_STATS.from_baseline(str(path))
+    assert label == "e2e_ms"
+    assert values == [1000.0, 1010.0, 1005.0]
+    assert secondary is not None and secondary[0] == [90.0, 91.0, 89.5]
+    stats = BASELINE_STATS.compute(values, 10.0)
+    _assert_required_keys(
+        stats,
+        {"values", "count", "median", "min", "max", "jitter_pct", "threshold_pct", "valid"},
+        "baseline_stats",
+    )
+    assert stats["valid"] is True
+
+
+def test_baseline_stats_accepts_legacy_dit_alias(tmp_path: Path):
+    baseline = {
+        "mode": "inference",
+        "runs": [
+            {"run": 1, "e2e_ms": 1000.0, "dit_step_ms": 90.0},
+            {"run": 2, "e2e_ms": 1010.0, "dit_step_ms": 91.0},
+            {"run": 3, "e2e_ms": 1005.0, "dit_step_ms": 89.5},
+        ],
+    }
+    path = tmp_path / "baseline.json"
+    path.write_text(json.dumps(baseline), encoding="utf-8")
+    _values, _label, secondary = BASELINE_STATS.from_baseline(str(path))
+    assert secondary is not None and secondary[1] == "dit_step_ms"
+
+
+def test_baseline_stats_training_contract(tmp_path: Path):
+    baseline = {
+        "mode": "training",
+        "runs": [
+            {"run": 1, "s_per_step": 2.64, "p50_s_per_step": 2.60, "p99_s_per_step": 2.95, "samples_per_s": 48.4},
+            {"run": 2, "s_per_step": 2.66, "p50_s_per_step": 2.62, "p99_s_per_step": 3.01, "samples_per_s": 48.1},
+            {"run": 3, "s_per_step": 2.63, "p50_s_per_step": 2.59, "p99_s_per_step": 2.98, "samples_per_s": 48.7},
+        ],
+    }
+    path = tmp_path / "baseline.json"
+    path.write_text(json.dumps(baseline), encoding="utf-8")
+    values, label, secondary = BASELINE_STATS.from_baseline(str(path))
+    assert label == "s_per_step"
+    assert len(values) == 3
+    assert secondary is None
+
+
+def test_precision_metrics_contract():
+    reference = np.array([1.0, 2.0, 3.0], dtype=np.float32)
+    candidate = np.array([1.0, 2.0, 2.999], dtype=np.float32)
+    result = COMPARE_OUTPUTS.metrics(reference, candidate)
+    _assert_required_keys(
+        result,
+        {"max_abs_diff", "mean_abs_diff", "rmse", "cosine", "cosine_defined", "rel_l2", "psnr", "shape", "element_count"},
+        "precision_report.json",
+    )
+    assert result["cosine"] is not None and result["cosine"] > 0.9999
+    assert result["shape"] == [3]
+    with pytest.raises(ValueError):
+        COMPARE_OUTPUTS.metrics(reference, np.array([1.0, 2.0], dtype=np.float32))
+
+
+def test_profile_compare_json_contract(tmp_path: Path):
+    def write_profile(root: Path, step: tuple[int, int, int], kernels: list[tuple[str, str, int]], ops: list[tuple[str, int, int]]):
+        root.mkdir(parents=True)
+        (root / "step_trace_time.csv").write_text(
+            "Step,Computing,Communication(Not Overlapped),Free\n1,%d,%d,%d\n" % step,
+            encoding="utf-8",
+        )
+        kernel_lines = ["Kernel Name,Task Type,Duration(us)"] + [f"{n},{t},{d}" for n, t, d in kernels]
+        (root / "kernel_details.csv").write_text("\n".join(kernel_lines) + "\n", encoding="utf-8")
+        op_lines = ["Op Type,Count,Total Time(us)"] + [f"{n},{c},{d}" for n, c, d in ops]
+        (root / "op_statistics.csv").write_text("\n".join(op_lines) + "\n", encoding="utf-8")
+
+    baseline = tmp_path / "prof/baseline"
+    final = tmp_path / "prof/final"
+    write_profile(baseline, (80, 10, 10), [("kernel_a", "KERNEL_AICORE", 80), ("kernel_b", "KERNEL_AICPU", 20)], [("op_a", 10, 80), ("op_b", 2, 20)])
+    write_profile(final, (90, 5, 5), [("kernel_a", "KERNEL_AICORE", 90), ("kernel_c", "KERNEL_AICPU", 10)], [("op_a", 10, 90), ("op_c", 1, 10)])
+    out = tmp_path / "profile_compare.json"
+    result = subprocess.run(
+        [
+            sys.executable,
+            str(SKILLS / "npu-profiling/scripts/profile_compare.py"),
+            "--baseline", str(baseline),
+            "--final", str(final),
+            "--json", str(out),
+        ],
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert result.returncode == 0, result.stderr
+    payload = json.loads(out.read_text(encoding="utf-8"))
+    _assert_required_keys(
+        payload,
+        {"baseline", "final", "delta", "task_type_share_pct", "new_top_kernels", "missing_top_kernels", "new_top_ops", "missing_top_ops"},
+        "profile_compare.json",
+    )
+    assert payload["delta"]["computing_pct"] == 10.0
+    assert {item["name"] for item in payload["new_top_kernels"]} == {"kernel_c"}
+    assert {item["name"] for item in payload["missing_top_kernels"]} == {"kernel_b"}
+    assert payload["task_type_share_pct"]["baseline"]["KERNEL_AICORE"] == 80.0
+
+
+def test_manifest_contract_fixture():
+    manifest = {
+        "purpose": "baseline",
+        "command": "bash run.sh",
+        "env": {"NPU_TUNE_PROBE": "0"},
+        "warmup": 2,
+        "active": 3,
+        "denoise_steps": 5,
+        "profiler_config": {"level": "Level1", "aic_metrics": "PipeUtilization"},
+        "versions": {"torch_npu": "2.x"},
+        "model": {"name": "demo"},
+        "rank": 0,
+        "input_spec": {"shape": [1, 3, 64, 64], "dtype": "float16"},
+        "timestamp": "2026-12-01T00:00:00+08:00",
+    }
+    _assert_required_keys(
+        manifest,
+        {"purpose", "command", "env", "warmup", "active", "denoise_steps", "profiler_config", "versions", "model", "rank", "input_spec", "timestamp"},
+        "manifest.json",
+    )
+
+
+def test_stack_verify_contract_fixture():
+    payload = {
+        "repo": "/repo",
+        "base": "abc123",
+        "patches": [{"patch": "/out/patches/001-x.patch", "applied": True, "error": None}],
+        "command": "bash run.sh --smoke",
+        "command_returncode": 0,
+        "ok": True,
+    }
+    _assert_required_keys(payload, {"repo", "base", "patches", "command", "command_returncode", "ok"}, "stack_verify.json")
+    _assert_required_keys(payload["patches"][0], {"patch", "applied", "error"}, "stack_verify.json patches[]")
+
+
+def test_patches_index_contract_fixture():
+    entry = {"number": 1, "commit": "abc123", "subject": "opt(1): demo", "patch": "001-demo.patch"}
+    _assert_required_keys(entry, {"number", "commit", "subject", "patch"}, "patches/index.json")
+
+
+def test_experience_store_entries_valid():
+    store = SKILLS / "npu-model-tuning/assets/experience"
+    files = {
+        "optimization-methods.json": "optimization",
+        "device-issues.json": "device",
+        "code-reading.json": "code",
+    }
+    all_ids: set[str] = set()
+    total = 0
+    for filename, category in files.items():
+        path = store / filename
+        assert path.exists(), f"missing experience file: {path}"
+        entries = json.loads(path.read_text(encoding="utf-8"))
+        assert isinstance(entries, list), f"{filename} must be a JSON array"
+        for index, entry in enumerate(entries, 1):
+            _assert_required_keys(entry, {"id", "title", "symptom", "action", "confidence"}, f"{filename}:{index}")
+            assert entry.get("category") == category, f"{filename}:{index} category mismatch"
+            assert entry["id"] not in all_ids, f"duplicate experience id: {entry['id']}"
+            assert entry["confidence"] in {"verified", "observed", "hypothesis"}
+            all_ids.add(entry["id"])
+            total += 1
+    assert total == 60, f"expected 60 experience entries, found {total}"
+
+
+def test_experience_script_reads_legacy_jsonl_store(tmp_path: Path):
+    legacy = tmp_path / "device-issues.jsonl"
+    legacy.write_text(
+        json.dumps(
+            {
+                "id": "dev-legacy-000001",
+                "category": "device",
+                "title": "legacy entry",
+                "symptom": "s",
+                "action": "a",
+                "confidence": "observed",
+            },
+            ensure_ascii=False,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    entries = EXPERIENCE.load_entries(str(tmp_path), "device")
+    assert [entry["id"] for entry in entries] == ["dev-legacy-000001"]
+    assert entries[0]["category"] == "device"

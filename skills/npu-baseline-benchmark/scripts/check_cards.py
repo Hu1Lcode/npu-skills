@@ -21,10 +21,93 @@ import argparse
 import json
 import os
 import re
+import subprocess
 import sys
 import time
 
-from npu_monitor import _chip_map, _query, _visible_devices, sample
+_NUMBER = r"(?:\d+(?:\.\d+)?|N/A|-)"
+_CHIP_METRICS = re.compile(
+    rf"^\s*({_NUMBER})\s+({_NUMBER})\s*/\s*({_NUMBER})\s+({_NUMBER})\s*/\s*({_NUMBER})\s*$"
+)
+
+
+def _query(*arguments, timeout=10):
+    return subprocess.run(
+        ["npu-smi", *arguments], capture_output=True, text=True, check=True, timeout=timeout
+    ).stdout
+
+
+def _chip_map():
+    """Map (NPU id, chip id) -> chip logic id used by torch_npu."""
+    mapping = {}
+    for line in _query("info", "-m").splitlines():
+        fields = line.split()
+        if len(fields) >= 4 and all(field.isdigit() for field in fields[:4]) and fields[2] != "-":
+            mapping[(int(fields[0]), int(fields[1]))] = int(fields[2])
+    return mapping
+
+
+def _visible_devices():
+    """Physical chip logic ids exposed to torch_npu, in logical-index order."""
+    value = os.environ.get("ASCEND_RT_VISIBLE_DEVICES", "").strip()
+    if not value:
+        return None
+    devices = []
+    try:
+        for item in value.split(","):
+            item = item.strip()
+            if not item:
+                continue
+            if "-" in item:
+                start, end = (int(part) for part in item.split("-", 1))
+                devices.extend(range(start, end + 1))
+            else:
+                devices.append(int(item))
+    except ValueError:
+        return None
+    return devices or None
+
+
+def _number(value):
+    return float(value) if value not in ("-", "N/A") else 0.0
+
+
+def sample(mapping):
+    """Return one row per chip: (index, memory_used, memory_total, aicore, power, temp)."""
+    rows = []
+    power = None
+    temperature = None
+    npu_id = None
+    for line in _query("info").splitlines():
+        if not line.startswith("|"):
+            continue
+        cells = [cell.strip() for cell in line.strip().strip("|").split("|")]
+        if len(cells) < 3:
+            continue
+        head = cells[0].split()
+        if not head or not head[0].isdigit():
+            continue
+        if len(head) >= 2 and head[1].isdigit():
+            chip_id = int(head[0])
+            metrics = _CHIP_METRICS.match(cells[2])
+            if not metrics:
+                continue
+            aicore, memory_used, memory_total, hbm_used, hbm_total = (
+                _number(value) for value in metrics.groups()
+            )
+            if hbm_total:
+                memory_used, memory_total = hbm_used, hbm_total
+            index = mapping.get((npu_id, chip_id), int(head[1]))
+            rows.append((index, memory_used, memory_total, aicore, power, temperature))
+        else:
+            npu_id = int(head[0])
+            fields = cells[2].split()
+            if len(fields) >= 2:
+                current = _number(fields[0]) if fields[0] not in ("-", "N/A") else None
+                if current is not None:
+                    power = current
+                temperature = _number(fields[1]) if fields[1] not in ("-", "N/A") else None
+    return sorted(rows)
 
 
 def parse_processes():

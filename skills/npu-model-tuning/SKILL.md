@@ -1,0 +1,141 @@
+---
+name: npu-model-tuning
+description: >-
+  Use when running end-to-end Ascend NPU performance tuning SOP for DiT or world
+  models (inference/training), orchestrating modular sub-skills to final report.
+metadata:
+  author: Hu1Lcode
+  tags:
+    - ascend-npu
+    - performance-tuning
+    - sop-orchestrator
+    - dit
+    - world-model
+---
+
+# NPU Model Tuning（Ascend NPU 端到端性能调优 SOP 总控）
+
+## Purpose
+
+本技能是 Ascend NPU 上 DiT 类生成模型与 cosmos 类 World Model（推理与训练）性能调优的**顶层 SOP 编排器**。它负责 P0 接入建档、P6 安全实施约束、P7 集成复测与精度验收、P7.5 最终全栈 Profiling 复核、P8 报告/Patch/经验沉淀，并按需串联 5 个独立子 Skill：
+
+- `npu-pipeline-analysis`（P1 调用链拆解与模型定义映射）
+- `npu-baseline-benchmark`（P2 分段打点与 3 次基线抖动校验）
+- `npu-profiling`（P4 Profiling 采集与瓶颈深度诊断）
+- `npu-op-optimize`（P3+P5 无侵入环境变量/融合算子优化与侵入性候选清单）
+- `npu-precision-compare`（P7 输出级精度对比与逐层对齐排查）
+
+既支持**端到端全流程调优（P0 → P8）**，也支持用户指定**局部子流程**（例如仅运行 P1 + P2 做调用链分析与性能拆解，不进入 profiling 与调优）。
+
+## Input / Output Contract
+
+### Required Inputs
+- **代码目录**：目标模型仓库路径；
+- **启动脚本或启动命令**：训练或推理入口（缺失时先向用户确认，禁止凭目录猜测）。
+
+### Optional Inputs
+- **执行范围**：默认全流程（P0–P8）；可指定子组合（如 `P1+P2`、`P4`、`P3+P5+P7`）；
+- **调优约束**：目标指标、精度红线（默认 `cosine >= 0.999`）、禁用优化手法、可改动范围。
+
+### Standardized Outputs
+所有产物写入目标代码目录下的 `perf_reports/<YYYYMMDD>/`（以下简称 `<out_dir>`，绝不写进技能目录）：
+- 核心交付：`<out_dir>/final_report.md`（固定 8 节，模板见 `references/report-template.md`）、`<out_dir>/patches/001-*.patch`、`<out_dir>/patches/all.patch`、`<out_dir>/patches/index.json`、`<out_dir>/patches/stack_verify.json`；
+- **每阶段可读 MD 文档**：`<out_dir>/env_intake_report.md`（P0）、`<out_dir>/pipeline_breakdown.md`（P1）、`<out_dir>/baseline_report.md`（P2）、`<out_dir>/profiling_analysis.md`（P4）、`<out_dir>/optimization_ledger.md` 与 `<out_dir>/invasive_candidates.md`（P3/P5）、`<out_dir>/precision_report.md` 与 `<out_dir>/stack_verification.md`（P7）、`<out_dir>/final_profiling_analysis.md` 与 `<out_dir>/optimization_verification.md`（P7.5）、`<out_dir>/final_report.md`（P8）；
+- 中间契约：`<out_dir>/artifacts/env_info.json`、`<out_dir>/artifacts/model_info.json`、`<out_dir>/pipeline_breakdown.md`、`<out_dir>/baseline.json`、`<out_dir>/prof/baseline/` 与 `<out_dir>/prof/final/`（各自含 `<out_dir>/prof/baseline/manifest.json` 与 `<out_dir>/prof/final/manifest.json`）、`<out_dir>/artifacts/profile_compare.json`、`<out_dir>/profiling_analysis.md`、`<out_dir>/optimization_ledger.md`、`<out_dir>/invasive_candidates.md`、`<out_dir>/artifacts/precision/`、`<out_dir>/agent/`。
+
+## Instructions
+
+默认启用**多 Agent 协作模式**（架构师主控 + 子代理 A/B/C，详见 `references/multi-agent-workflow.md`）；若宿主环境不支持子代理、用户指定单 Agent、或仅执行轻量局部子阶段，则优雅降级为单 Agent 顺序执行并在 `<out_dir>/plan.md` 记录原因。
+
+### 快捷局部组合（按需裁剪 SOP）
+- **仅调用链 + 性能拆解**：直接调用 `npu-pipeline-analysis` → `npu-baseline-benchmark`，产出 `<out_dir>/pipeline_breakdown.md` 与 `<out_dir>/baseline.json` 即结束；
+- **仅瓶颈诊断**：调用 `npu-profiling`，产出 `<out_dir>/profiling_analysis.md`；
+- **仅精度对齐**：调用 `npu-precision-compare`，产出 `<out_dir>/precision_report.json` 与逐层定位。
+
+### 端到端 SOP 流程（P0 → P8）
+
+1. **P0 接入 · 环境 · 口径 · 经验召回（本 SOP 直接执行）**
+   - 创建 `<out_dir>/{agent,artifacts,patches,prof}`，记录 `<out_dir>/agent/plan.md` 与 `<out_dir>/agent/state.json`；
+   - 运行 `scripts/env_check.py --repo <repo> --json` 写入 `<out_dir>/artifacts/env_info.json`；运行 `scripts/check_cards.py` 确认目标卡空闲；
+   - 按 `assets/model-info-template.json` 记录 `<out_dir>/artifacts/model_info.json`（未知字段填 `"unknown"`，禁止编造）；
+   - 运行 `scripts/experience.py search` 召回历史经验写入 `<out_dir>/agent/experience_recall.json`（经验库位于 `assets/experience/`，仅作假设，须实测验证）；
+   - 建立安全工作区：git 仓库新建 `npu-tuning/<YYYYMMDD>` 分支；非 git 仓库将源码完整备份至 `<out_dir>/backup_src/`（排除 `perf_reports/`）；
+   - 确认并跑通 `smoke` 与 `full` 命令，固化步数、warmup 与精度口径；
+   - 汇总输出可读文档 `<out_dir>/env_intake_report.md` 供用户审阅。
+2. **P1 调用链拆解** → 委派 `npu-pipeline-analysis`，产出 `<out_dir>/pipeline_breakdown.md`（含模型定义与算子 `file:line` 映射 + Mermaid 图）。
+3. **P2 分段打点基线** → 委派 `npu-baseline-benchmark`，产出 3 次有效基线（抖动 `<= 10%`）`<out_dir>/baseline.json` 与 `<out_dir>/artifacts/probes.patch`（测完还原打点）；并在 P3 O2 环境变量组之前，按 P7.5 同口径采集 `<out_dir>/prof/baseline/` 与 `<out_dir>/prof/baseline/manifest.json`（`NPU_TUNE_PROBE=0`，仅作最终对照，不作性能数字）。
+4. **P3 Warm-start & P4 Profiling 诊断**
+   - 委派 `npu-op-optimize` 完成 `torch_npu` 基础接入、环境变量组与 `<out_dir>/fusion_ops.json` 扫描并复测；
+   - 委派 `npu-profiling` 采集（或分析）trace 与 `npu-smi` 遥测，产出 `<out_dir>/profiling_analysis.md`。
+5. **P5 迭代优化（先无侵入，后侵入清单）** → 委派 `npu-op-optimize` 单变量实施融合算子/后端替换；每个优化点均由 `npu-baseline-benchmark` 同口径测性能、由 `npu-precision-compare` 做精度门禁（`cosine >= 0.999`）；穷尽无侵入后输出 `<out_dir>/invasive_candidates.md` 交用户决策。
+6. **P6 安全实施红线（贯穿全程）**
+   - git 仓库每个固化点单次 commit（前缀 `opt(N):`），失败使用 `git revert` 或在隔离分支恢复，不污染主分支；
+   - 非 git 仓库每点动手前备份至 `<out_dir>/artifacts/backups/<opt_id>/` 并追加 `<out_dir>/artifacts/changes.log`；
+   - 最终交付代码与 patch 严禁残留打点代码（`StageTimer` / `NPU_TUNE_PROBE`）。
+7. **P7 全栈集成复测、精度验收与 P7.5 最终 Profiling 复核**
+   - 运行 `scripts/verify_stack.py` 在临时 worktree 按顺序叠加所有 patch 并验证可应用性与 smoke/full；
+   - 叠加全部固化优化后，关闭打点按 P2 同口径复测最终权威性能，并调用 `npu-precision-compare` 完成最终输出精度验收与开关关闭回归检查；
+   - **P7.5 最终全栈 Profiling 复核（P8 前硬门禁）**：在 P7 的干净集成分支/工作区加载最终环境变量（`<out_dir>/artifacts/env.applied.sh`，若有），确认 `NPU_TUNE_PROBE=0`、无探针/调试代码、无未提交改动；按 `<out_dir>/prof/baseline/manifest.json` 的 profiler 配置、主 rank、warmup、active/denoise steps 与输入规格采集 `<out_dir>/prof/final/` 并写 `<out_dir>/prof/final/manifest.json`；调用 `npu-profiling` 技能的 `<skills_root>/npu-profiling/scripts/profile_compare.py` 生成 `<out_dir>/final_profiling_analysis.md` 与 `<out_dir>/artifacts/profile_compare.json`；按 `assets/optimization-verification-template.md` 填写 `<out_dir>/optimization_verification.md`，`failed` 项必须回查/回滚，`time_only` 必须附 P7 同卡成对性能证据；
+   - 汇总输出可读文档 `<out_dir>/stack_verification.md`（逐 patch 状态、全栈复测对比表与回归结论）与 P7.5 复核结论（同步到 `<out_dir>/optimization_ledger.md` 与报告第 7 节）。
+8. **P8 报告 · Patch 导出 · 经验沉淀（本 SOP 直接执行）**
+   - 运行 `scripts/make_patches.py` 导出 `<out_dir>/patches/001-*.patch`、`<out_dir>/all.patch` 与 `<out_dir>/index.json`；
+   - 严格按 `references/report-template.md` 固定 8 节结构编写 `<out_dir>/final_report.md`；
+   - 运行 `scripts/experience.py add` / `update` 沉淀实测有效与踩坑经验（含 `source_run` 与实测证据，禁止记录密钥或私有数据）。
+
+## Available Scripts
+
+| Script | Purpose | Arguments |
+|---|---|---|
+| `scripts/env_check.py` | 采集硬件、CANN/驱动、torch/torch_npu、环境变量与 git 信息 | `--repo <dir>`, `--json` |
+| `scripts/check_cards.py` | 校验目标 NPU 卡空闲（进程表 + 利用率） | `--devices <ids>`, `--wait <sec>`, `--json <out>` |
+| `scripts/experience.py` | 召回、新增与更新调优经验库（`assets/experience/`） | `search` / `add` / `update` / `stats` |
+| `scripts/verify_stack.py` | 在临时 worktree 按序应用 patch 并可选跑验证命令 | `--repo <dir>`, `--base <sha>`, `--patches <dir>`, `--command <cmd>` |
+| `scripts/make_patches.py` | 按 `opt(N):` commit 生成独立 patch 与 `<out_dir>/all.patch` | `--repo <dir>`, `--base <sha>`, `--output <dir>` |
+| `<skills_root>/npu-profiling/scripts/profile_compare.py` | P7.5 baseline vs final profile 对比（step_trace 占比、Task Type、Top-N 新增/消失 kernel 与算子） | `--baseline <dir>`, `--final <dir>`, `--json <out>`, `--top 20`, `--rank 0` |
+
+调用示例（`run_script` 或终端执行）：
+```bash
+# run_script("scripts/env_check.py", "--repo <repo> --json")
+python scripts/env_check.py --repo <repo> --json > <out_dir>/artifacts/env_info.json
+
+# run_script("scripts/experience.py", "search --query 'DiT AICPU' --model-type DiT")
+python scripts/experience.py search --query "DiT AICPU" --model-type DiT --json <out_dir>/agent/experience_recall.json
+
+# run_script("scripts/verify_stack.py", "--repo <repo> --base <sha> --patches <out_dir>/patches")
+python scripts/verify_stack.py --repo <repo> --base <sha> --patches <out_dir>/patches
+
+# run_script("scripts/make_patches.py", "--repo <repo> --base <sha> --output <out_dir>/patches")
+python scripts/make_patches.py --repo <repo> --base <sha> --output <out_dir>/patches
+```
+
+## Examples
+
+### Example 1：端到端全流程调优
+```text
+用户：帮我端到端优化 /home/user/cosmos-predict2.5 的推理性能，启动脚本是 /path/to/repo/scripts/run_infer.sh。
+执行：P0(本SOP) → P1(npu-pipeline-analysis) → P2(npu-baseline-benchmark) → P3/P4(npu-profiling) → P5(npu-op-optimize) → P7(verify_stack + npu-precision-compare) → P7.5(profile_compare + 生效矩阵) → P8(报告与patch)
+```
+
+### Example 2：仅运行部分子阶段
+```text
+用户：先只做调用链分析和分段基线拆解，不要采 profiling 也不要改代码优化。
+执行：P1(npu-pipeline-analysis) → P2(npu-baseline-benchmark)，交付 pipeline_breakdown.md 与 baseline.json。
+```
+
+## Prerequisites
+
+- Ascend NPU 环境（`npu-smi`、`torch`、`torch_npu`）、目标模型已在 NPU 上最小跑通；
+- 建议同时安装配套 5 个子 Skill（`npu-pipeline-analysis`、`npu-baseline-benchmark`、`npu-profiling`、`npu-op-optimize`、`npu-precision-compare`）。
+
+## Limitations
+
+- 当前不覆盖 VLA / 机器人策略模型、单个 AscendC 算子底层开发、或尚未在 NPU 上跑通模型的深度迁移适配；
+- 未经用户确认不自动执行侵入性架构改动。
+
+## Troubleshooting
+
+| Error / 现象 | Cause | Solution |
+|---|---|---|
+| 只有代码目录没有启动脚本 | 缺少执行入口，无法准确拆解调用链 | 在 P0 暂停并请用户补充启动脚本或完整命令 |
+| `scripts/verify_stack.py` 报 patch 冲突 | 并行候选基于不同基线修改同一文件 | 退回基于当前集成栈重新生成该优化点 patch 后复验 |
+| 宿主环境不支持多 Agent 工具 | 非 Claude Code 或禁用子代理 | 自动降级为单 Agent 顺序执行并在 `<out_dir>/agent/plan.md` 注明原因 |

@@ -2,7 +2,7 @@
 
 **严格按下面的 8 节顺序撰写，不要增删顺序。** 报告用中文，简洁；所有数字必须成对出现（基线 vs 优化后），并写清口径（warmup / 测量次数 / 是否多卡 / 计时边界）。
 
-```markdown
+````markdown
 # <模型名> Ascend NPU 性能调优报告
 
 ## 1. 环境信息
@@ -228,7 +228,7 @@ flowchart TD
   - 精度对比：`artifacts/precision/`
   - 非 git 备份与回退记录：`backup_src/`、`artifacts/backups/`、`artifacts/changes.log`
 - 复现命令：<完整命令>
-```
+````
 
 ## 撰写要求
 

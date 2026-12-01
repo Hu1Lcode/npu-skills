@@ -47,9 +47,13 @@ def from_baseline(path):
     values = [float(run["e2e_ms"]) for run in runs]
     dit_values = []
     for run in runs:
-        if run.get("dit_step_ms_median") is None:
-            raise ValueError("推理基线缺少 runs[*].dit_step_ms_median（DiT 单步时间必须采集）")
-        dit_values.append(float(run["dit_step_ms_median"]))
+        dit = run.get("dit_step_ms_median", run.get("dit_step_ms"))
+        if dit is None:
+            raise ValueError(
+                "推理基线缺少 runs[*].dit_step_ms_median"
+                "（历史别名 dit_step_ms 也接受；DiT 单步时间必须采集）"
+            )
+        dit_values.append(float(dit))
     return values, "e2e_ms", (dit_values, "dit_step_ms")
 
 
