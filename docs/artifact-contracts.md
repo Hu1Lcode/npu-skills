@@ -10,19 +10,24 @@
 │   ├── env_info.json                # [SOP P0] 硬件/CANN/驱动/torch_npu/git 自检
 │   ├── model_info.json              # [SOP P0] 模型类型、结构、参数量、输入规格
 │   ├── probes.patch                 # [npu-baseline-benchmark] 可开关分段打点补丁
-│   ├── baseline_stats.json          # [npu-baseline-benchmark] 3 次基线抖动校验
+│   ├── stages.instrumented.json     # [npu-baseline-benchmark] 打点拆解原始 records/summary
+│   ├── baseline_stats.json          # [npu-baseline-benchmark] 无打点基线平均值与抖动校验
 │   ├── npu_smi.csv                  # [npu-profiling] npu-smi 遥测采样
 │   ├── fusion_ops.json              # [npu-op-optimize] 本机可用 npu_* 算子清单
 │   ├── env.applied.sh               # [npu-op-optimize] 已固化环境变量脚本
 │   ├── optimization_candidates.json # [npu-op-optimize] 优化候选清单（non_invasive / invasive_pending_decision）
+│   ├── pipeline_scan.json           # [npu-pipeline-analysis] 静态扫描候选（仅作线索）
+│   ├── pipeline_breakdown.skeleton.md # [npu-pipeline-analysis] 扫描器生成的报告骨架（内部工作文件）
+│   ├── pipeline_map.json            # [npu-pipeline-analysis] 可选：人工核实后的结构化映射
+│   ├── pipeline_breakdown_check.json # [npu-pipeline-analysis] 报告结构校验结果
 │   ├── precision/                   # [npu-precision-compare] 精度对比报告与逐层 dump
 │   ├── profile_compare.json         # [npu-profiling P7.5] baseline vs final profile 结构化对比
 │   ├── tests/<opt_id>/result.json   # [SOP/测试] 单点成对测试结果
 │   └── backups/                     # [SOP P6] 非 git 仓库文件级备份
 ├── env_intake_report.md             # [SOP P0] 环境/卡状态/模型信息/口径/召回经验可读摘要
-├── pipeline_breakdown.md            # [npu-pipeline-analysis] 调用链、模型映射、打点位
-├── baseline.json                    # [npu-baseline-benchmark] 分段基线数据（机器可读）
-├── baseline_report.md               # [npu-baseline-benchmark] 3次基线、抖动与阶段拆解分析报告
+├── pipeline_breakdown.md            # [npu-pipeline-analysis] 调用链、模型映射、打点位（主交付）
+├── baseline.json                    # [npu-baseline-benchmark] 无打点基线 + 打点阶段拆解（机器可读）
+├── baseline_report.md               # [npu-baseline-benchmark] 无打点基线、抖动与阶段拆解分析报告
 ├── prof/
 │   ├── baseline/                    # [npu-baseline-benchmark P2] P7.5 对照基线 Profiling（含 manifest.json）
 │   ├── warmstart/                   # [npu-profiling P3/P4] 可选，含 P3 优化，不能当原始基线
@@ -35,17 +40,19 @@
 ├── precision_report.md              # [npu-precision-compare] 精度对比结论与逐层定位可读报告
 ├── stack_verification.md            # [SOP P7] Patch 栈集成验证与全栈复测可读报告
 ├── patches/                         # [SOP P7/P8] 001-*.patch、all.patch、index.json、stack_verify.json
-├── agent/                           # [SOP] plan.md、state.json、experience_recall.json
+├── agent/                           # [SOP] plan.md、state.json、experience_recall.json、input_check.json、input_request.md
 ├── final_summary.json               # [SOP P8] 机器可读汇总（与 final_report.md 数字一致）
 └── final_report.md                  # [SOP P8] 固定 8 节交付报告
 ```
 
 ## 2. 子 Skill 衔接矩阵
 
+> 下表是各子 Skill 单点最小输入摘要；完整 L1–L4 字段、任务矩阵、默认值与缺失输入处理以 [task-input-contract.md](./task-input-contract.md) 为准。所有 Skill 独立调用时先运行 `npu-model-tuning/scripts/check_task_inputs.py`，SOP 模式复用 `state.json` 的 `input`。
+
 | 子 Skill | 最小必需输入（单点可用） | 可选上游输入（存在则自动复用） | 标准产出 |
 |---|---|---|---|
-| `npu-pipeline-analysis` | 代码目录 + 启动脚本 | `<out_dir>/artifacts/model_info.json` | `<out_dir>/pipeline_breakdown.md` |
-| `npu-baseline-benchmark` | 代码目录 + 启动脚本 | `<out_dir>/pipeline_breakdown.md` | `<out_dir>/baseline_report.md`、`<out_dir>/baseline.json`、`<out_dir>/artifacts/probes.patch`、`<out_dir>/artifacts/baseline_stats.json`；SOP 模式下另产出 `<out_dir>/prof/baseline/` + `manifest.json` |
+| `npu-pipeline-analysis` | `task=pipeline_analysis` + `mode` + `out_dir` + 代码目录 + 启动脚本 | `<out_dir>/artifacts/model_info.json`、`agent/experience_recall.json` | `<out_dir>/pipeline_breakdown.md`（**唯一交付物**，含调用链 + Pipeline 拆解 + 模型结构）；`artifacts/pipeline_scan.json` 等仅为内部工作文件 |
+| `npu-baseline-benchmark` | 代码目录 + 启动脚本 | `<out_dir>/pipeline_breakdown.md` | `<out_dir>/baseline_report.md`、`<out_dir>/baseline.json`（无打点基线 + `stage_breakdown`）、`<out_dir>/artifacts/probes.patch`、`<out_dir>/artifacts/baseline_stats.json`、`<out_dir>/artifacts/stages.instrumented.json`；SOP 模式下另产出 `<out_dir>/prof/baseline/` + `manifest.json` |
 | `npu-profiling` | 已有 `prof/` 目录 **或**（代码目录 + 启动脚本） | `<out_dir>/baseline.json`、`<out_dir>/pipeline_breakdown.md`、`<out_dir>/prof/baseline/` | `<out_dir>/prof/`、`<out_dir>/artifacts/npu_smi.csv`、`<out_dir>/profiling_analysis.md`；P7.5 模式另产出 `<out_dir>/final_profiling_analysis.md`、`<out_dir>/artifacts/profile_compare.json` |
 | `npu-op-optimize` | 代码目录 + 启动脚本 | `<out_dir>/profiling_analysis.md`、`<out_dir>/pipeline_breakdown.md`、`<out_dir>/baseline.json` | `<out_dir>/artifacts/fusion_ops.json`、`<out_dir>/artifacts/env.applied.sh`、`<out_dir>/artifacts/optimization_candidates.json`、`<out_dir>/optimization_ledger.md`、`<out_dir>/invasive_candidates.md` |
 | `npu-precision-compare` | 参考输出 vs 候选输出（文件/目录）**或** 两组运行命令 | `<out_dir>/pipeline_breakdown.md` | `<out_dir>/precision_report.md`、`<out_dir>/artifacts/precision/precision_report.json`（及可选逐层 dump） |
@@ -55,14 +62,40 @@
 ## 3. 关键 JSON Schema 约定
 
 ### `baseline.json`
-- **推理模式 (`mode: "inference"`)**：`runs` 数组至少 3 项，每项含 `run`、`e2e_ms`、`dit_step_ms_median`（5 步预热后的 DiT 单步中位数）；顶层含 `denoise_steps`（固定 10 步左右）与各阶段耗时/占比；不报 P50/P99/吞吐。历史字段 `dit_step_ms` 作为 `dit_step_ms_median` 的别名读取（新产物必须写 `dit_step_ms_median`）。
-- **训练模式 (`mode: "training"`)**：`runs` 数组至少 3 项，每项含 `run`、`s_per_step`、`p50_s_per_step`、`p99_s_per_step`、`samples_per_s`（均取自完整训练日志）；`stages` 为单步内阶段拆解；不报 E2E。
-- **有效性门禁**：3 轮抖动 `(max - min) / median * 100% <= 10%`（`baseline_stats.py` 退出码 0 表示全部有效）。
+基线分为两段：**无打点基线（权威数字）** + **打点阶段拆解（解释性数据）**，不得混为同一份测量。
+
+- **公共字段**：`schema_version`、`mode`、`device`、`command`、`protocol`、`baseline`、`stage_breakdown`。
+- **无打点门槛**：`protocol.probe_enabled` 必须为 `false`，即测量期间未启用 `StageTimer`/profiler；打点拆解记录在 `stage_breakdown`，其 `probe_enabled` 必须为 `true`。
+- **推理模式 (`mode: "inference"`)**：`protocol` 含 `warmup_runs: 1`、`measured_runs: 3`、实际 `denoise_steps`、`jitter_threshold_pct`；`runs` 必须恰好 3 项，每项含 `run`、`e2e_ms`；`baseline` 含 `metric: "e2e_ms"`、`mean_ms`（3 次算术平均）、`min_ms`、`max_ms`、`jitter_pct`、`valid`。
+- **训练模式 (`mode: "training"`)**：`protocol` 含 `total_steps: 20`、`warmup_steps: 10`、`measure_steps: 10`；`step_times` 必须恰好 10 项（step 11–20），每项含 `step`、`time_ms`；`baseline` 含 `metric: "s_per_step"`、`mean_s_per_step`（10 步算术平均）、`min_s_per_step`、`max_s_per_step`、`jitter_pct`、`valid`。
+- **打点拆解**：`stage_breakdown.stages` 至少一项，每项含 `name`、`mean_ms`（可附 `share_pct`、`parent`）；推理重点覆盖 `prompt_encode` / `image_encode` / `dit_denoise` / `vae_decode` 等 pipeline 阶段；训练一级阶段覆盖 `dataloader` / `forward` / `backward` / `optimizer` / `zero_grad`，且 `forward` 必须继续拆出 `forward.text_encode` / `forward.vae_encode`（或 `forward.vae_decode`）/ `forward.dit` / `forward.loss` 等模型组件子阶段（带 `parent: "forward"`，子阶段 `share_pct` 以 `forward` 均值为分母），不能只报 `forward` 总数。
+- **有效性门禁**：抖动 `(max - min) / mean * 100% <= jitter_threshold_pct`（默认 10%）；`baseline.valid` 必须为 `true`，否则该性能不能作为基线。`baseline_stats.py` 退出码 0 表示有效。
+- 完整结构与示例见 `skills/npu-baseline-benchmark/references/instrumentation.md`。
 
 ### `precision_report.json`
 - 主判据：`cosine >= 0.999`（`pass: true/false`；`cosine` 在参考/候选全零时为 `null`，须人工确认口径）。
 - 辅助指标：`max_abs_diff`、`mean_abs_diff`、`rmse`、`rel_l2`；图像/视频另含 `psnr`、`ssim`。
 - 必备字段：`type`（tensor/image/video）、`shape`、`element_count`、`cosine_defined`。
+
+### `pipeline_scan.json`
+- 由 `npu-pipeline-analysis/scripts/scan_pipeline.py` 生成；顶层含 `schema_version`、`repo`、`entry`、`mode`、`mode_suggestion`、`mode_confidence`、`mode_evidence`、`framework_hints`、`candidates`、`unresolved`、`stats`；
+- `candidates` 含 `pipelines`、`components`、`functions`、`call_sites`、`constructions`，每项至少含 `file` 与 `line`；
+- `unresolved` 每项含 `kind`、`file`、`line`、`reason`、`suggested_fallback`；
+- 该文件只是扫描候选，**不能替代** `pipeline_breakdown.md`；`mode_suggestion` 必须经用户确认后才能写入 `mode`。
+
+### `pipeline_map.json`（可选）
+- 人工核实后的结构化映射；不提供时 `pipeline_breakdown.md` 仍然有效；
+- 必备字段：`schema_version`、`repo`、`mode`、`entry`、`pipeline`、`components`、`stages`、`probes`、`unresolved`、`evidence`；
+- `components[]` 含 `name`、`model_class`、`definition`、`construction`、`call_site`、`forward`、`operators`、`evidence`、`confidence`；
+- `stages[]` 含 `name`、`component`、`file_line`、`input`、`output`、`probes`、`hotspot_prior`；
+- 与 `pipeline_breakdown.md` 的组件名、阶段名、打点 id 必须一致，`check_pipeline_breakdown.py` 会检查。
+
+### `pipeline_breakdown.md`
+- 固定五节：启动入口与运行模式、阶段切分表、模型结构与调用映射、Mermaid 调用图与打点位置、未解决项与假设；
+- 阶段表列：`阶段`、`模型/模块`、`源码 file:line`、`输入 → 输出`、`打点位置`、`先验热点`；
+- 映射表列：`组件`、`模型类/函数`、`定义 file:line`、`构造/加载点`、`pipeline 调用点`、`forward 入口`、`关键算子/融合候选`、`证据/置信度`；
+- 每个阶段必须有 `T<n>` 打点位；`file:line` 必须可回指真实文件与行号，外部包用 `external:<package>==<version>`；
+- 模板：`skills/npu-pipeline-analysis/assets/pipeline-breakdown-template.md`。
 
 ### `profile_compare.json`
 - `baseline` / `final`：各自包含 `dir` 与可用的 `step_trace_time`、`kernel_details`、`op_statistics`（或回退的 `op_summary`）汇总；
@@ -97,6 +130,7 @@
 
 ### `agent/state.json`
 - 由 `sop_state.py init` 初始化；必备字段：`schema_version`、`goal`、`protocol`、`repo`、`out_dir`、`phase`、`status`、`created_at`、`updated_at`、`history`。
+- 新版本同时写入 `input` 块（完整 L1–L4，见 [task-input-contract.md](./task-input-contract.md)）；`goal` 保留兼容。
 - 阶段只允许 `P0`–`P8`；schema 见 `skills/npu-model-tuning/assets/state.schema.json`。
 
 ## 4. 每阶段可读 Markdown 交付清单
@@ -106,8 +140,8 @@
 | 阶段 | 负责 Skill | 人类可读 MD 报告 | 核心阅读内容 |
 | --- | --- | --- | --- |
 | P0 接入建档 | `npu-model-tuning` | `<out_dir>/env_intake_report.md` | 硬件/CANN/torch_npu 环境、卡状态、模型信息、smoke/full 口径、召回经验摘要 |
-| P1 调用链拆解 | `npu-pipeline-analysis` | `<out_dir>/pipeline_breakdown.md` | 启动参数解析、模型定义与算子 `file:line` 映射表、Mermaid 流程图、打点位 |
-| P2 基线拆解 | `npu-baseline-benchmark` | `<out_dir>/baseline_report.md` | 3 次任务耗时与抖动校验、各阶段耗时/占比表、DiT 单步或训练步时拆解结论 |
+| P1 调用链拆解 | `npu-pipeline-analysis` | `<out_dir>/pipeline_breakdown.md` | 启动参数解析、模型结构与算子 `file:line` 映射表、Mermaid 流程图、打点位 |
+| P2 基线拆解 | `npu-baseline-benchmark` | `<out_dir>/baseline_report.md` | 无打点基线（推理 3 次逐次值 / 训练后 10 步逐 step 值）、平均值与抖动校验、Pipeline 各阶段耗时/占比表 |
 | P4 Profiling 诊断 | `npu-profiling` | `<out_dir>/profiling_analysis.md` | Computing/Communication/Free 分型、Task Type 占比、Top-N 热点与候选优化方向 |
 | P3+P5 优化迭代 | `npu-op-optimize` | `<out_dir>/optimization_ledger.md` + `invasive_candidates.md` + `artifacts/optimization_candidates.json` | 逐点实验台账（收益/精度/状态）、按预期收益降序的侵入性优化决策清单，以及供 P7.5 复核的机器可读候选清单 |
 | P7 精度对齐 | `npu-precision-compare` | `<out_dir>/precision_report.md` | PASS/FAIL 结论、cosine/误差/PSNR/SSIM 对比表、异常层逐层排查轨迹 |

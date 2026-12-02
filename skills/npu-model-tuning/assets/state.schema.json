@@ -28,6 +28,36 @@
       }
     },
     "protocol": {"type": "object"},
+    "input": {
+      "type": "object",
+      "properties": {
+        "schema_version": {"type": "integer", "const": 1},
+        "task": {
+          "enum": ["end_to_end", "pipeline_analysis", "baseline_benchmark", "profiling", "op_optimize", "precision_compare"]
+        },
+        "mode": {"enum": ["inference", "training"]},
+        "out_dir": {"type": "string"},
+        "repo": {"type": "string"},
+        "entry": {"type": "string"},
+        "devices": {},
+        "env": {"type": "object"},
+        "profile_dir": {"type": "string"},
+        "reference": {"type": "string"},
+        "candidate": {"type": "string"},
+        "run_commands": {"type": "array", "items": {"type": "string"}},
+        "metric": {"type": "string"},
+        "target": {"type": "string"},
+        "precision_threshold": {"type": "number"},
+        "baseline_runs": {"type": "integer"},
+        "jitter_threshold_pct": {"type": "number"},
+        "change_scope": {"type": "string"},
+        "forbidden_techniques": {"type": "array", "items": {"type": "string"}},
+        "time_budget": {"type": "string"},
+        "allow_invasive": {"type": "boolean"},
+        "upstream_artifacts": {"type": "object"},
+        "experience_store": {"type": "string"}
+      }
+    },
     "repo": {"type": "string"},
     "repo_type": {"enum": ["git", "non_git"]},
     "branch": {"type": "string"},

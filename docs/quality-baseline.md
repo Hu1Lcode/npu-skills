@@ -1,6 +1,6 @@
-# 质量基线（Milestone 1）
+# 质量基线
 
-记录时间：2026-12-01。本文件是后续逐 Skill 优化的回归基线：任何改动后，六个 Skill 的 Tier 1 状态不得低于本基线，pytest 必须全部通过。Milestone 1 在 Milestone 0 基础上完成 `npu-model-tuning` 第一轮增强（受控自动化、P7/P7.5 门禁、经验库闭环、多 Agent 模板与报告契约），并重新跑完 Tier 1 与全量 pytest。
+记录时间：2026-12-02。本文件是后续逐 Skill 优化的回归基线：任何改动后，六个 Skill 的 Tier 1 状态不得低于本基线，pytest 必须全部通过。本轮在 Milestone 1（`npu-model-tuning` 第一轮增强）基础上完成 `npu-pipeline-analysis` 重构与 `npu-baseline-benchmark` 协议调整：统一 L1–L4 任务输入契约、静态扫描器、五节报告校验器与 P1 门禁委托；基线改为“先无打点测量（推理 1 warmup + 3 次取平均；训练 20 step 后 10 步取平均）→ 再按调用链打点拆解”，且训练 `stage_breakdown` 必须在 `forward` 内继续拆出 text_encode / VAE / DiT / loss 等组件子阶段；重新跑完全量 pytest。
 
 ## 工具版本
 
@@ -36,6 +36,7 @@ done
 - Security Scan 可能存在非阻断的 medium/low 提示（如脚本中的 `subprocess` 调用与 magic number）；以 `overall_status=passed` 且无 high/critical 为准。
 - 历史经验库文件从 JSONL 迁移为 JSON 数组，是为了让 SkillSpector 能完整静态解析经验数据；`experience.py` 仍兼容读取旧的 JSONL 库。
 - `npu-model-tuning` 的 OpenClaw harness 提示 SKILL.md 读取预算偏高（HARNESS-LOW，不计入阻断或 Quality 分数）；后续可继续把细节下沉到 `references/`。
+- `npu-pipeline-analysis` 本轮已消除脚本 `deep_nesting` 提示；剩余非阻断提示为工具范围声明（LP3）、脚本 magic numbers 与作者邮箱缺失，均不影响 Tier 1 `passed` 与 Quality 100/100。
 
 ## pytest 基线
 
@@ -43,12 +44,13 @@ done
 uv run --no-project --with pytest --with numpy pytest -q
 ```
 
-结果：`65 passed`。
+结果：`86 passed`。
 
 覆盖范围：
 
-- `tests/test_scripts_smoke.py`：15 个脚本的语法、`--help`、跨 Skill 依赖、SKILL.md 引用与 frontmatter 一致性；
+- `tests/test_scripts_smoke.py`：18 个脚本的语法、`--help`、跨 Skill 依赖、SKILL.md 引用与 frontmatter 一致性；
 - `tests/test_artifact_schemas.py`：`docs/artifact-contracts.md` 中核心产物契约（基线、精度、Profile 对比、manifest、栈验证、patch 索引、经验库）与关键脚本的兼容性；
-- `tests/test_sop_workflow.py`：`sop_state.py` 初始化/推进/恢复、`validate_artifacts.py` P0/P7.5/P8 门禁（manifest 同口径、`failed` 阻断、报告 8 节）、`experience.py` verified 证据/去重/`--store`、`make_patches.py` 脏工作区/probe 过滤、`verify_stack.py` smoke/full 顺序与跳过逻辑、`env_check.py` 可见卡映射。
+- `tests/test_sop_workflow.py`：`sop_state.py` 初始化/推进/恢复、`validate_artifacts.py` P0/P7.5/P8 门禁（manifest 同口径、`failed` 阻断、报告 8 节）、`experience.py` verified 证据/去重/`--store`、`make_patches.py` 脏工作区/probe 过滤、`verify_stack.py` smoke/full 顺序与跳过逻辑、`env_check.py` 可见卡映射；
+- `tests/test_pipeline_analysis.py`：`scan_pipeline.py` 推理/训练模式建议与 `--suggest-only`、`pipeline_breakdown.md` 五节结构/`file:line`/`pipeline_map.json` 校验、统一输入契约的缺失阻断与任务矩阵、`sop_state.py` 输入块、P1 校验委托。
 
 依赖清单见仓库根目录 `requirements-dev.txt`。

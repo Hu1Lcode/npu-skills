@@ -13,11 +13,17 @@ import json
 import os
 import re
 import statistics
+import subprocess
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from sop_state import PHASES, validate_state  # noqa: E402
+
+SKILLS_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+PIPELINE_CHECK = os.path.join(
+    SKILLS_ROOT, "npu-pipeline-analysis", "scripts", "check_pipeline_breakdown.py"
+)
 
 VERIFICATION_STATUSES = {"verified", "mechanism_verified", "time_only", "failed"}
 BASELINE_MODES = {"inference", "training"}
@@ -58,6 +64,10 @@ def require_keys(payload, keys, label, errors):
         errors.append(f"{label} 缺少字段: {sorted(missing)}")
 
 
+def _number(value):
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
 def check_baseline(payload, errors, warnings):
     if not isinstance(payload, dict):
         errors.append("baseline.json 顶层必须是对象")
@@ -66,42 +76,114 @@ def check_baseline(payload, errors, warnings):
     if mode not in BASELINE_MODES:
         errors.append(f"baseline.json mode 非法: {mode!r}")
         return
-    runs = payload.get("runs")
-    if not isinstance(runs, list) or len(runs) < 3:
-        errors.append("baseline.json runs 至少需要 3 项")
-        return
+    protocol = payload.get("protocol")
+    if not isinstance(protocol, dict):
+        errors.append("baseline.json 缺少 protocol 对象")
+        protocol = {}
+    if protocol.get("probe_enabled") is not False:
+        errors.append("baseline.json 必须是无打点基线：protocol.probe_enabled 必须为 false")
+    baseline = payload.get("baseline")
+    if not isinstance(baseline, dict):
+        errors.append("baseline.json 缺少 baseline 对象")
+        baseline = {}
+    if baseline.get("valid") is not True:
+        errors.append("baseline.json baseline.valid != true：基线抖动超阈值或数据不完整，不能作为基线")
+
     if mode == "inference":
-        if "denoise_steps" not in payload:
-            errors.append("推理 baseline.json 缺少 denoise_steps")
+        runs = payload.get("runs")
+        if not isinstance(runs, list) or len(runs) != 3:
+            errors.append("推理 baseline.json runs 必须恰好 3 项（warmup 1 次之外的 3 次测量）")
+            runs = runs if isinstance(runs, list) else []
+        if protocol.get("warmup_runs") != 1:
+            errors.append("推理 baseline.json protocol.warmup_runs 必须为 1")
+        if protocol.get("measured_runs") != 3:
+            errors.append("推理 baseline.json protocol.measured_runs 必须为 3")
+        if "denoise_steps" not in protocol:
+            errors.append("推理 baseline.json protocol 缺少 denoise_steps")
+        if baseline.get("metric") != "e2e_ms":
+            errors.append("推理 baseline.json baseline.metric 必须为 e2e_ms")
+        values = []
         for index, run in enumerate(runs, 1):
             if not isinstance(run, dict):
                 errors.append(f"baseline.json runs[{index}] 不是对象")
                 continue
-            if "e2e_ms" not in run:
-                errors.append(f"baseline.json runs[{index}] 缺少 e2e_ms")
-            if "dit_step_ms_median" not in run and "dit_step_ms" not in run:
-                errors.append(f"baseline.json runs[{index}] 缺少 dit_step_ms_median（或别名 dit_step_ms）")
+            if not _number(run.get("e2e_ms")):
+                errors.append(f"baseline.json runs[{index}] 缺少数值 e2e_ms")
+            else:
+                values.append(float(run["e2e_ms"]))
+        mean = baseline.get("mean_ms")
+        if not _number(mean):
+            errors.append("推理 baseline.json baseline.mean_ms 必须是数值")
+        elif len(values) == 3:
+            expected = statistics.fmean(values)
+            if expected and abs(mean - expected) / expected > 0.01:
+                warnings.append(
+                    f"baseline.mean_ms={mean} 与 3 次 e2e_ms 平均值 {expected:.3f} 差异超过 1%"
+                )
+            threshold = protocol.get("jitter_threshold_pct", 10)
+            jitter = (max(values) - min(values)) / expected * 100.0 if expected else float("inf")
+            if jitter > threshold:
+                warnings.append(
+                    f"推理 3 次 e2e_ms 抖动 {jitter:.2f}% > {threshold}%，需确认 baseline_stats 判定无效"
+                )
     else:
-        for index, run in enumerate(runs, 1):
-            if not isinstance(run, dict):
-                errors.append(f"baseline.json runs[{index}] 不是对象")
+        steps = payload.get("step_times")
+        if not isinstance(steps, list) or len(steps) != 10:
+            errors.append("训练 baseline.json step_times 必须恰好 10 项（前 10 步 warmup，后 10 步测量）")
+            steps = steps if isinstance(steps, list) else []
+        if protocol.get("total_steps") != 20:
+            errors.append("训练 baseline.json protocol.total_steps 必须为 20")
+        if protocol.get("warmup_steps") != 10:
+            errors.append("训练 baseline.json protocol.warmup_steps 必须为 10")
+        if protocol.get("measure_steps") != 10:
+            errors.append("训练 baseline.json protocol.measure_steps 必须为 10")
+        if baseline.get("metric") != "s_per_step":
+            errors.append("训练 baseline.json baseline.metric 必须为 s_per_step")
+        values_s = []
+        for index, item in enumerate(steps, 1):
+            if not isinstance(item, dict):
+                errors.append(f"baseline.json step_times[{index}] 不是对象")
                 continue
-            for key in ("s_per_step", "p50_s_per_step", "p99_s_per_step", "samples_per_s"):
-                if key not in run:
-                    errors.append(f"baseline.json runs[{index}] 缺少 {key}")
-    # 抖动提示：有 baseline_stats 时以脚本结果为准，否则仅提示。
-    values = []
-    key = "e2e_ms" if mode == "inference" else "s_per_step"
-    for run in runs:
-        try:
-            values.append(float(run[key]))
-        except (KeyError, TypeError, ValueError):
-            pass
-    if len(values) >= 3:
-        median = statistics.median(values)
-        jitter = ((max(values) - min(values)) / median * 100.0) if median else float("inf")
-        if jitter > 10.0:
-            warnings.append(f"baseline {key} 抖动 {jitter:.2f}% > 10%，需检查 baseline_stats 是否判定无效")
+            if not _number(item.get("time_ms")):
+                errors.append(f"baseline.json step_times[{index}] 缺少数值 time_ms")
+            else:
+                values_s.append(float(item["time_ms"]) / 1000.0)
+        mean_s = baseline.get("mean_s_per_step")
+        if not _number(mean_s):
+            errors.append("训练 baseline.json baseline.mean_s_per_step 必须是数值")
+        elif len(values_s) == 10:
+            expected = statistics.fmean(values_s)
+            if expected and abs(mean_s - expected) / expected > 0.01:
+                warnings.append(
+                    f"baseline.mean_s_per_step={mean_s} 与 10 步平均值 {expected:.6f} 差异超过 1%"
+                )
+
+    breakdown = payload.get("stage_breakdown")
+    if not isinstance(breakdown, dict):
+        errors.append("baseline.json 缺少 stage_breakdown（按 pipeline_breakdown.md 打点拆解）")
+        return
+    if breakdown.get("probe_enabled") is not True:
+        errors.append("baseline.json stage_breakdown.probe_enabled 必须为 true")
+    stages = breakdown.get("stages")
+    if not isinstance(stages, list) or not stages:
+        errors.append("baseline.json stage_breakdown.stages 不能为空")
+        return
+    for index, stage in enumerate(stages, 1):
+        if not isinstance(stage, dict):
+            errors.append(f"baseline.json stage_breakdown.stages[{index}] 不是对象")
+            continue
+        if not stage.get("name"):
+            errors.append(f"baseline.json stage_breakdown.stages[{index}] 缺少 name")
+        if not _number(stage.get("mean_ms")):
+            errors.append(f"baseline.json stage_breakdown.stages[{index}] 缺少数值 mean_ms")
+    if mode == "training":
+        names = [stage.get("name") for stage in stages if isinstance(stage, dict)]
+        if not any(isinstance(name, str) and name.startswith("forward.") for name in names):
+            warnings.append(
+                "训练 baseline.json stage_breakdown 未包含 forward.* 组件子阶段"
+                "（forward.text_encode / forward.vae_encode 或 forward.vae_decode / "
+                "forward.dit / forward.loss），无法定位训练主要优化点"
+            )
 
 
 def check_manifest(path, purpose, errors):
@@ -232,7 +314,35 @@ def check_report(path, errors):
             errors.append(f"final_report.md 缺少关键内容: {required}")
 
 
-def check_stage(out_dir, stage, errors, warnings):
+def run_pipeline_check(out_dir, repo, errors, warnings):
+    """P1 委托 npu-pipeline-analysis 的专用校验器；缺失时仅保留基础文件检查。"""
+    report = os.path.join(out_dir, "pipeline_breakdown.md")
+    if not os.path.exists(report) or not os.path.exists(PIPELINE_CHECK):
+        return
+    check_json = os.path.join(out_dir, "artifacts", "pipeline_breakdown_check.json")
+    command = [sys.executable, PIPELINE_CHECK, "--out-dir", out_dir, "--json", check_json]
+    if repo:
+        command.extend(["--repo", repo])
+    try:
+        proc = subprocess.run(command, capture_output=True, text=True, timeout=120)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        errors.append(f"P1 pipeline_breakdown 子检查执行失败: {exc}")
+        return
+    payload = None
+    try:
+        payload = json.loads(proc.stdout)
+    except json.JSONDecodeError:
+        pass
+    if payload is None:
+        errors.append(f"P1 pipeline_breakdown 子检查无有效 JSON（exit={proc.returncode}）: {proc.stderr.strip()}")
+        return
+    for item in payload.get("errors", []):
+        errors.append(f"P1 pipeline_breakdown 子检查: {item}")
+    for item in payload.get("warnings", []):
+        warnings.append(f"P1 pipeline_breakdown 子检查: {item}")
+
+
+def check_stage(out_dir, stage, errors, warnings, repo=None):
     if stage == "P0":
         for relative in ("agent/plan.md", "agent/state.json", "artifacts/env_info.json",
                          "artifacts/model_info.json", "env_intake_report.md"):
@@ -247,6 +357,7 @@ def check_stage(out_dir, stage, errors, warnings):
                          "model_info.json", errors)
     elif stage == "P1":
         require_file(out_dir, "pipeline_breakdown.md", errors)
+        run_pipeline_check(out_dir, repo, errors, warnings)
     elif stage == "P2":
         for relative in ("baseline.json", "baseline_report.md", "artifacts/probes.patch",
                          "artifacts/baseline_stats.json"):
@@ -345,8 +456,16 @@ def main():
     stages = PHASES if args.stage == "all" else [args.stage]
     errors = []
     warnings = []
+    repo = None
+    state_path = os.path.join(args.out_dir, "agent", "state.json")
+    if os.path.exists(state_path):
+        try:
+            with open(state_path, "r", encoding="utf-8") as handle:
+                repo = json.load(handle).get("repo")
+        except (OSError, json.JSONDecodeError):
+            pass
     for stage in stages:
-        check_stage(args.out_dir, stage, errors, warnings)
+        check_stage(args.out_dir, stage, errors, warnings, repo=repo)
     ok = not errors and (not args.strict or not warnings)
     report = {
         "out_dir": os.path.abspath(args.out_dir),

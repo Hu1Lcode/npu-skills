@@ -17,6 +17,14 @@ import sys
 from datetime import datetime, timezone
 
 PHASES = ["P0", "P1", "P2", "P3", "P4", "P5", "P6", "P7", "P7.5", "P8"]
+TASKS = (
+    "end_to_end",
+    "pipeline_analysis",
+    "baseline_benchmark",
+    "profiling",
+    "op_optimize",
+    "precision_compare",
+)
 PHASE_LABELS = {
     "P0": "接入建档、环境、口径、经验召回",
     "P1": "调用链拆解",
@@ -37,14 +45,18 @@ DEFAULT_PROTOCOL = {
     "baseline_runs": 3,
     "jitter_threshold_pct": 10,
     "inference": {
-        "screen": {"warmup": "1 round", "denoise_steps": 5},
-        "baseline": {"warmup": "1 round", "denoise_steps": "~10", "dit_step_warmup": 5},
-        "final": {"denoise_steps": "same as baseline"},
+        "screen": {"warmup": "1 run", "denoise_steps": 5, "probe_enabled": False},
+        "baseline": {"warmup_runs": 1, "measured_runs": 3, "denoise_steps": "launch script",
+                     "probe_enabled": False},
+        "breakdown": {"runs": 1, "probe_enabled": True, "dit_step_warmup": 5},
+        "final": {"denoise_steps": "same as baseline", "probe_enabled": False},
     },
     "training": {
-        "screen": {"warmup": 20, "steps": 10},
-        "baseline": {"runs": 3, "log_metrics": "s/step, P50, P99, throughput", "full_run": True},
-        "final": {"warmup": 20, "steps": "original script"},
+        "screen": {"warmup": 10, "steps": 10, "probe_enabled": False},
+        "baseline": {"total_steps": 20, "warmup_steps": 10, "measure_steps": 10,
+                     "probe_enabled": False},
+        "breakdown": {"warmup_steps": 10, "measure_steps": 10, "probe_enabled": True},
+        "final": {"warmup": 20, "steps": "original script", "probe_enabled": False},
     },
 }
 
@@ -87,6 +99,14 @@ def validate_state(state):
         errors.append("protocol 必须是对象")
     if not isinstance(state.get("history"), list):
         errors.append("history 必须是数组")
+    if "input" in state:
+        inputs = state.get("input")
+        if not isinstance(inputs, dict):
+            errors.append("input 必须是对象")
+        elif inputs.get("task") not in TASKS:
+            errors.append(f"input.task 非法: {inputs.get('task')!r}（允许 {TASKS}）")
+        elif inputs.get("mode") not in ("inference", "training"):
+            errors.append(f"input.mode 非法: {inputs.get('mode')!r}")
     return errors
 
 
@@ -96,7 +116,9 @@ def _plan_markdown(state):
         "",
         f"- 仓库：`{state['repo']}`",
         f"- 输出目录：`{state['out_dir']}`",
+        f"- 任务类型：`{state.get('input', {}).get('task', 'end_to_end')}`",
         f"- 模式：`{state['goal']['mode']}`",
+        f"- 启动入口：`{state.get('input', {}).get('entry') or '未记录'}`",
         f"- 目标指标：`{state['goal']['metric']}`，目标：`{state['goal']['target']}`",
         f"- 精度红线：`{state['goal']['precision']}`",
         "",
@@ -126,6 +148,11 @@ def cmd_init(args):
     os.makedirs(os.path.join(args.out_dir, "patches"), exist_ok=True)
     os.makedirs(os.path.join(args.out_dir, "prof"), exist_ok=True)
     created = now()
+    repo = os.path.abspath(args.repo)
+    out_dir = os.path.abspath(args.out_dir)
+    forbidden = [
+        item.strip() for item in (args.forbidden_techniques or "").split(",") if item.strip()
+    ]
     state = {
         "schema_version": 1,
         "goal": {
@@ -134,12 +161,41 @@ def cmd_init(args):
             "target": args.target,
             "precision": args.precision,
         },
-        "protocol": DEFAULT_PROTOCOL,
-        "repo": os.path.abspath(args.repo),
+        "input": {
+            "schema_version": 1,
+            "task": args.task,
+            "mode": args.mode,
+            "out_dir": out_dir,
+            "repo": repo,
+            "entry": args.entry or "",
+            "devices": args.devices or "",
+            "env": {},
+            "profile_dir": args.profile_dir or "",
+            "reference": args.reference or "",
+            "candidate": args.candidate or "",
+            "run_commands": list(args.run_command or []),
+            "metric": args.metric,
+            "target": args.target,
+            "precision_threshold": args.precision_threshold,
+            "baseline_runs": args.baseline_runs,
+            "jitter_threshold_pct": args.jitter_threshold_pct,
+            "change_scope": args.change_scope or "",
+            "forbidden_techniques": forbidden,
+            "time_budget": args.time_budget or "",
+            "allow_invasive": bool(args.allow_invasive),
+            "upstream_artifacts": {},
+            "experience_store": args.experience_store or "",
+        },
+        "protocol": {
+            **DEFAULT_PROTOCOL,
+            "baseline_runs": args.baseline_runs,
+            "jitter_threshold_pct": args.jitter_threshold_pct,
+        },
+        "repo": repo,
         "repo_type": "git" if os.path.isdir(os.path.join(args.repo, ".git")) else "non_git",
         "branch": args.branch or "",
         "baseline_commit": args.baseline_commit or "",
-        "out_dir": os.path.abspath(args.out_dir),
+        "out_dir": out_dir,
         "phase": "P0",
         "status": "in_progress",
         "created_at": created,
@@ -185,6 +241,7 @@ def cmd_status(args):
     next_phase = PHASES[index + 1] if 0 <= index < len(PHASES) - 1 else None
     payload = {
         "out_dir": os.path.abspath(args.out_dir),
+        "task": state.get("input", {}).get("task", ""),
         "phase": state.get("phase"),
         "phase_label": PHASE_LABELS.get(state.get("phase"), ""),
         "status": state.get("status"),
@@ -213,6 +270,7 @@ def cmd_resume(args):
     next_phase = PHASES[index + 1] if 0 <= index < len(PHASES) - 1 else None
     payload = {
         "out_dir": os.path.abspath(args.out_dir),
+        "task": state.get("input", {}).get("task", ""),
         "phase": state.get("phase"),
         "status": state.get("status"),
         "next_phase": next_phase,
@@ -234,10 +292,26 @@ def main():
     init = subparsers.add_parser("init", help="初始化 plan.md 和 state.json")
     init.add_argument("--out-dir", required=True)
     init.add_argument("--repo", required=True)
+    init.add_argument("--task", choices=TASKS, default="end_to_end")
     init.add_argument("--mode", choices=("inference", "training"), default="inference")
     init.add_argument("--metric", default="e2e_ms")
     init.add_argument("--target", default="")
     init.add_argument("--precision", default="cosine>=0.999")
+    init.add_argument("--precision-threshold", type=float, default=0.999)
+    init.add_argument("--baseline-runs", type=int, default=3)
+    init.add_argument("--jitter-threshold-pct", type=float, default=10)
+    init.add_argument("--entry", default=None)
+    init.add_argument("--devices", default=None)
+    init.add_argument("--profile-dir", default=None)
+    init.add_argument("--reference", default=None)
+    init.add_argument("--candidate", default=None)
+    init.add_argument("--run-command", action="append", default=None,
+                      help="可重复；precision_compare 需要恰好 2 条")
+    init.add_argument("--change-scope", default=None)
+    init.add_argument("--forbidden-techniques", default=None)
+    init.add_argument("--time-budget", default=None)
+    init.add_argument("--allow-invasive", action="store_true")
+    init.add_argument("--experience-store", default=None)
     init.add_argument("--branch", default=None)
     init.add_argument("--baseline-commit", default=None)
     init.add_argument("--force", action="store_true")

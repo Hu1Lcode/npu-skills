@@ -26,7 +26,7 @@
 | 角色 | 定位 | 主要职责 | 不做什么 | 关键产出 |
 |---|---|---|---|---|
 | **架构师**（主 Agent） | 项目经理 + 验收人 | 定目标/指标/口径/验收标准；维护 `state.json` 和台账；给 A/B/C 派活；检查每个交付物；升级需要用户拍板的决策；汇总最终报告和 patch | 不深入算子分析、不亲自写优化代码 | `final_report.md`、`optimization_ledger.md`、`invasive_candidates.md`、`patches/`、`agent/state.json` |
-| **小弟 A** | 调用链与基线分析师 | P1 静态调用链拆解；P2 设计打点、生成 `probes.patch`、跑分段基线；P2 末采集 `prof/baseline/` 并写 manifest；输出 `pipeline_breakdown.md` 与 `baseline.json` | 不提优化建议、不改模型逻辑（打点除外） | `pipeline_breakdown.md`、`baseline.json`、`prof/baseline/`、`artifacts/probes.patch`、`agent/handoff_A.md` |
+| **小弟 A** | 调用链与基线分析师 | P1 静态调用链拆解（输出单一 `pipeline_breakdown.md`）；P2 先跑无打点基线，再按调用链设计打点、生成 `probes.patch`、跑分段拆解；P2 末采集 `prof/baseline/` 并写 manifest | 不提优化建议、不改模型逻辑（打点除外） | `pipeline_breakdown.md`、`baseline.json`（无打点基线 + `stage_breakdown`）、`prof/baseline/`、`artifacts/probes.patch`、`agent/handoff_A.md` |
 | **小弟 B** | Profiling 分析与优化工程师 | P3/P4 分析 profiling 和基础无侵入手段；P5 形成优化点候选；**实施无侵入 patch（环境变量/融合算子）**；写实验 spec（含验收阈值）；P7.5 分析 final profile 并填生效矩阵 | 不自己宣布测试通过（以 C 的数据为准）；不实现侵入性方案（只列清单并按预期收益排序） | `profiling_analysis.md`、`artifacts/optimization_candidates.json`、`patches/NNN-*.patch`、`final_profiling_analysis.md`、`optimization_verification.md`、`agent/handoff_B.md` |
 | **小弟 C** | 独立测试工程师 | 按 B 的 experiment spec 做单点测试：同轮 control vs candidate、同卡同输入、warmup/重复次数、性能 + 精度；P7.5 在干净卡/干净工作区按 manifest 采集 `prof/final/`（含最终环境变量）；保存原始日志和结果 | 不修改优化代码、不调整验收阈值、不替 B 下“是否采纳”的结论 | `artifacts/tests/<opt_id>/result.json`、`run.log`、`precision/`、`prof/final/`、`agent/handoff_C.md`（结果文件同时供 B 判定和架构师验收） |
 
@@ -56,7 +56,7 @@ flowchart TD
 |---|---|---|
 | P0 接入/环境/口径 | 架构师（C 可代跑环境检查） | 架构师定目标、口径、验收标准、创建分支 |
 | P1 调用链拆解 | A | 输出 Mermaid + 打点位置表 |
-| P2 分段打点基线 | A | 生成 probes.patch，跑 baseline；C 可提前准备测试输入和参考输出 |
+| P2 无打点基线 + 分段拆解 | A | 先跑无打点基线（推理 1 warmup + 3 次取平均；训练 20 step 后 10 步取平均），再生成 probes.patch 做 pipeline 阶段拆解；C 可提前准备测试输入和参考输出 |
 | P3 Warm-start | B（C 测试） | B 选环境变量组/入口 import，C 按单点测试 |
 | P4 Profiling | B | B 自己采集并分析（需要边跑边调 profiler 配置） |
 | P5 优化迭代 | B（C 测试） | B 提出并实现无侵入候选（环境变量/融合算子）；C 独立测；B 判定；架构师记录；侵入性候选列清单交用户 |
@@ -141,8 +141,43 @@ agent/
   "protocol": {
     "baseline_runs": 3,
     "jitter_threshold_pct": 10,
-    "inference": {"screen": {"warmup": "1 round", "denoise_steps": 5}, "baseline": {"warmup": "1 round", "denoise_steps": "~10", "dit_step_warmup": 5}, "final": {"denoise_steps": "same as baseline"}},
-    "training": {"screen": {"warmup": 20, "steps": 10}, "baseline": {"runs": 3, "log_metrics": "s/step, P50, P99, throughput", "full_run": true}, "final": {"warmup": 20, "steps": "original script"}}
+    "inference": {
+      "screen": {"warmup": "1 run", "denoise_steps": 5, "probe_enabled": false},
+      "baseline": {"warmup_runs": 1, "measured_runs": 3, "denoise_steps": "launch script", "probe_enabled": false},
+      "breakdown": {"runs": 1, "probe_enabled": true, "dit_step_warmup": 5},
+      "final": {"denoise_steps": "same as baseline", "probe_enabled": false}
+    },
+    "training": {
+      "screen": {"warmup": 10, "steps": 10, "probe_enabled": false},
+      "baseline": {"total_steps": 20, "warmup_steps": 10, "measure_steps": 10, "probe_enabled": false},
+      "breakdown": {"warmup_steps": 10, "measure_steps": 10, "probe_enabled": true},
+      "final": {"warmup": 20, "steps": "original script", "probe_enabled": false}
+    }
+  },
+  "input": {
+    "schema_version": 1,
+    "task": "end_to_end",
+    "mode": "inference",
+    "out_dir": "/path/to/model/perf_reports/20260101",
+    "repo": "/path/to/model",
+    "entry": "scripts/run_infer.sh",
+    "devices": "0,1",
+    "env": {},
+    "profile_dir": "",
+    "reference": "",
+    "candidate": "",
+    "run_commands": [],
+    "metric": "e2e_ms",
+    "target": "<= 800",
+    "precision_threshold": 0.999,
+    "baseline_runs": 3,
+    "jitter_threshold_pct": 10,
+    "change_scope": "models/, pipelines/",
+    "forbidden_techniques": [],
+    "time_budget": "2d",
+    "allow_invasive": false,
+    "upstream_artifacts": {},
+    "experience_store": ""
   },
   "model_info": "artifacts/model_info.json",
   "repo": "/path/to/model",
@@ -159,7 +194,7 @@ agent/
     {"phase": "P0", "at": "2026-01-01T09:00:00+08:00", "note": "SOP 初始化"},
     {"phase": "P5", "at": "2026-01-01T12:00:00+08:00", "note": "进入迭代优化"}
   ],
-  "current_baseline": {"metric": "e2e_ms", "median": 1234.5, "jitter_pct": 0.9, "file": "baseline.json", "commit": "abc1234"},
+  "current_baseline": {"metric": "e2e_ms", "mean": 1234.5, "jitter_pct": 0.9, "valid": true, "file": "baseline.json", "commit": "abc1234"},
   "profiles": {
     "baseline": {"dir": "prof/baseline", "manifest": "prof/baseline/manifest.json", "purpose": "P2 pre-P3 baseline"},
     "warmstart": {"dir": "prof/warmstart", "manifest": "prof/warmstart/manifest.json", "optional": true},
@@ -185,7 +220,7 @@ agent/
 
 **职责**
 - 与用户确认目标、指标、精度红线、可改动范围。
-- P0：执行 `scripts/experience.py search` 召回经验，写入 `agent/experience_recall.json`；记录 `artifacts/model_info.json`；环境检查、分支创建（非 git 仓库做完整备份）、smoke 验证。
+- P0：先执行 `scripts/check_task_inputs.py` 校验 L1–L4（缺失时向用户询问，禁止猜测；`mode` 建议必须经用户确认），再用 `scripts/sop_state.py init` 把输入写入 `state.json` 的 `input` 块；执行 `scripts/experience.py search` 召回经验，写入 `agent/experience_recall.json`；记录 `artifacts/model_info.json`；环境检查、分支创建（非 git 仓库做完整备份）、smoke 验证。
 - 制定 `plan.md`，定义每个任务的验收标准（在测试前写死）。
 - 按依赖顺序派活；A 先出基线，B 才能分析；B 出实验 spec，C 才能测试。
 - P8：执行 `scripts/experience.py add/update`，把本次的新经验写入对应类别，并回写复用经验的结果。
@@ -204,12 +239,12 @@ agent/
 **输入**：仓库、启动脚本、目标口径、精度约束、允许修改打点的范围。
 
 **任务**
-1. 先读 `references/pipeline-analysis.md`、`references/instrumentation.md`，再读 `agent/experience_recall.json` 中的 `code-reading` 经验，带着这些假设追调用链，并在 handoff 里记录哪些经验有用/不适用。然后从启动脚本追到真实执行路径：先定位 pipeline 类/函数及其 `__call__`/`forward`/`train_step`，再找 pipeline 对每个模型组件（text_encoder / DiT / VAE / 条件编码器）的调用点，最后进入模型定义记录类/forward/关键算子位置。产出 `pipeline_breakdown.md`：调用链表 + **模型定义与调用映射表** + Mermaid 图（标注 T1/T2… 打点位置）。
-2. 设计打点方案：扩散模型至少覆盖 `prompt_encode` / `image_encode` / `dit_denoise` 总时间 / `dit_step` 单步（5 步预热后）/ `vae_decode`；训练覆盖单步内的 `dataloader` / `forward` / `backward` / `optimizer` / `zero_grad`（若含 text_encoder / VAE / DiT，再按实际模型组件细分）。
-3. 生成 `artifacts/probes.patch`（打点代码只在 patch 里，默认关闭）。
-4. 跑基线与分段计时，产出 `baseline.json`：推理独立跑 **3 次任务**（E2E 抖动 ≤ 10%），固定 10 步左右，含 3 轮原始值、E2E 中位数/抖动、各阶段时间/占比、**DiT 单步时间（5 步预热后）/抖动**；训练独立跑 **3 次任务**（日志 `s/step` 抖动 ≤ 10%），**不报 E2E**，P50/P99/吞吐从完整训练任务日志取，另附单步内各阶段时间/占比。用 `scripts/baseline_stats.py` 校验并记录抖动结论。
+1. 先读 `references/pipeline-analysis.md`、`references/instrumentation.md`，再读 `agent/experience_recall.json` 中的 `code-reading` 经验，带着这些假设追调用链，并在 handoff 里记录哪些经验有用/不适用。然后从启动脚本追到真实执行路径：先定位 pipeline 类/函数及其 `__call__`/`forward`/`train_step`，再找 pipeline 对每个模型组件（text_encoder / DiT / VAE / 条件编码器）的调用点，最后进入模型定义记录类/forward/关键算子位置。产出 `pipeline_breakdown.md`：调用链表 + **模型结构与调用映射表** + Mermaid 图（标注 T1/T2… 打点位置）。
+2. **先跑无打点基线**：推理执行 1 次 warmup 后连续跑 3 次完整流程，`baseline.json` 的 `runs[]` 记录 3 个 `e2e_ms`，取平均值作为基线；抖动 `(max-min)/mean ≤ 10%` 才有效，否则明确“该性能不能作为基线”并重测。训练跑 1 个 20-step 任务，前 10 步 warmup，`step_times[]` 记录后 10 步逐 step 耗时，取平均值作为 `s_per_step` 基线。基线阶段 `protocol.probe_enabled=false`，禁止启用 `StageTimer`。
+3. 设计打点方案：按 `pipeline_breakdown.md` 的 `Tn` 打点位，扩散模型覆盖 `prompt_encode` / `image_encode` / `dit_denoise` 总时间 / `dit_step` 单步（5 步预热后）/ `vae_decode`；训练覆盖单步内一级 `dataloader` / `forward` / `backward` / `optimizer` / `zero_grad`，并且 **`forward` 必须继续拆出 `forward.text_encode` / `forward.vae_encode`（或 `forward.vae_decode`）/ `forward.dit` / `forward.loss` 等组件子阶段**（这些组件是训练侧主要优化点，不能只报 `forward` 总数；其他条件编码器/投影层按实际调用链继续细分）。生成 `artifacts/probes.patch`（打点代码只在 patch 里，默认关闭）。
+4. **再跑打点拆解**：在相同配置下以 `NPU_TUNE_PROBE=1` 运行一轮，阶段均值/占比写入 `baseline.json` 的 `stage_breakdown`；阶段总和不等于无打点 E2E 属正常，报告中说明。用 `scripts/baseline_stats.py` 校验无打点基线的平均值与抖动并留档。
 5. **P2 基线 profile**：在 P3 O2 环境变量组之前，按 P7.5 同口径采集 `prof/baseline/`（`NPU_TUNE_PROBE=0`，Level1 + PipeUtilization，主 rank，同 warmup/active 步数与输入），写 `manifest.json`。这份 profile 只用于最终对照，不作为性能数字。
-6. 写 `agent/handoff_A.md`：关键发现、最重阶段、计时不确定性、模型定义与调用映射的关键条目、baseline/final profile 对照口径和文件路径。
+6. 写 `agent/handoff_A.md`：关键发现、最重阶段、计时不确定性、模型结构与调用映射的关键条目、baseline/final profile 对照口径和文件路径。
 
 **不做**：不提优化建议；除打点外不改模型逻辑。
 
@@ -222,7 +257,7 @@ agent/
 2. P4 采集并分析 profiling：按 `references/profiling-recipes.md` 采集（**默认只采主 rank，全 rank 需用户确认**；扩散 profiling 可用 5 步），按 `references/profiling-analysis.md` 做 step_trace 分型、算子透视、Roofline 与慢卡判断，写 `profiling_analysis.md`。
 3. P3 评估基础无侵入手段：按 `references/warmstart-defaults.md` 检查 `torch_npu` 接入与候选环境变量，作为一个优化点成组提出。
 4. P5 形成候选清单 `artifacts/optimization_candidates.json`，分两组（推理场景优先查 `references/inference-optimization-playbook.md` 的路线图与"症状 → 候选"表；训练场景查 `references/training-optimization-playbook.md`）：
-   - `non_invasive`：**只允许环境变量组与融合算子替换**。融合算子必须先跑 `python scripts/scan_fusion_ops.py --detail --json <repo>/perf_reports/<date>/artifacts/fusion_ops.json`，只列本机实际存在的接口，并从 A 的 `pipeline_breakdown.md` 模型定义映射定位到具体 `file:line`，参考签名/说明确认参数，按 `fusion-op-catalog.md` 的收益/精度规则筛选；
+   - `non_invasive`：**只允许环境变量组与融合算子替换**。融合算子必须先跑 `python scripts/scan_fusion_ops.py --detail --json <repo>/perf_reports/<date>/artifacts/fusion_ops.json`，只列本机实际存在的接口，并从 A 的 `pipeline_breakdown.md` 模型结构与调用映射定位到具体 `file:line`，参考签名/说明确认参数，按 `fusion-op-catalog.md` 的收益/精度规则筛选；
    - `invasive_pending_decision`：其余全部改动，**按预期性能收益从高到低排序**（依据优先级：P4 热点占比 × 预计消除比例 > 经验库实测 > 理论估算）。
 
    每项包含（来自经验的要写 `experience_id`）：
@@ -248,7 +283,7 @@ agent/
        "command": "bash run.sh ...",
        "protocol": {
          "screen": "P2/P7 筛选口径（推理 warmup 1 轮 / 5-step；训练 warmup 20 / 10-step）",
-         "baseline": "推理 3 次任务、denoise ~10 步、E2E 抖动≤10%、DiT 单步 5 步预热；训练 3 次完整任务、日志 s/step 抖动≤10%、P50/P99/吞吐取日志",
+         "baseline": "无打点：推理 1 次 warmup + 3 次测量取平均、E2E 抖动≤10%；训练 20 step（前 10 warmup）后 10 步取平均；打点拆解另跑",
          "final": "与基线同一步数的完整 pipeline / 原始启动脚本；训练完整任务"
        },
        "repeats": 3,
@@ -277,7 +312,7 @@ agent/
    - control：当前已固化基线（不含本候选）
    - candidate：应用本候选 patch
    - 顺序可交替（AB/BA）以避免热漂移。
-3. 性能：按 `references/instrumentation.md` 口径——推理独立跑 3 次任务，固定 10 步左右（筛选可 5-step），报 E2E 中位数/抖动（要求 ≤ 10%）、各阶段时间/占比、**DiT 单步时间（5 步预热后）/抖动**；推理不报 P50/P99/吞吐。训练独立跑 3 次任务，`s/step` 抖动 ≤ 10%，**不报 E2E**；P50/P99/吞吐从完整训练任务日志取，另用打点给出单步内各阶段时间/占比。定稿复测必须用完整 pipeline / 原始启动脚本且与基线同口径。可用 `scripts/baseline_stats.py` 校验 3 轮抖动并留档。
+3. 性能：按 `references/instrumentation.md` 口径——先测无打点基线：推理 1 次 warmup + 3 次完整测量，报 3 次原始值、平均值与抖动（要求 ≤ 10%）；训练 20 step（前 10 warmup）后 10 步逐 step 值、平均值与抖动。打点拆解只用于阶段占比，不得替代无打点基线；定稿复测必须与基线同协议（相同 denoise steps / 20-step 训练口径）。可用 `scripts/baseline_stats.py` 校验平均值与抖动并留档。
 4. 精度：保存候选输出，用 `compare_outputs.py` 与参考输出对比；主判据统一 `cosine ≥ 0.999`；训练也用固定 batch 前向输出的 cosine 作主判据，loss/grad norm 作为辅助监控。
 5. 产出 `result.json`：
    ```json
@@ -289,29 +324,30 @@ agent/
      "device": {"chip": "Ascend910", "npu_id": 0, "ascend_rt_visible_devices": "0"},
      "cards_before": "artifacts/tests/O2/cards_before.json",
      "cards_after": "artifacts/tests/O2/cards_after.json",
-     "protocol": {"runs": 3, "denoise_steps": 10, "jitter_threshold_pct": 10, "dit_step_warmup": 5},
+     "protocol": {"warmup_runs": 1, "measured_runs": 3, "denoise_steps": 10,
+                  "jitter_threshold_pct": 10, "probe_enabled": false, "dit_step_warmup": 5},
      "control": {
        "runs": [{"run": 1, "e2e_ms": 1230.0}, {"run": 2, "e2e_ms": 1238.0}, {"run": 3, "e2e_ms": 1229.0}],
-       "e2e_ms_median": 1230.0, "e2e_ms_jitter_pct": 0.7,
-       "dit_step_ms_median": 90.0, "dit_step_jitter_pct": 1.2,
-       "stages": [{"name": "dit_denoise", "ms_median": 900.0, "share_pct": 72.9},
-                  {"name": "dit_step", "ms_median": 90.0, "note": "dit_denoise 子项，不参与占比求和"}]
+       "e2e_ms_mean": 1232.33, "e2e_ms_jitter_pct": 0.7,
+       "dit_step_ms_mean": 90.0, "dit_step_jitter_pct": 1.2,
+       "stages": [{"name": "dit_denoise", "mean_ms": 900.0, "share_pct": 72.9},
+                  {"name": "dit_step", "mean_ms": 90.0, "note": "dit_denoise 子项，不参与占比求和"}]
      },
      "candidate": {
        "runs": [{"run": 1, "e2e_ms": 1180.0}, {"run": 2, "e2e_ms": 1185.0}, {"run": 3, "e2e_ms": 1179.0}],
-       "e2e_ms_median": 1180.0, "e2e_ms_jitter_pct": 0.5,
-       "dit_step_ms_median": 86.2, "dit_step_jitter_pct": 1.0,
-       "stages": [{"name": "dit_denoise", "ms_median": 860.0, "share_pct": 72.0},
-                  {"name": "dit_step", "ms_median": 86.2, "note": "dit_denoise 子项，不参与占比求和"}]
+       "e2e_ms_mean": 1181.33, "e2e_ms_jitter_pct": 0.5,
+       "dit_step_ms_mean": 86.2, "dit_step_jitter_pct": 1.0,
+       "stages": [{"name": "dit_denoise", "mean_ms": 860.0, "share_pct": 72.0},
+                  {"name": "dit_step", "mean_ms": 86.2, "note": "dit_denoise 子项，不参与占比求和"}]
      },
      "delta_pct": -4.1,
      "precision": {"cosine": 0.99992, "max_abs_diff": 0.003, "mean_abs_diff": 0.0002},
      "thresholds": {"cosine": 0.999, "jitter_pct": 10},
      "pass": true,
-     "notes": "3 轮抖动均 ≤ 1%，同卡同输入"
+     "notes": "3 次测量抖动均 ≤ 1%，同卡同输入"
    }
    ```
-   训练场景：去掉 `e2e_ms_*`，改为 3 轮日志 `s_per_step`（含 `jitter_pct`）、`p50_s_per_step`、`p99_s_per_step`、`samples_per_s`（均来自完整训练日志），`stages` 使用单步内 `dataloader / forward / backward / optimizer / zero_grad` 的中位数与占比；精度主判据仍为固定 batch 前向输出的 `cosine ≥ 0.999`，loss/grad norm 辅助记录。训练没有 E2E 时间指标。
+   训练场景：去掉 `e2e_ms_*`，改为 20-step 基线（前 10 步 warmup）后 10 步逐 step `time_ms`、平均值 `mean_s_per_step` 与 `jitter_pct`；`stages` 使用单步内一级 `dataloader / forward / backward / optimizer / zero_grad` 的平均值与占比，并必须包含 `forward` 下的 `forward.text_encode / forward.vae_encode（或 forward.vae_decode）/ forward.dit / forward.loss` 组件子阶段（带 `parent: "forward"`）；精度主判据仍为固定 batch 前向输出的 `cosine ≥ 0.999`，loss/grad norm 辅助记录。训练没有 E2E 时间指标。
 6. **P7.5 最终 profile 采集**：在 P7 的干净集成分支/工作区（`baseline_commit` + 全部已采纳 patch，内容与最终 `all.patch` 等价）、加载最终环境变量（`artifacts/env.applied.sh`）、空闲卡上，按 `prof/baseline/manifest.json` 的 profiler 配置、rank、warmup、active/denoise steps、输入规格采集 `prof/final/`；`NPU_TUNE_PROBE=0`。该 run 只用于机制证据，不作为最终性能数字。写 `prof/final/manifest.json`，并在 handoff 中给出 baseline/final 同口径核对结果。
 7. 写 `agent/handoff_C.md`：测了什么、原始日志路径、异常、是否达标、final profile 路径与同口径核对。
 

@@ -44,40 +44,41 @@
 - 计时口径：
   - 包含：<模型加载 / 输入预处理 / forward / 后处理 ...>
   - 不包含：<首次编译 / 数据下载 / ...>
-- 测量方式：**独立跑 3 次任务**（推理 denoise steps=<N>，固定 10 步左右；训练完整任务）；推理 E2E / 训练日志 `s/step` 抖动 `(max-min)/median` 必须 ≤ 10%，否则基线无效重采
+- 测量方式：**无打点基线**。推理先 warmup 1 次，再连续跑 3 次完整流程，3 次 `e2e_ms` 全部列出并取**平均值**；抖动 `(max-min)/mean` 必须 ≤ 10%，否则明确“该性能不能作为基线”并重测。训练跑 1 个 20-step 任务，前 10 步 warmup，后 10 步逐 step 时间全部列出并取平均值作为 `s/step` 基线。基线阶段 `NPU_TUNE_PROBE=0`。
 - 基线指标（推理，只有时间指标，不报 P50/P99/吞吐）：
   | 指标 | 数值 |
   |---|---|
-  | E2E 时延（3 轮中位数 / 抖动%） | ... |
-  | DiT 单步时间（5 步预热后中位数 / 抖动%） | ... |
+  | E2E 时延（3 次平均值 / 抖动%） | ... |
+  | 3 次原始 E2E（run1 / run2 / run3） | ... / ... / ... |
+  | DiT 单步时间（打点拆解阶段，5 步预热后平均值） | ... |
   | 显存峰值（allocated / reserved，资源观测，不参与性能判定） | ... |
 - 基线指标（训练，无 E2E）：
   | 指标 | 数值 |
   |---|---|
-  | s/step（3 轮中位数 / 抖动%） | ... |
-  | P50 s/step（完整训练日志） | ... |
-  | P99 s/step（完整训练日志） | ... |
-  | 吞吐 samples/s（完整训练日志） | ... |
+  | s/step（后 10 步平均值 / 抖动%） | ... |
+  | 后 10 步原始值（step 11–20） | ... |
+  | P50 / P99 s/step（完整训练日志，可选附加） | ... |
+  | 吞吐 samples/s（完整训练日志，可选附加） | ... |
   | 显存峰值（allocated / reserved，资源观测） | ... |
-- 基线阶段耗时：见第 4 节（与本节基线同一次测量；`baseline.json` 同时保存逐轮值、E2E/s·step 与各阶段）
+- 基线阶段耗时：见第 4 节（**单独打点拆解**得到，仅解释基线构成，不能替代无打点基线数字；`baseline.json` 同时保存无打点原始值与 `stage_breakdown`）
 - 基线 profiling：`prof/baseline/`（P2 末、P3 O2 之前采集；仅用于 P7.5 同口径对照，不作为性能数字）
-- 原始多次测量值：3 轮逐轮数值与抖动；原始数据见 artifacts/
+- 原始测量值：推理 3 次逐次值 / 训练后 10 步逐 step 值；原始数据见 artifacts/
 
 ## 4. 阶段打点耗时
 
 - 打点方式：`stage_timer`，每个计时点前后 `synchronize()`（`torch.cuda.synchronize()` 经 `transfer_to_npu` 等效，或 `torch.npu.synchronize()`）
 - 各阶段耗时（推理，打点开启，warmup=<K>，denoise steps=<N>）：
 
-| 阶段 | 时间中位数 (ms) | 占比 (%) | 说明 |
+| 阶段 | 平均时间 (ms) | 占比 (%) | 说明 |
 |---|---|---|---|
 | prompt_encode | ... | ... | text_encoder |
 | image_encode | ... | ... | VAE encoder（如有） |
 | dit_denoise | ... | ... | DiT 去噪循环总时间 |
 | dit_step | ... | —（dit_denoise 子项） | **单步时间，前 5 步预热后采集** |
 | vae_decode | ... | ... | VAE decoder |
-| **E2E** | ... | 100 | 3 轮中位数，抖动 ...% |
+| **无打点 E2E** | ... | 100 | 单独无打点测量：3 次平均值，抖动 ...% |
 
-> 训练场景：阶段行替换为**单步内**的 `dataloader` / `forward` / `backward` / `optimizer` / `zero_grad`，多卡时标注 HCCL 所在阶段；训练没有 E2E 行，P50/P99/吞吐以完整训练日志为权威口径。推理不报 P50/P99。
+> 训练场景：一级阶段行替换为**单步内**的 `dataloader` / `forward` / `backward` / `optimizer` / `zero_grad`，并在 `forward` 下增加 `forward.text_encode` / `forward.vae_encode`（或 `forward.vae_decode`）/ `forward.dit` / `forward.loss` 等组件子行（`share_pct` 以 `forward` 为分母）；多卡时标注 HCCL 所在阶段。训练没有 E2E 行，P50/P99/吞吐以完整训练日志为权威口径。推理不报 P50/P99。
 
 - 结论：最重阶段为 <...>，占比 <...>；初步瓶颈判断 <计算 / 搬运 / 通信 / 数据加载>。
 
@@ -104,9 +105,9 @@ flowchart TD
     class T1,T3,T5,T7 probe;
 ```
 
-> 训练场景：把 D–G 替换为 `dataloader → forward → backward → optimizer → zero_grad`，并在图中标注对应打点位置（多卡标注 HCCL）。
+> 训练场景：把 D–G 替换为 `dataloader → forward{text_encode → vae_encode → dit → loss} → backward → optimizer → zero_grad`，`forward` 内必须展开组件子图并在图中标注对应打点位置（多卡标注 HCCL）。
 
-- 模型定义与调用映射（P1 产出，至少覆盖 text_encoder / DiT / VAE / 条件编码器）：
+- 模型结构与调用映射（P1 产出，至少覆盖 text_encoder / DiT / VAE / 条件编码器）：
   | 组件 | 模型类/函数 | 定义 file:line | 构造/加载点 | pipeline 调用点 | forward 入口 | 关键算子/融合候选 |
   |---|---|---|---|---|---|---|
   | text_encoder | ... | ... | ... | ... | ... | ... |
@@ -127,9 +128,9 @@ flowchart TD
 - **现象**：<profile / 分段 / npu-smi 观察到的具体证据，如 AICPU 占 60%、某阶段占 72%>
 - **为什么做这个优化**：<原因、机理、预期>
 - **改动**：patch 文件 `patches/001-<name>.patch`；涉及 <file:line>；开关 `<ENV_VAR>`；回退方式 <...>
-- **性能收益**：推理报 E2E 基线 <X> → 本优化后 <Y>，提升 <Z%>（3 轮中位数，抖动 <...>%，denoise steps=<N>）；训练报日志 `s/step` 基线 <X> → <Y>，并附 P50/P99/吞吐（完整训练日志）
+- **性能收益**：推理报 E2E 基线 <X> → 本优化后 <Y>，提升 <Z%>（无打点 3 次平均值，抖动 <...>%，denoise steps=<N>）；训练报后 10 步 `s/step` 平均值 <X> → <Y>（P50/P99/吞吐可作日志附加）
 - **性能收益（阶段耗时）**：
-  | 阶段 | 基线时间中位数 (ms) | 基线占比 (%) | 本优化后时间中位数 (ms) | 优化后占比 (%) | 变化 |
+  | 阶段 | 基线平均时间 (ms) | 基线占比 (%) | 本优化后平均时间 (ms) | 优化后占比 (%) | 变化 |
   |---|---|---|---|---|---|
   | prompt_encode | ... | ... | ... | ... | ... |
   | image_encode | ... | ... | ... | ... | ... |
@@ -137,7 +138,7 @@ flowchart TD
   | dit_step | ... | —（子项） | ... | —（子项） | ... |
   | vae_decode | ... | ... | ... | ... | ... |
 
-  > 推理不报 P50/P99；`dit_step` 为 5 步预热后的单步时间。训练场景：阶段行替换为**单步内**的 `dataloader` / `forward` / `backward` / `optimizer` / `zero_grad`，P50/P99/吞吐从完整训练日志取；多卡标注 HCCL 阶段。
+  > 推理不报 P50/P99；`dit_step` 为 5 步预热后的单步时间。训练场景：一级阶段行替换为**单步内**的 `dataloader` / `forward` / `backward` / `optimizer` / `zero_grad`，`forward` 下必须增加 `forward.text_encode` / `forward.vae_encode`（或 `forward.vae_decode`）/ `forward.dit` / `forward.loss` 等组件子行（`share_pct` 以 `forward` 为分母）；P50/P99/吞吐从完整训练日志取；多卡标注 HCCL 阶段。
 - **精度影响**：方法 <输出级 cosine / PSNR/SSIM / 逐层 dump>；结果 <具体数值>；结论 <通过（cosine ≥ 0.999）/ 回滚>
 - **Profiling 复核**：预期签名 <应出现/消失的 kernel、Task Type 或指标变化>；P7.5 `prof/final/` 证据 <实际观察>；状态 <verified / mechanism_verified / time_only / failed>
 - **风险与副作用**：<显存增加 / 数值差异 / 版本依赖 / ...>
@@ -161,14 +162,14 @@ flowchart TD
   <优化后的启动命令；打点关闭>
   ```
 - 集成验证：`stack_verify.json`（patch 顺序、是否全部干净应用、smoke/full 结果）
-- 测量结果（3 次任务，warmup=<K>，测量=<N>）：
+- 测量结果（无打点；推理 warmup 1 次 + 3 次取平均；训练 20-step 后 10 步取平均）：
   | 指标 | 数值 |
   |---|---|
-  | 推理：E2E 时延（中位数 / 抖动%） | ... |
-  | 推理：DiT 单步时间（5 步预热后中位数 / 抖动%） | ... |
-  | 训练：s/step（中位数 / 抖动%） | ... |
-  | 训练：P50 / P99（完整训练日志） | ... |
-  | 训练：吞吐 samples/s（完整训练日志） | ... |
+  | 推理：E2E 时延（3 次平均值 / 抖动%） | ... |
+  | 推理：DiT 单步时间（打点拆解，5 步预热后平均值） | ... |
+  | 训练：s/step（后 10 步平均值 / 抖动%） | ... |
+  | 训练：P50 / P99（完整训练日志，可选附加） | ... |
+  | 训练：吞吐 samples/s（完整训练日志，可选附加） | ... |
   | 显存峰值（allocated / reserved，资源观测） | ... |
 - 各优化点贡献拆分（按顺序，注明单点增量或累计；每个优化点的推理 E2E + 阶段 + DiT 单步 / 训练 s/step + P50/P99 + 吞吐 + 单步内阶段明细见第 6 节与台账）：
   | 优化点 | 单点提升 | 累计性能 |
@@ -201,7 +202,7 @@ flowchart TD
 | 显存峰值（资源观测） | ... | ... | ... |
 
 - 阶段耗时对比（打点开启，基线 vs 优化后，同口径）：
-  | 阶段 | 基线时间中位数 (ms) | 基线占比 (%) | 优化后时间中位数 (ms) | 优化后占比 (%) | 变化 | 占总降幅 |
+  | 阶段 | 基线平均时间 (ms) | 基线占比 (%) | 优化后平均时间 (ms) | 优化后占比 (%) | 变化 | 占总降幅 |
   |---|---|---|---|---|---|---|
   | prompt_encode | ... | ... | ... | ... | -a% | ... |
   | image_encode | ... | ... | ... | ... | -b% | ... |
@@ -209,7 +210,7 @@ flowchart TD
   | dit_step | ... | —（子项） | ... | —（子项） | -c2% | —（子项） |
   | vae_decode | ... | ... | ... | ... | -d% | ... |
 
-  > 推理不报 P50/P99。训练场景：阶段行替换为**单步内**的 `dataloader` / `forward` / `backward` / `optimizer` / `zero_grad`；最终指标以完整训练日志 `s/step`、P50、P99、吞吐为准。
+  > 推理不报 P50/P99。训练场景：一级阶段行替换为**单步内**的 `dataloader` / `forward` / `backward` / `optimizer` / `zero_grad`，`forward` 下必须保留 `forward.text_encode` / `forward.vae_encode`（或 `forward.vae_decode`）/ `forward.dit` / `forward.loss` 等组件子行；最终指标以完整训练日志 `s/step`、P50、P99、吞吐为准。
 
 - 结论：<一句话总结>
 - 产物索引：
@@ -234,7 +235,7 @@ flowchart TD
 ## 撰写要求
 
 - 数字必须成对出现（基线 vs 优化后），并写清口径（warmup/步数/是否多卡/机器）。
-- 基线必须写清 3 次任务原始值、抖动 ≤ 10% 是否有效；推理写清 denoise steps（固定 10 步左右）和 DiT 单步（5 步预热后）。
+- 基线必须写清无打点测量：推理 3 次原始 E2E、平均值与抖动 ≤ 10% 是否有效；训练后 10 步逐 step 原始值与平均值；推理写清 denoise steps，DiT 单步注明来自打点拆解。
 - 第 5 节必须给出 pipeline 的定义位置、每个模型组件的定义与调用位置；只写阶段名或启动脚本不算完成调用链分析。
 - "性能提升%"必须有依据（哪条 profiler 证据 / 哪段耗时下降），不能拍脑袋。
 - 每个优化点的性能收益是**单点增量**，并注明基于哪个固化状态；推理必须同时给出 E2E、各阶段耗时和 DiT 单步时间，训练必须给出日志 `s/step`、P50/P99、吞吐和单步内阶段拆解，不能只给一个总数。

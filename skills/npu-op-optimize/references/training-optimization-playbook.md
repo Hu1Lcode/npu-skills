@@ -34,10 +34,10 @@
 - **训练没有 E2E 任务时间指标，只有单步时间**；所有时间拆解都在单步内部完成。
 - 阶段拆分：`dataloader`（含预处理与 H2D）→ `forward`（含 loss）→ `backward` → `optimizer.step()` → `zero_grad()`；多卡时标注 HCCL 所在的阶段。若 step 内实际还包含 text_encoder / VAE / DiT 等模型组件，按 P1 的实际调用链继续拆分子阶段（与推理一样要能看到具体组件，而不是只有一个 `forward` 总数）。
 - **权威指标是日志**：训练框架通常打印 `s/step`、`iter_time`、P50/P99 和吞吐；吞吐 = `global_batch_size / s_per_step`。分段打点只做少量 step 的指示性拆分，不能把分段之和当作 `s/step` 或吞吐。
-- 基线必须独立跑 **3 次任务**，用日志 `s/step` 计算抖动 `(max-min)/median`，要求 **≤ 10%**，否则重采。
-- **P50/P99 必须来自完整训练任务日志**，不能用少量 step 的打点数据计算；打点只用于 `dataloader` / `forward` / `backward` / `optimizer` / `zero_grad` 的单步内占比拆解。
-- 口径：**warmup 20 steps**；筛选/实验测 **10 steps**；定稿/上报用原始启动脚本完整流程，按日志稳定段统计 `s/step`、P50、P99、吞吐。固定数据、seed、batch、梯度累积和卡数。
-- 每个实验记录：日志 `s/step`（3 轮中位数与抖动）、P50、P99、吞吐、显存峰值，以及单步内各阶段耗时（中位数/占比）。
+- 基线为**无打点**测量：跑 1 个 **20-step** 训练任务，前 10 步 warmup，后 10 步逐 step 记录耗时并取**平均值**作为 `s/step` 基线；打点同步会改变流水行为，不能用于基线数字。
+- **P50/P99/吞吐如需上报，必须来自完整训练任务日志**，不能用少量 step 的打点数据计算；打点用于单步内一级阶段 `dataloader` / `forward` / `backward` / `optimizer` / `zero_grad` 的占比拆解，且 `forward` 必须继续拆出 `forward.text_encode` / `forward.vae_encode`（或 `forward.vae_decode`）/ `forward.dit` / `forward.loss` 等组件耗时——这些组件才是训练侧主要优化点。
+- 口径：基线 20 step（前 10 warmup）；筛选/实验测 10 steps；定稿/上报用原始启动脚本完整流程，性能数字按同口径无打点测量。固定数据、seed、batch、梯度累积和卡数。
+- 每个实验记录：后 10 步 `s/step` 平均值与抖动、显存峰值，以及单步内各阶段耗时（打点拆解，均值/占比）；P50/P99/吞吐可作日志附加指标。
 
 ## 3. 数据加载与 Host 侧
 
@@ -74,7 +74,7 @@
 
 ## 6. 计算与融合算子
 
-- 先按 P4 找 AICPU / 小 kernel / memcpy 热点，再通过 P1 的模型定义映射定位到模型实现的具体 `file:line`，替换 `torch_npu` 融合算子：RMSNorm、RoPE、SwiGLU/FFN、Attention、Add+Norm；一次只换一个并做精度对比。
+- 先按 P4 找 AICPU / 小 kernel / memcpy 热点，再通过 P1 的模型结构与调用映射定位到模型实现的具体 `file:line`，替换 `torch_npu` 融合算子：RMSNorm、RoPE、SwiGLU/FFN、Attention、Add+Norm；一次只换一个并做精度对比。
 - 融合算子通常能减少下发/访存并带来正收益，但收益大小由热点占比决定；可能因 fp16/bf16 输入、累加顺序或近似激活产生舍入误差。训练中以固定 batch 前向输出 `cosine ≥ 0.999` 为主判据，loss / gradient norm 辅助监控；不通过先尝试精度保持变体或只替换非敏感层，仍不通过就回滚。
 - Attention 训练优先 `npu_fusion_attention`（按 dtype/layout/mask 选 v2/v3）；推理后端不直接套到训练。
 - 通算融合：`npu_all_gather_base_mm`、`npu_mm_all_reduce_base`、`npu_mm_reduce_scatter_base`，需确认并行策略与 shape 匹配。

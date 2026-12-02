@@ -1,0 +1,55 @@
+# WanDemo Pipeline Breakdown
+
+> 这是一个用于说明格式的合成示例（不是真实模型结论）。实际报告必须替换为当前仓库的源码证据。
+
+## 1. 启动入口与运行模式
+
+| 项 | 值 |
+|---|---|
+| 启动脚本/命令 | `examples/wan_demo/run_infer.sh` |
+| 实际 Python 入口 | `examples/wan_demo/infer.py:42` |
+| 运行模式 | `inference`（用户确认） |
+| 关键参数 | `num_inference_steps=10`、`height=720`、`width=1280`、`batch=1` |
+| 环境变量 | `ASCEND_RT_VISIBLE_DEVICES=0`、`TASK_QUEUE_ENABLE=1` |
+| 模式判定证据 | `run_infer.sh:3` 的 `python infer.py --num_inference_steps 10`；`infer.py:55` 的 `for step in range(num_inference_steps)` |
+
+## 2. 阶段切分表
+
+| 阶段 | 模型/模块 | 源码 file:line | 输入 → 输出 | 打点位置 | 先验热点 |
+|---|---|---|---|---|---|
+| prompt_encode | text_encoder + tokenizer | `examples/wan_demo/pipeline.py:118` | prompt → embeds | T1: `pipeline.py:116`, T2: `pipeline.py:124` | 低 |
+| dit_denoise | DiT transformer | `examples/wan_demo/pipeline.py:180` | latent → latent | T3: `pipeline.py:178`, T4: `pipeline.py:238` | 高 |
+| dit_step | DiT 单步循环体 | `examples/wan_demo/pipeline.py:205` | latent + timestep → latent | T5: `pipeline.py:201`, T6: `pipeline.py:218` | 高 |
+| vae_decode | VAE decoder | `examples/wan_demo/pipeline.py:260` | latent → 输出视频 | T7: `pipeline.py:258`, T8: `pipeline.py:270` | 中 |
+
+## 3. 模型结构与调用映射
+
+| 组件 | 模型类/函数 | 定义 file:line | 构造/加载点 | pipeline 调用点 | forward 入口 | 关键算子/融合候选 | 证据/置信度 |
+|---|---|---|---|---|---|---|---|
+| text_encoder | `T5EncoderModel` | `external:transformers==4.44.0` | `pipeline.py:92` | `pipeline.py:120` | `external:transformers==4.44.0` | LayerNorm / FFN | external/medium |
+| DiT / transformer | `WanTransformer3DModel` | `models/transformer.py:88` | `pipeline.py:101` | `pipeline.py:210` | `models/transformer.py:400` | Attention / RMSNorm / RoPE / FFN | source/high |
+| VAE decoder | `AutoencoderKL` | `external:diffusers==0.31.0` | `pipeline.py:110` | `pipeline.py:265` | `external:diffusers==0.31.0` | conv / elementwise | external/medium |
+
+## 4. Mermaid 调用图与打点位置
+
+```mermaid
+flowchart TD
+    A[run_infer.sh] --> B["python infer.py<br/>--num_inference_steps 10"]
+    B --> C[WanPipeline.__call__]
+    C --> D["prompt_encode<br/>text_encoder"]
+    D --> E["dit_denoise<br/>WanTransformer3DModel × 10"]
+    E --> F["vae_decode<br/>AutoencoderKL"]
+    F --> G[保存视频]
+
+    D -.-> T1((T1/T2))
+    E -.-> T3((T3/T4))
+    E -.-> T5((T5/T6))
+    F -.-> T7((T7/T8))
+
+    classDef probe fill:#ffe,stroke:#e90,stroke-width:2px;
+    class T1,T3,T5,T7 probe;
+```
+
+## 5. 未解决项与假设
+
+- `dynamic_registry` `examples/wan_demo/pipeline.py:101`：模型组件通过配置字符串动态构建，静态分析无法确认具体类；建议用 `with_stack=True` 抓一次调用栈复核。

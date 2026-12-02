@@ -23,9 +23,12 @@ metadata:
 
 ## Input / Output Contract
 
+统一输入定义见 [docs/task-input-contract.md](../../docs/task-input-contract.md)。独立调用时先运行 `python <skills_root>/npu-model-tuning/scripts/check_task_inputs.py --task profiling --mode <mode> --profile-dir <prof_dir> --out-dir <out_dir>`，或提供 `--repo/--entry/--devices` 走采集模式；缺失必填项时按 `<out_dir>/agent/input_request.md` 询问用户，禁止猜测。
+
 ### Required Inputs（二选一）
-- **分析模式**：已采集的 `<out_dir>/prof/` 产物目录（含 step_trace_time / kernel_details / op_statistics CSV 文件 等）；
-- **采集+分析模式**：目标模型代码目录 + 启动脚本/命令。
+- **L1**：`task=profiling`、`mode`、`out_dir`（需用户确认）；
+- **分析模式（L2）**：已采集的 `<out_dir>/prof/` 产物目录（含 step_trace_time / kernel_details / op_statistics CSV 文件 等）；
+- **采集+分析模式（L2）**：目标模型代码目录 + 启动脚本/命令 + 目标 NPU 卡号。
 
 ### Optional Inputs
 - `<out_dir>/baseline.json`（用于将算子热点映射回各阶段耗时占比）；

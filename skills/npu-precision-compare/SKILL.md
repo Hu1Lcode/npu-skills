@@ -23,9 +23,12 @@ metadata:
 
 ## Input / Output Contract
 
+统一输入定义见 [docs/task-input-contract.md](../../docs/task-input-contract.md)。独立调用时先运行 `python <skills_root>/npu-model-tuning/scripts/check_task_inputs.py --task precision_compare --mode <mode> --reference <ref> --candidate <cand> --out-dir <out_dir>`；也可提供恰好两组 `--run-command`；缺失必填项时按 `<out_dir>/agent/input_request.md` 询问用户，禁止猜测。
+
 ### Required Inputs（二选一）
-- **文件/目录对比模式**：参考输出路径（`reference`）与候选输出路径（`candidate`），支持 `.pt` / `.pth` / `.npy`、`.png` / `.jpg` / `.bmp`、`.mp4` / `.avi` / `.mov` 或包含同名文件的目录；
-- **逐层排查模式**：模型代码目录、两组运行配置/开关与固定输入样本（固定 seed 与 deterministic 条件）。
+- **L1**：`task=precision_compare`、`mode`、`out_dir`（需用户确认）；
+- **文件/目录对比模式（L2）**：参考输出路径（`reference`）与候选输出路径（`candidate`），支持 `.pt` / `.pth` / `.npy`、`.png` / `.jpg` / `.bmp`、`.mp4` / `.avi` / `.mov` 或包含同名文件的目录；
+- **逐层排查模式（L2）**：模型代码目录、两组运行配置/开关与固定输入样本（固定 seed 与 deterministic 条件）。
 
 ### Optional Inputs
 - `<out_dir>/pipeline_breakdown.md`（逐层排查时快速确定需要挂载 hook 的关键模块）；

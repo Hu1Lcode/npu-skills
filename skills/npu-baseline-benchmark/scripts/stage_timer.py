@@ -1,18 +1,27 @@
 #!/usr/bin/env python3
-"""分段打点计时器（P2 基线 / P7 复测）。
+"""分段打点计时器（P2 基线拆解 / P7 复测；无打点基线阶段禁止使用）。
 
 默认关闭：只有环境变量 NPU_TUNE_PROBE=1 时才记录；显式传 StageTimer(enabled=True) 可强制开启。
 
 用法:
     from stage_timer import StageTimer
     t = StageTimer()                          # 读 NPU_TUNE_PROBE，默认 0=关闭
+    forward_timer = StageTimer()              # forward 组件子阶段用独立实例，避免重复累计占比
     for i, batch in enumerate(loader):
         if i >= WARMUP + N: break
         t.begin_step(i, measure=(i >= WARMUP))
+        forward_timer.begin_step(i, measure=(i >= WARMUP))
         with t.stage("dataloader"):
             batch = next(iter(loader))
         with t.stage("forward"):
-            out = model(batch)
+            with forward_timer.stage("text_encode"):
+                text_emb = text_encoder(batch["text"])
+            with forward_timer.stage("vae_encode"):
+                latents = vae.encode(batch["frames"])
+            with forward_timer.stage("dit"):
+                pred = dit(latents, text_emb)
+            with forward_timer.stage("loss"):
+                loss = criterion(pred, batch["target"])
     t.dump("perf_reports/20260101/artifacts/stages.json")
     t.print_table()
 
@@ -107,15 +116,15 @@ class StageTimer:
         summary = {}
         for name, values in grouped.items():
             total = sum(values)
-            median = statistics.median(values) if values else 0.0
+            mean = total / len(values) if values else 0.0
             summary[name] = {
                 "count": len(values),
                 "total_s": total,
-                "mean_s": total / len(values) if values else 0.0,
-                "median_s": median,
+                "mean_s": mean,
+                "median_s": statistics.median(values) if values else 0.0,
                 "min_s": min(values) if values else 0.0,
                 "max_s": max(values) if values else 0.0,
-                "jitter_pct": ((max(values) - min(values)) / median * 100.0) if median else 0.0,
+                "jitter_pct": ((max(values) - min(values)) / mean * 100.0) if mean else 0.0,
                 "share_pct": (total / grand_total * 100.0) if grand_total else 0.0,
             }
         return summary

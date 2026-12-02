@@ -23,8 +23,12 @@ metadata:
 
 ## Input / Output Contract
 
+统一输入定义见 [docs/task-input-contract.md](../../docs/task-input-contract.md)。独立调用时先运行 `python <skills_root>/npu-model-tuning/scripts/check_task_inputs.py --task op_optimize --mode <mode> --repo <repo> --entry <entry> --devices <devices> --metric <metric> --target <target> --out-dir <out_dir>`；缺失必填项时按 `<out_dir>/agent/input_request.md` 询问用户，禁止猜测。
+
 ### Required Inputs
-- **代码目录**与**启动脚本/命令**（明确推理或训练）。
+- **L1**：`task=op_optimize`、`mode`、`out_dir`（需用户确认）；
+- **L2**：代码目录、启动脚本/命令（明确推理或训练）、目标 NPU 卡号；
+- **L3**：`metric` 与 `target`（用于优化前后同口径比较）。
 
 ### Optional Inputs
 - `<out_dir>/profiling_analysis.md`（优先按 profiling 热点选择优化点）；

@@ -5,7 +5,7 @@
 项目采用 **「1 个 SOP 总控 + 5 个独立子 Skill」** 架构：
 
 - **端到端 SOP**：直接调用总控 `npu-model-tuning`，自动编排 P0 → P8 全流程（支持多 Agent 协作与单 Agent 降级），交付固定 8 节报告与可回放 patch。
-- **按需局部组合**：每个子 Skill 均具备规范化的输入/输出契约（见 [docs/artifact-contracts.md](./docs/artifact-contracts.md)），可单独或自由串联调用——例如**只做调用链分析 + 分段性能拆解**而不进入 profiling 与调优，或**单独做日常精度对齐**。
+- **按需局部组合**：每个子 Skill 均具备规范化的输入/输出契约（见 [docs/task-input-contract.md](./docs/task-input-contract.md) 与 [docs/artifact-contracts.md](./docs/artifact-contracts.md)），可单独或自由串联调用——例如**只做调用链分析 + 分段性能拆解**而不进入 profiling 与调优，或**单独做日常精度对齐**。
 - **质量与安全门禁**：全部 6 个 Skill 均通过 [NVIDIA/SkillEvaluator](https://github.com/NVIDIA/SkillEvaluator) Tier 1 全量检查（11/11 PASS、Quality 100/100 Grade A、7 大 Agent Harness 全兼容，基线见 [docs/quality-baseline.md](./docs/quality-baseline.md)）。
 
 ---
@@ -17,7 +17,7 @@
 ```mermaid
 flowchart LR
     P0["SOP P0<br/>环境自检 · 模型建档 · 经验召回"] --> P1["npu-pipeline-analysis<br/>P1 调用链拆解"]
-    P1 -->|pipeline_breakdown.md| P2["npu-baseline-benchmark<br/>P2 分段打点 · 3次基线"]
+    P1 -->|pipeline_breakdown.md| P2["npu-baseline-benchmark<br/>P2 无打点基线 · 分段拆解"]
     P2 -->|baseline.json| P4["npu-profiling<br/>P4 Profiling 采集与诊断"]
     P4 -->|profiling_analysis.md| P5["npu-op-optimize<br/>P3/P5 无侵入优化 · 侵入清单"]
     P5 -->|候选改动| P7["npu-precision-compare<br/>精度对齐 · 逐层排查"]
@@ -29,16 +29,31 @@ flowchart LR
 
 ## Skills 总览
 
+> 所有 Skill 单点调用均需 L1 `task`、`mode`、`out_dir`；下表只列各任务的业务输入（L2–L3），完整矩阵见 [docs/task-input-contract.md](./docs/task-input-contract.md)。
+
 | 类型 | Skill | 对应阶段 | 最小输入（单点可用） | 规范化输出 | 典型独立场景 |
 | --- | --- | --- | --- | --- | --- |
 | **SOP 总控** | [`npu-model-tuning`](./skills/npu-model-tuning/SKILL.md) | P0–P8 编排 | 代码目录 + 启动脚本 | `env_intake_report.md`、`stack_verification.md`、`final_profiling_analysis.md`、`optimization_verification.md`、`final_report.md`、`final_summary.json`、`patches/` | 端到端全流程调优（含 P0 建档与状态管理、P6 安全红线、P7 栈验、P7.5 最终 Profiling 复核、P8 报告与经验库） |
-| **子 Skill** | [`npu-pipeline-analysis`](./skills/npu-pipeline-analysis/SKILL.md) | P1 | 代码目录 + 启动脚本 | `pipeline_breakdown.md` | 纯静态分析调用链、定位模型与算子 `file:line`、画 Mermaid 与打点位（无需 NPU） |
-| **子 Skill** | [`npu-baseline-benchmark`](./skills/npu-baseline-benchmark/SKILL.md) | P2 | 代码目录 + 启动脚本 | `baseline_report.md`、`baseline.json`、`artifacts/probes.patch` | 注入可开关同步打点、跑 3 次独立基线并校验抖动 `<= 10%` |
+| **子 Skill** | [`npu-pipeline-analysis`](./skills/npu-pipeline-analysis/SKILL.md) | P1 | 代码目录 + 启动脚本 | `pipeline_breakdown.md`（唯一交付物：调用链 + Pipeline 拆解 + 模型结构） | 纯静态分析调用链、定位模型与算子 `file:line`、画 Mermaid 与打点位（无需 NPU） |
+| **子 Skill** | [`npu-baseline-benchmark`](./skills/npu-baseline-benchmark/SKILL.md) | P2 | 代码目录 + 启动脚本 | `baseline_report.md`、`baseline.json`（无打点基线 + 打点阶段拆解）、`artifacts/probes.patch`、`artifacts/baseline_stats.json` | 先测无打点基线（推理 1 warmup + 3 次取平均并校验抖动；训练 20 step 后 10 步取平均），再按 `pipeline_breakdown.md` 打点拆解 pipeline 阶段；训练 `forward` 内继续拆 text_encode / VAE / DiT / loss 等组件 |
 | **子 Skill** | [`npu-profiling`](./skills/npu-profiling/SKILL.md) | P4 / P7.5 | 已有 `prof/` **或** 代码+启动脚本 | `prof/`、`artifacts/npu_smi.csv`、`profiling_analysis.md`；P7.5：`final_profiling_analysis.md`、`artifacts/profile_compare.json` | 采集 `torch_npu.profiler` + `npu-smi`，直接分析已有 trace 定位 AICPU/HCCL/Hostbound，或做 baseline→final 最终复核 |
 | **子 Skill** | [`npu-op-optimize`](./skills/npu-op-optimize/SKILL.md) | P3 + P5 | 代码目录 + 启动脚本 | `artifacts/fusion_ops.json`、`artifacts/optimization_candidates.json`、`optimization_ledger.md`、`invasive_candidates.md` | 扫描本机可用 `npu_*` 融合算子、单变量实施无侵入优化、按预期收益排序侵入性清单 |
 | **子 Skill** | [`npu-precision-compare`](./skills/npu-precision-compare/SKILL.md) | P7 / 独立 | 参考 vs 候选输出（文件/目录） | `precision_report.md`、`artifacts/precision/precision_report.json` | 日常张量/图像/视频输出级精度对齐（`cosine >= 0.999` + PSNR/SSIM）与 forward hook 逐层定位 |
 
 > **适用范围**：DiT 视频/图像生成模型（`text_encoder` → `DiT` → `VAE`）与 cosmos 类 World Model 的推理和训练。当前不覆盖 VLA / 机器人策略模型、单个 AscendC 算子底层开发、或尚未在 NPU 上跑通模型的深度迁移适配。
+
+---
+
+## 统一任务输入契约
+
+所有 Skill 共用一套 L1–L4 输入模型，避免不同 Skill 各自猜测用户意图：
+
+- **L1（所有任务必填）**：`task`、`mode`、`out_dir`。`mode` 必须由用户提供或确认扫描建议；`out_dir` 默认建议 `<repo>/perf_reports/<YYYYMMDD>/`，需用户确认。
+- **L2（运行/分析类任务按需）**：`repo`、`entry`、`devices`、`env`；`profiling` 分析已有 trace 时用 `profile_dir`，`precision_compare` 用 `reference` + `candidate` 或两组 `run_commands`。
+- **L3（调优/测量类任务按需）**：`metric`、`target`；`precision_threshold` 默认 `0.999`、`baseline_runs` 默认 `3`、`jitter_threshold_pct` 默认 `10`。
+- **L4（按需）**：`change_scope`、`forbidden_techniques`、`time_budget`、`allow_invasive`、上游产物路径、`experience_store`。
+
+**缺失输入不猜测**：统一返回 `status=blocked`，生成 `<out_dir>/agent/input_request.md` 向用户询问准确值；模式未提供时可先运行 `npu-pipeline-analysis/scripts/scan_pipeline.py --suggest-only` 分析启动脚本，但建议必须经用户确认。完整定义见 [docs/task-input-contract.md](./docs/task-input-contract.md)。
 
 ---
 
@@ -72,8 +87,8 @@ ln -sfn "$(pwd)/skills/npu-profiling" ~/.claude/skills/npu-profiling
 > 「帮我用 `npu-model-tuning` 对 `/path/to/model` 做端到端性能调优，启动脚本是 `scripts/run_infer.sh`，输出完整报告和 patch。」
 
 ### 2. 只做调用链分析 + 分段性能拆解（局部组合）
-> 「只对 `/path/to/model`（启动脚本 `scripts/run_infer.sh`）做调用链拆解和 3 次基线性能拆解，不需要采集 profiling 和改代码优化。」
-- 自动按顺序执行：`npu-pipeline-analysis` → `npu-baseline-benchmark`，交付 `pipeline_breakdown.md` 与 `baseline.json`。
+> 「只对 `/path/to/model`（启动脚本 `scripts/run_infer.sh`）做调用链拆解，先测无打点基线，再按调用链打点拆解 pipeline 性能，不需要采集 profiling 和改代码优化。」
+- 自动按顺序执行：`npu-pipeline-analysis` → `npu-baseline-benchmark`，交付 `pipeline_breakdown.md` 与 `baseline.json`（无打点基线 + `stage_breakdown`）。
 
 ### 3. 直接分析已有 Profiling 数据
 > 「帮我分析 `/path/to/prof_dir` 这份 `torch_npu.profiler` 数据，定位主要瓶颈并给出优化方向。」
@@ -97,17 +112,20 @@ ln -sfn "$(pwd)/skills/npu-profiling" ~/.claude/skills/npu-profiling
 npu-skills/
 ├── README.md
 ├── docs/
-│   └── artifact-contracts.md              # 阶段间统一目录与 JSON/MD 产物契约
+│   ├── artifact-contracts.md              # 阶段间统一目录与 JSON/MD 产物契约
+│   └── task-input-contract.md              # L1–L4 统一任务输入契约与缺失处理
 └── skills/
     ├── npu-model-tuning/                  # [SOP 总控] 编排、多 Agent 协作、8 节报告、经验库
     │   ├── SKILL.md
-    │   ├── assets/                        # model-info/final-summary/state schema 模板、多 Agent 交接模板、experience/*.json 经验库
+    │   ├── assets/                        # model-info/final-summary/state/task-input 模板、多 Agent 交接模板、experience/*.json 经验库
     │   ├── references/                    # multi-agent-workflow.md, report-template.md
-    │   └── scripts/                       # env_check.py, check_cards.py, experience.py, verify_stack.py, make_patches.py, sop_state.py, validate_artifacts.py
-    ├── npu-pipeline-analysis/             # [P1] 调用链拆解与模型定义映射
+    │   └── scripts/                       # env_check.py, check_cards.py, experience.py, verify_stack.py, make_patches.py, sop_state.py, validate_artifacts.py, check_task_inputs.py
+    ├── npu-pipeline-analysis/             # [P1] 调用链、Pipeline 与模型结构拆解
     │   ├── SKILL.md
-    │   └── references/                    # pipeline-analysis.md
-    ├── npu-baseline-benchmark/            # [P2] 分段打点与 3 次基线抖动校验
+    │   ├── assets/                        # pipeline-breakdown-template.md / pipeline-breakdown-example.md
+    │   ├── references/                    # pipeline-analysis.md, framework-patterns.md, runtime-fallback.md
+    │   └── scripts/                       # scan_pipeline.py, check_pipeline_breakdown.py
+    ├── npu-baseline-benchmark/            # [P2] 无打点基线与 Pipeline 分段拆解
     │   ├── SKILL.md
     │   ├── references/                    # instrumentation.md
     │   └── scripts/                       # stage_timer.py, baseline_stats.py, check_cards.py

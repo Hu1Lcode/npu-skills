@@ -45,59 +45,164 @@ def _assert_required_keys(payload: dict, required: set[str], label: str):
 
 def test_baseline_stats_inference_contract(tmp_path: Path):
     baseline = {
+        "schema_version": 1,
         "mode": "inference",
-        "denoise_steps": 10,
+        "protocol": {
+            "warmup_runs": 1,
+            "measured_runs": 3,
+            "denoise_steps": 10,
+            "jitter_threshold_pct": 10,
+            "probe_enabled": False,
+        },
         "runs": [
-            {"run": 1, "e2e_ms": 1000.0, "dit_step_ms_median": 90.0},
-            {"run": 2, "e2e_ms": 1010.0, "dit_step_ms_median": 91.0},
-            {"run": 3, "e2e_ms": 1005.0, "dit_step_ms_median": 89.5},
+            {"run": 1, "e2e_ms": 1000.0},
+            {"run": 2, "e2e_ms": 1010.0},
+            {"run": 3, "e2e_ms": 1005.0},
         ],
+        "baseline": {
+            "metric": "e2e_ms",
+            "mean_ms": 1005.0,
+            "min_ms": 1000.0,
+            "max_ms": 1010.0,
+            "jitter_pct": 0.995,
+            "jitter_threshold_pct": 10,
+            "valid": True,
+        },
+        "stage_breakdown": {
+            "probe_enabled": True,
+            "stages": [{"name": "dit_denoise", "mean_ms": 900.0, "share_pct": 89.6}],
+        },
     }
     path = tmp_path / "baseline.json"
     path.write_text(json.dumps(baseline), encoding="utf-8")
-    values, label, secondary = BASELINE_STATS.from_baseline(str(path))
+    values, label, unit = BASELINE_STATS.from_baseline(str(path))
     assert label == "e2e_ms"
+    assert unit == "ms"
     assert values == [1000.0, 1010.0, 1005.0]
-    assert secondary is not None and secondary[0] == [90.0, 91.0, 89.5]
     stats = BASELINE_STATS.compute(values, 10.0)
     _assert_required_keys(
         stats,
-        {"values", "count", "median", "min", "max", "jitter_pct", "threshold_pct", "valid"},
+        {"values", "count", "mean", "median", "min", "max", "jitter_pct", "threshold_pct", "valid"},
         "baseline_stats",
     )
+    assert stats["mean"] == pytest.approx(1005.0)
     assert stats["valid"] is True
 
 
-def test_baseline_stats_accepts_legacy_dit_alias(tmp_path: Path):
+def test_baseline_stats_rejects_instrumented_baseline(tmp_path: Path):
     baseline = {
         "mode": "inference",
-        "runs": [
-            {"run": 1, "e2e_ms": 1000.0, "dit_step_ms": 90.0},
-            {"run": 2, "e2e_ms": 1010.0, "dit_step_ms": 91.0},
-            {"run": 3, "e2e_ms": 1005.0, "dit_step_ms": 89.5},
-        ],
+        "protocol": {"probe_enabled": True},
+        "runs": [{"e2e_ms": 1.0}, {"e2e_ms": 1.0}, {"e2e_ms": 1.0}],
     }
     path = tmp_path / "baseline.json"
     path.write_text(json.dumps(baseline), encoding="utf-8")
-    _values, _label, secondary = BASELINE_STATS.from_baseline(str(path))
-    assert secondary is not None and secondary[1] == "dit_step_ms"
+    with pytest.raises(ValueError):
+        BASELINE_STATS.from_baseline(str(path))
 
 
 def test_baseline_stats_training_contract(tmp_path: Path):
     baseline = {
+        "schema_version": 1,
         "mode": "training",
-        "runs": [
-            {"run": 1, "s_per_step": 2.64, "p50_s_per_step": 2.60, "p99_s_per_step": 2.95, "samples_per_s": 48.4},
-            {"run": 2, "s_per_step": 2.66, "p50_s_per_step": 2.62, "p99_s_per_step": 3.01, "samples_per_s": 48.1},
-            {"run": 3, "s_per_step": 2.63, "p50_s_per_step": 2.59, "p99_s_per_step": 2.98, "samples_per_s": 48.7},
+        "protocol": {
+            "total_steps": 20,
+            "warmup_steps": 10,
+            "measure_steps": 10,
+            "jitter_threshold_pct": 10,
+            "probe_enabled": False,
+        },
+        "step_times": [
+            {"step": 11, "time_ms": 2630.0},
+            {"step": 12, "time_ms": 2645.0},
+            {"step": 13, "time_ms": 2628.0},
+            {"step": 14, "time_ms": 2652.0},
+            {"step": 15, "time_ms": 2638.0},
+            {"step": 16, "time_ms": 2641.0},
+            {"step": 17, "time_ms": 2635.0},
+            {"step": 18, "time_ms": 2648.0},
+            {"step": 19, "time_ms": 2633.0},
+            {"step": 20, "time_ms": 2644.0},
         ],
+        "baseline": {
+            "metric": "s_per_step",
+            "mean_s_per_step": 2.6394,
+            "min_s_per_step": 2.628,
+            "max_s_per_step": 2.652,
+            "jitter_pct": 0.91,
+            "jitter_threshold_pct": 10,
+            "valid": True,
+        },
+        "stage_breakdown": {
+            "probe_enabled": True,
+            "stages": [{"name": "forward", "mean_ms": 1500.0, "share_pct": 56.8}],
+        },
     }
     path = tmp_path / "baseline.json"
     path.write_text(json.dumps(baseline), encoding="utf-8")
-    values, label, secondary = BASELINE_STATS.from_baseline(str(path))
+    values, label, unit = BASELINE_STATS.from_baseline(str(path))
     assert label == "s_per_step"
-    assert len(values) == 3
-    assert secondary is None
+    assert unit == "s/step"
+    assert len(values) == 10
+    assert values[0] == pytest.approx(2.63)
+    stats = BASELINE_STATS.compute(values, 10.0)
+    assert stats["valid"] is True
+
+
+def test_validate_baseline_contract():
+    module = load_module(
+        SKILLS / "npu-model-tuning/scripts/validate_artifacts.py",
+        "_test_validate_artifacts_baseline",
+    )
+    errors: list[str] = []
+    warnings: list[str] = []
+    payload = {
+        "schema_version": 1,
+        "mode": "inference",
+        "protocol": {"warmup_runs": 1, "measured_runs": 3, "denoise_steps": 10,
+                     "jitter_threshold_pct": 10, "probe_enabled": False},
+        "runs": [
+            {"run": 1, "e2e_ms": 1000.0},
+            {"run": 2, "e2e_ms": 1010.0},
+            {"run": 3, "e2e_ms": 1005.0},
+        ],
+        "baseline": {"metric": "e2e_ms", "mean_ms": 1005.0, "min_ms": 1000.0,
+                     "max_ms": 1010.0, "jitter_pct": 0.995, "valid": True},
+        "stage_breakdown": {"probe_enabled": True,
+                            "stages": [{"name": "dit_denoise", "mean_ms": 900.0}]},
+    }
+    module.check_baseline(payload, errors, warnings)
+    assert errors == []
+
+
+def test_validate_baseline_training_contract():
+    module = load_module(
+        SKILLS / "npu-model-tuning/scripts/validate_artifacts.py",
+        "_test_validate_artifacts_training_baseline",
+    )
+    errors: list[str] = []
+    warnings: list[str] = []
+    payload = {
+        "schema_version": 1,
+        "mode": "training",
+        "protocol": {"total_steps": 20, "warmup_steps": 10, "measure_steps": 10,
+                     "jitter_threshold_pct": 10, "probe_enabled": False},
+        "step_times": [
+            {"step": step, "time_ms": 2630.0 + step}
+            for step in range(11, 21)
+        ],
+        "baseline": {"metric": "s_per_step", "mean_s_per_step": 2.64,
+                     "min_s_per_step": 2.641, "max_s_per_step": 2.651,
+                     "jitter_pct": 0.38, "valid": True},
+        "stage_breakdown": {"probe_enabled": True,
+                            "stages": [
+                                {"name": "forward", "mean_ms": 1500.0},
+                                {"name": "forward.dit", "parent": "forward", "mean_ms": 1200.0},
+                            ]},
+    }
+    module.check_baseline(payload, errors, warnings)
+    assert errors == []
+    assert warnings == []
 
 
 def test_precision_metrics_contract():

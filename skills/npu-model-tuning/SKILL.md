@@ -20,8 +20,8 @@ metadata:
 
 本技能是 Ascend NPU 上 DiT 类生成模型与 cosmos 类 World Model（推理与训练）性能调优的**顶层 SOP 编排器**。它负责 P0 接入建档、P6 安全实施约束、P7 集成复测与精度验收、P7.5 最终全栈 Profiling 复核、P8 报告/Patch/经验沉淀，并按需串联 5 个独立子 Skill：
 
-- `npu-pipeline-analysis`（P1 调用链拆解与模型定义映射）
-- `npu-baseline-benchmark`（P2 分段打点与 3 次基线抖动校验）
+- `npu-pipeline-analysis`（P1 调用链、Pipeline 与模型结构拆解，输出单一 MD）
+- `npu-baseline-benchmark`（P2 无打点基线与 Pipeline 分段拆解）
 - `npu-profiling`（P4 Profiling 采集与瓶颈深度诊断）
 - `npu-op-optimize`（P3+P5 无侵入环境变量/融合算子优化与侵入性候选清单）
 - `npu-precision-compare`（P7 输出级精度对比与逐层对齐排查）
@@ -30,13 +30,16 @@ metadata:
 
 ## Input / Output Contract
 
-### Required Inputs
-- **代码目录**：目标模型仓库路径；
-- **启动脚本或启动命令**：训练或推理入口（缺失时先向用户确认，禁止凭目录猜测）。
+统一输入定义见 [docs/task-input-contract.md](../../docs/task-input-contract.md)。所有任务先通过 `scripts/check_task_inputs.py` 检查 L1–L4；**缺失必填输入时不猜测**，生成 `<out_dir>/agent/input_request.md` 向用户询问准确值。
 
-### Optional Inputs
+### Required Inputs（L1–L3）
+- **L1**：`task`（端到端为 `end_to_end`）、`mode`（inference/training，用户提供或确认扫描建议）、`out_dir`（需用户确认；默认建议 `<repo>/perf_reports/<YYYYMMDD>/`）；
+- **L2**：`repo`、`entry`（启动脚本或完整命令）、`devices`（执行/测性能时必填）；
+- **L3**：`metric`、`target`；`precision_threshold` 默认 `0.999`、`baseline_runs` 默认 `3`、`jitter_threshold_pct` 默认 `10`。
+
+### Optional Inputs（L4）
 - **执行范围**：默认全流程（P0–P8）；可指定子组合（如 `P1+P2`、`P4`、`P3+P5+P7`）；
-- **调优约束**：目标指标、精度红线（默认 `cosine >= 0.999`）、禁用优化手法、可改动范围。
+- **调优约束**：`change_scope`、`forbidden_techniques`、`time_budget`、`allow_invasive`（默认 false）、上游产物路径、`experience_store`。
 
 ### Standardized Outputs
 所有产物写入目标代码目录下的 `perf_reports/<YYYYMMDD>/`（以下简称 `<out_dir>`，绝不写进技能目录）：
@@ -56,15 +59,16 @@ metadata:
 ### 端到端 SOP 流程（P0 → P8）
 
 1. **P0 接入 · 环境 · 口径 · 经验召回（本 SOP 直接执行）**
-   - 运行 `scripts/sop_state.py init --out-dir <out_dir> --repo <repo> --mode <inference/training> --metric <指标> --target <目标> --precision <精度红线>` 初始化 `<out_dir>/agent/plan.md` 与 `<out_dir>/agent/state.json`；断点恢复用 `scripts/sop_state.py resume --out-dir <out_dir>`；
+   - 先运行 `scripts/check_task_inputs.py --task end_to_end --mode <mode> --repo <repo> --entry <entry> --devices <devices> --out-dir <out_dir> --metric <指标> --target <目标>`；`status=blocked` 时按 `<out_dir>/agent/input_request.md` 向用户询问准确值，禁止猜测；`mode` 未提供时先让 `npu-pipeline-analysis/scripts/scan_pipeline.py --suggest-only` 给出建议并等待用户确认；
+   - 运行 `scripts/sop_state.py init --out-dir <out_dir> --repo <repo> --task end_to_end --mode <inference/training> --entry <entry> --devices <devices> --metric <指标> --target <目标> --precision <精度红线>` 初始化 `<out_dir>/agent/plan.md` 与 `<out_dir>/agent/state.json`（`state.json` 同时写入 L1–L4 `input` 块）；断点恢复用 `scripts/sop_state.py resume --out-dir <out_dir>`；
    - 运行 `scripts/env_check.py --repo <repo> --json` 写入 `<out_dir>/artifacts/env_info.json`；CANN/驱动路径异常时用 `--ascend-home` / `--driver-info` 覆盖；运行 `scripts/check_cards.py` 确认目标卡空闲；
    - 按 `assets/model-info-template.json` 记录 `<out_dir>/artifacts/model_info.json`（未知字段填 `"unknown"`，禁止编造）；
    - 运行 `scripts/experience.py search` 召回历史经验写入 `<out_dir>/agent/experience_recall.json`（经验库位于 `assets/experience/`，可用 `--store` 指定外部库；仅作假设，须实测验证）；
    - 建立安全工作区：git 仓库新建 `npu-tuning/<YYYYMMDD>` 分支；非 git 仓库将源码完整备份至 `<out_dir>/backup_src/`（排除 `perf_reports/`）；
    - 确认并跑通 `smoke` 与 `full` 命令，固化步数、warmup 与精度口径；
    - 运行 `scripts/validate_artifacts.py --out-dir <out_dir> --stage P0` 校验 P0 产物；汇总输出可读文档 `<out_dir>/env_intake_report.md` 供用户审阅。
-2. **P1 调用链拆解** → 委派 `npu-pipeline-analysis`，产出 `<out_dir>/pipeline_breakdown.md`（含模型定义与算子 `file:line` 映射 + Mermaid 图）。
-3. **P2 分段打点基线** → 委派 `npu-baseline-benchmark`，产出 3 次有效基线（抖动 `<= 10%`）`<out_dir>/baseline.json` 与 `<out_dir>/artifacts/probes.patch`（测完还原打点）；并在 P3 O2 环境变量组之前，按 P7.5 同口径采集 `<out_dir>/prof/baseline/` 与 `<out_dir>/prof/baseline/manifest.json`（`NPU_TUNE_PROBE=0`，仅作最终对照，不作性能数字）。
+2. **P1 调用链拆解** → 委派 `npu-pipeline-analysis`，产出 `<out_dir>/pipeline_breakdown.md`（含模型结构与算子 `file:line` 映射 + Mermaid 图）；运行 `scripts/validate_artifacts.py --out-dir <out_dir> --stage P1` 时会把结构校验委托给 `npu-pipeline-analysis/scripts/check_pipeline_breakdown.py`，未通过不得进入 P2。
+3. **P2 无打点基线 + 分段拆解** → 委派 `npu-baseline-benchmark`：先在不打点条件下测权威基线（推理 warmup 1 次 + 3 次取平均并校验抖动 `<= 10%`；训练 1 个 20-step 任务、前 10 步 warmup、后 10 步取平均），写入 `<out_dir>/baseline.json`；再按 `<out_dir>/pipeline_breakdown.md` 的 `Tn` 打点位注入可开关打点，运行打点拆解并写入 `stage_breakdown`（训练必须在一级阶段之外继续拆 `forward.text_encode` / `forward.vae_encode` 或 `forward.vae_decode` / `forward.dit` / `forward.loss` 等组件子阶段），导出 `<out_dir>/artifacts/probes.patch`（测完还原源码）；并在 P3 O2 环境变量组之前，按 P7.5 同口径采集 `<out_dir>/prof/baseline/` 与 `<out_dir>/prof/baseline/manifest.json`（`NPU_TUNE_PROBE=0`，仅作最终对照，不作性能数字）。
 4. **P3 Warm-start & P4 Profiling 诊断**
    - 委派 `npu-op-optimize` 完成 `torch_npu` 基础接入、环境变量组与 `<out_dir>/fusion_ops.json` 扫描并复测；
    - 委派 `npu-profiling` 采集（或分析）trace 与 `npu-smi` 遥测，产出 `<out_dir>/profiling_analysis.md`。
@@ -89,6 +93,7 @@ metadata:
 
 | Script | Purpose | Arguments |
 |---|---|---|
+| `scripts/check_task_inputs.py` | 按统一 L1–L4 契约检查任务输入，缺失时生成问题清单 | `--task`, `--mode`, `--repo`, `--entry`, `--out-dir`, `--input-json`, `--mode-suggestion-json` |
 | `scripts/env_check.py` | 采集硬件、CANN/驱动、torch/torch_npu、可见卡映射、环境变量与 git 信息 | `--repo <dir>`, `--json`, `--ascend-home <dir>`, `--driver-info <file>` |
 | `scripts/check_cards.py` | 校验目标 NPU 卡空闲（进程表 + 利用率） | `--devices <ids>`, `--wait <sec>`, `--json <out>` |
 | `scripts/experience.py` | 召回、新增与更新调优经验库（`assets/experience/`） | `search` / `add` / `update` / `stats`, `--store <dir>`, `add --force` |
@@ -112,8 +117,9 @@ python scripts/verify_stack.py --repo <repo> --base <sha> --patches <out_dir>/pa
 # run_script("scripts/make_patches.py", "--repo <repo> --base <sha> --output <out_dir>/patches")
 python scripts/make_patches.py --repo <repo> --base <sha> --output <out_dir>/patches
 
-# 初始化/恢复 SOP 状态；按阶段校验产物
-python scripts/sop_state.py init --out-dir <out_dir> --repo <repo> --mode inference --metric e2e_ms --target "<= 800"
+# 输入检查 → 初始化/恢复 SOP 状态；按阶段校验产物
+python scripts/check_task_inputs.py --task end_to_end --mode inference --repo <repo> --entry <entry> --devices <devices> --out-dir <out_dir> --metric e2e_ms --target "<= 800"
+python scripts/sop_state.py init --out-dir <out_dir> --repo <repo> --task end_to_end --mode inference --entry <entry> --devices <devices> --metric e2e_ms --target "<= 800"
 python scripts/sop_state.py resume --out-dir <out_dir>
 python scripts/validate_artifacts.py --out-dir <out_dir> --stage P7.5
 ```
