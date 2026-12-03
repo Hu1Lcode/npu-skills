@@ -1,6 +1,6 @@
 # P1 · 静态分析：调用链拆解与打点位置
 
-目标：从**启动脚本**追到真正执行计算的位置，产出一张可打点的调用链 + **模型结构与调用映射表**，并画出带打点位置的 Markdown 纯文本流程图。这张图和映射表是后续所有打点、profiling 归因、融合算子替换和报告的统一依据。
+目标：从**启动脚本**追到真正执行计算的位置，产出一张可打点的调用链 + **模型结构图 + 模型结构与调用映射表**，并画出带打点位置的 Markdown 纯文本流程图。这些图和映射表是后续所有打点、profiling 归因、融合算子替换和报告的统一依据。
 
 ## 怎么追踪：四层调用链
 
@@ -57,7 +57,25 @@
 
 > 阶段拆解的最小粒度是模型组件维度：`preprocess`（前处理）、`prompt_encode`（text encoder）、`image_encode`（VAE encoder，如有）、`dit_denoise`（DiT）、`vae_decode`（VAE decoder）、`postprocess`（后处理）。不要继续拆组件内部（如 DiT 的 attention / FFN / block、VAE 内部层）；更细粒度热点交给 profiling。
 
-### 3. 模型结构与调用映射表（必须）
+### 3. 模型结构拆解（结构图 + 映射表，必须）
+
+#### 3.1 模型结构图
+
+用 Markdown 纯文本代码块（` ```text `）画模型层级树，关键节点附 `file:line`：
+
+```text
+WanPipeline
+├── text_encoder: T5EncoderModel  # external:transformers==4.44.0
+├── transformer: WanTransformer3DModel  # models/transformer.py:88
+│   └── WanTransformerBlock × N
+│       ├── self_attn: Attention
+│       └── feed_forward: FeedForward
+└── vae: AutoencoderKL  # external:diffusers==0.31.0
+```
+
+> 模型结构图用于理解模型的层级组成与数据流，**不参与第 2 节的阶段拆解与计时**；第 2 节仍止于模型组件维度，组件内部不设阶段、不设打点。
+
+#### 3.2 组件与源码映射表
 
 | 组件 | 模型类/函数 | 定义 file:line | 构造/加载点 | pipeline 调用点 | forward 入口 | 关键算子/融合候选 | 证据/置信度 |
 |---|---|---|---|---|---|---|---|

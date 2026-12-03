@@ -58,7 +58,7 @@ flowchart TD
 |---|---|---|
 | R0–R2 任务路由/输入门禁/经验召回 | 架构师 | 先识别 task，运行 `check_task_inputs.py` 与 `route_task.py`；`route.json` 的 `status=ready` 后才允许进入 P0 |
 | P0 接入/环境/口径 | 架构师（C 可代跑环境检查） | 架构师定目标、口径、验收标准、创建分支；读取 R2 的 `experience_recall.json` |
-| P1 调用链拆解 | A | 输出 Mermaid + 打点位置表 |
+| P1 调用链拆解 | A | 输出 Markdown 模型结构图 + 调用流程图 + 打点位置表 |
 | P2 无打点基线 + 分段拆解 | A | 先跑无打点基线（推理 1 warmup + 3 次取平均；训练 20 step 后 10 步取平均），再生成 probes.patch 做 pipeline 阶段拆解；C 可提前准备测试输入和参考输出 |
 | P3 Warm-start | B（C 测试） | B 选环境变量组/入口 import，C 按单点测试 |
 | P4 Profiling | B | B 自己采集并分析（需要边跑边调 profiler 配置） |
@@ -248,7 +248,7 @@ agent/
 **输入**：仓库、启动脚本、目标口径、精度约束、允许修改打点的范围。
 
 **任务**
-1. 先读 `references/pipeline-analysis.md`、`references/instrumentation.md`，再读 `agent/experience_recall.json` 中的 `code-reading` 经验，带着这些假设追调用链，并在 handoff 里记录哪些经验有用/不适用。然后从启动脚本追到真实执行路径：先定位 pipeline 类/函数及其 `__call__`/`forward`/`train_step`，再找 pipeline 对每个模型组件（text_encoder / DiT / VAE / 条件编码器）的调用点，最后进入模型定义记录类/forward/关键算子位置。产出 `pipeline_breakdown.md`：调用链表 + **模型结构与调用映射表** + Mermaid 图（标注 T1/T2… 打点位置）。
+1. 先读 `references/pipeline-analysis.md`、`references/instrumentation.md`，再读 `agent/experience_recall.json` 中的 `code-reading` 经验，带着这些假设追调用链，并在 handoff 里记录哪些经验有用/不适用。然后从启动脚本追到真实执行路径：先定位 pipeline 类/函数及其 `__call__`/`forward`/`train_step`，再找 pipeline 对每个模型组件（text_encoder / DiT / VAE / 条件编码器）的调用点，最后进入模型定义记录类/forward/关键算子位置。产出 `pipeline_breakdown.md`：调用链表 + **模型结构图 + 模型结构与调用映射表** + Markdown 调用流程图（标注 T1/T2… 打点位置）。
 2. **先跑无打点基线**：推理执行 1 次 warmup 后连续跑 3 次完整流程，`baseline.json` 的 `runs[]` 记录 3 个 `e2e_ms`，取平均值作为基线；抖动 `(max-min)/mean ≤ 10%` 才有效，否则明确“该性能不能作为基线”并重测。训练跑 1 个 20-step 任务，前 10 步 warmup，`step_times[]` 记录后 10 步逐 step 耗时，取平均值作为 `s_per_step` 基线。基线阶段 `protocol.probe_enabled=false`，禁止启用 `StageTimer`。
 3. 设计打点方案：按 `pipeline_breakdown.md` 的 `Tn` 打点位，**最小粒度为模型组件维度**——扩散模型覆盖 `preprocess` / `prompt_encode` / `image_encode`（如有）/ `dit_denoise` 总时间 / `dit_step` 单步（5 步预热后）/ `vae_decode` / `postprocess`；训练覆盖单步内一级 `dataloader` / `forward` / `backward` / `optimizer` / `scheduler` / `zero_grad`，并且 **`forward` 必须拆出 `forward.text_encode` / `forward.vae_encode`（或 `forward.vae_decode`）/ `forward.dit` / `forward.loss` 等模型组件子阶段**（这些组件是训练侧主要优化点，不能只报 `forward` 总数；独立的音频/视觉等条件编码器按模型组件继续列出，组件内部不再拆）。生成 `artifacts/probes.patch`（打点代码只在 patch 里，默认关闭）。
 4. **再跑打点拆解**：在相同配置下以 `NPU_TUNE_PROBE=1` 运行一轮，阶段均值/占比写入 `baseline.json` 的 `stage_breakdown`；阶段总和不等于无打点 E2E 属正常，报告中说明。用 `scripts/baseline_stats.py` 校验无打点基线的平均值与抖动并留档。

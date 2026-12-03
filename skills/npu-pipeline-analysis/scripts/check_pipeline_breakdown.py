@@ -165,6 +165,19 @@ def check_stage_rows(rows, indices, errors):
             errors.append(f"阶段表第 {row_number} 行没有 Tn 打点位")
 
 
+def check_model_structure_diagram(section_text, errors, warnings):
+    """第 3 节必须包含 Markdown 纯文本模型结构图（树形层级）。"""
+    has_tree = False
+    for language, body in FENCE_RE.findall(section_text):
+        if language.strip().lower() == "mermaid":
+            continue
+        if re.search(r"(?:├──|└──)", body):
+            has_tree = True
+            break
+    if not has_tree:
+        errors.append("第 3 节缺少模型结构图：请用 ```text 代码块绘制带 ├──/└── 层级的模型结构图")
+
+
 def check_mapping_rows(rows, indices, errors):
     for row_number, row in enumerate(rows, 1):
         values = {name: cell_value(row, index) for name, index in indices.items()}
@@ -334,6 +347,7 @@ def main():
         mapping_rows = check_table(sections.get(3, {}).get("text", ""), MAPPING_COLUMNS,
                                    "模型结构与调用映射", errors)
         mapping_table, _ = find_table(sections.get(3, {}).get("text", ""), MAPPING_COLUMNS)
+        check_model_structure_diagram(sections.get(3, {}).get("text", ""), errors, warnings)
         check_mapping_rows(mapping_rows, mapping_table["indices"] if mapping_table else {}, errors)
         check_flowchart(sections.get(4, {}).get("text", ""), errors, warnings)
         check_unresolved(sections.get(5, {}).get("text", ""), warnings)

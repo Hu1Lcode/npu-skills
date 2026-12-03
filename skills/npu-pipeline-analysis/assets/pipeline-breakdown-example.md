@@ -24,7 +24,21 @@
 | vae_decode | VAE decoder | `examples/wan_demo/pipeline.py:260` | latent → 输出视频 | T8: `pipeline.py:258`, T9: `pipeline.py:270` | 中 |
 | postprocess | 视频封装 / 保存 | `examples/wan_demo/pipeline.py:280` | 模型输出 → 最终视频 | T10: `pipeline.py:278`, T11: `pipeline.py:288` | 低 |
 
-## 3. 模型结构与调用映射
+## 3. 模型结构拆解
+
+### 3.1 模型结构图
+
+```text
+WanPipeline
+├── text_encoder: T5EncoderModel  # external:transformers==4.44.0
+├── transformer: WanTransformer3DModel  # models/transformer.py:88
+│   └── WanTransformerBlock × N
+│       ├── self_attn: Attention
+│       └── feed_forward: FeedForward
+└── vae: AutoencoderKL  # external:diffusers==0.31.0
+```
+
+### 3.2 组件与源码映射表
 
 | 组件 | 模型类/函数 | 定义 file:line | 构造/加载点 | pipeline 调用点 | forward 入口 | 关键算子/融合候选 | 证据/置信度 |
 |---|---|---|---|---|---|---|---|

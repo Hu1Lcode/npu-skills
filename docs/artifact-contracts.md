@@ -91,7 +91,7 @@
 - 与 `pipeline_breakdown.md` 的组件名、阶段名、打点 id 必须一致，`check_pipeline_breakdown.py` 会检查。
 
 ### `pipeline_breakdown.md`
-- 固定五节：启动入口与运行模式、阶段切分表、模型结构与调用映射、调用流程图与打点位置、未解决项与假设；第 4 节使用 Markdown 纯文本（`text`）流程图，不使用 Mermaid；
+- 固定五节：启动入口与运行模式、阶段切分表、模型结构拆解（结构图 + 映射表）、调用流程图与打点位置、未解决项与假设；第 3 节使用 Markdown 纯文本（`text`）模型结构图，第 4 节使用 Markdown 纯文本流程图，不使用 Mermaid；
 - 阶段表列：`阶段`、`模型/模块`、`源码 file:line`、`输入 → 输出`、`打点位置`、`先验热点`；阶段切分止于**模型组件维度**（推理 `preprocess` / `prompt_encode` / `image_encode`（如有）/ `dit_denoise` / `vae_decode` / `postprocess`；训练 `dataloader` / `forward` / `backward` / `optimizer` / `scheduler` / `zero_grad`，`forward` 内为 `forward.text_encode` / `forward.vae_encode`（或 `forward.vae_decode`）/ `forward.dit` / `forward.loss` 等模型组件），不继续拆组件内部；
 - 映射表列：`组件`、`模型类/函数`、`定义 file:line`、`构造/加载点`、`pipeline 调用点`、`forward 入口`、`关键算子/融合候选`、`证据/置信度`；关键算子仅作静态定位信息，不参与阶段拆解/计时粒度；
 - 每个阶段必须有 `T<n>` 打点位；`file:line` 必须可回指真实文件与行号，外部包用 `external:<package>==<version>`；
@@ -163,7 +163,7 @@
 | 阶段 | 负责 Skill | 人类可读 MD 报告 | 核心阅读内容 |
 | --- | --- | --- | --- |
 | P0 接入建档 | `npu-model-tuning` | `<out_dir>/env_intake_report.md` | 硬件/CANN/torch_npu 环境、卡状态、模型信息、smoke/full 口径、召回经验摘要 |
-| P1 调用链拆解 | `npu-pipeline-analysis` | `<out_dir>/pipeline_breakdown.md` | 启动参数解析、模型结构与算子 `file:line` 映射表、Markdown 调用流程图、打点位 |
+| P1 调用链拆解 | `npu-pipeline-analysis` | `<out_dir>/pipeline_breakdown.md` | 启动参数解析、Markdown 模型结构图、模型结构与算子 `file:line` 映射表、Markdown 调用流程图、打点位 |
 | P2 基线拆解 | `npu-baseline-benchmark` | `<out_dir>/baseline_report.md` | 无打点基线（推理 3 次逐次值 / 训练后 10 步逐 step 值）、平均值与抖动校验、Pipeline 各阶段耗时/占比表 |
 | P4 Profiling 诊断 | `npu-profiling` | `<out_dir>/profiling_analysis.md` | Computing/Communication/Free 分型、Task Type 占比、Top-N 热点与候选优化方向 |
 | P3+P5 优化迭代 | `npu-op-optimize` | `<out_dir>/optimization_ledger.md` + `invasive_candidates.md` + `artifacts/optimization_candidates.json` | 逐点实验台账（收益/精度/状态）、按预期收益降序的侵入性优化决策清单，以及供 P7.5 复核的机器可读候选清单 |

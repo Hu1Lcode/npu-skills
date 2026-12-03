@@ -99,9 +99,16 @@ def train_repo(tmp_path: Path) -> Path:
 
 
 def make_report(path: Path, repo: Path, *, flowchart: bool = True,
-                missing_file: bool = False, external_without_version: bool = False) -> None:
+                model_diagram: bool = True, missing_file: bool = False,
+                external_without_version: bool = False) -> None:
     transformer_line = "missing.py:1" if missing_file else "models/transformer.py:1"
     external_pkg = "external:diffusers" if external_without_version else "external:diffusers==0.31.0"
+    model_block = """```text
+DemoPipeline  # demo_pipeline.py:3
+├── text_encoder: T5EncoderModel  # external:transformers==4.44.0
+├── transformer: DemoTransformer  # models/transformer.py:1
+└── vae: AutoencoderKL  # external:diffusers==0.31.0
+```""" if model_diagram else "模型结构图待补。"
     flow_block = """```text
 scripts/run_infer.sh
         │
@@ -132,7 +139,13 @@ DemoPipeline  [T1/T2]
 | dit_denoise | transformer | `demo_pipeline.py:14` | latent → latent | T3: `demo_pipeline.py:13`, T4: `demo_pipeline.py:15` | 高 |
 | vae_decode | vae | `demo_pipeline.py:15` | latent → output | T5: `demo_pipeline.py:15`, T6: `demo_pipeline.py:16` | 中 |
 
-## 3. 模型结构与调用映射
+## 3. 模型结构拆解
+
+### 3.1 模型结构图
+
+{model_block}
+
+### 3.2 组件与源码映射表
 
 | 组件 | 模型类/函数 | 定义 file:line | 构造/加载点 | pipeline 调用点 | forward 入口 | 关键算子/融合候选 | 证据/置信度 |
 |---|---|---|---|---|---|---|---|
@@ -167,6 +180,8 @@ def test_scan_pipeline_inference(demo_repo: Path, tmp_path: Path):
     assert any(item["name"] == "DemoTransformer" for item in payload["candidates"]["components"])
     skeleton = (out_dir / "artifacts" / "pipeline_breakdown.skeleton.md").read_text(encoding="utf-8")
     assert "## 2. 阶段切分表" in skeleton
+    assert "## 3. 模型结构拆解" in skeleton
+    assert "### 3.1 模型结构图" in skeleton
     assert "## 4. 调用流程图与打点位置" in skeleton
 
 
@@ -207,6 +222,18 @@ def test_check_pipeline_breakdown_valid(demo_repo: Path, tmp_path: Path):
     assert payload["ok"] is True
     assert payload["stats"]["stage_rows"] == 3
     assert payload["stats"]["mapping_rows"] == 3
+
+
+def test_check_pipeline_breakdown_rejects_missing_model_diagram(demo_repo: Path, tmp_path: Path):
+    out_dir = tmp_path / "no-model-diagram"
+    make_report(out_dir / "pipeline_breakdown.md", demo_repo, model_diagram=False)
+    result = run_script(
+        PIPELINE_SCRIPTS / "check_pipeline_breakdown.py",
+        "--out-dir", str(out_dir), "--repo", str(demo_repo),
+    )
+    assert result.returncode == 1
+    payload = json.loads(result.stdout)
+    assert any("模型结构图" in error for error in payload["errors"])
 
 
 def test_check_pipeline_breakdown_rejects_missing_flowchart_and_bad_file(demo_repo: Path, tmp_path: Path):

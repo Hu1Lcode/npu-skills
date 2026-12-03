@@ -90,25 +90,39 @@
 - 调用链层级：启动脚本 → pipeline 类/函数（`__call__` / `forward` / `train_step`）→ 各模型组件调用 → 模型定义/forward（关键算子位置仅作静态定位，不参与阶段拆解/计时）
 - 调用链（带源码位置与打点位置）：
 
-```mermaid
-flowchart TD
-    A[启动脚本 ...] --> B[入口 ...]
-    B --> C[构建模型/流水线]
-    C --> D["prompt_encode<br/>text_encoder"]
-    D --> E["image_encode<br/>VAE encoder"]
-    E --> F["dit_denoise<br/>DiT × N"]
-    F --> G["vae_decode<br/>VAE decoder"]
-    G --> H[后处理/输出]
-    D -.-> T1((T1/T2))
-    E -.-> T3((T3/T4))
-    F -.-> T5((T5/T6))
-    G -.-> T7((T7/T8))
-    classDef probe fill:#ffe,stroke:#e90,stroke-width:2px;
-    class T1,T3,T5,T7 probe;
+```text
+启动脚本 ...
+    │
+    ▼
+入口 ...
+    │
+    ▼
+构建模型 / 流水线
+    │
+    ▼
+prompt_encode  [T1/T2]  text_encoder
+    │
+    ▼
+image_encode  [T3/T4]  VAE encoder
+    │
+    ▼
+dit_denoise  [T5/T6]  DiT × N
+    │
+    ▼
+vae_decode  [T7/T8]  VAE decoder
+    │
+    ▼
+后处理 / 输出
 ```
 
 > 训练场景：把 D–G 替换为 `dataloader → forward{text_encode → vae_encode → dit → loss} → backward → optimizer → scheduler → zero_grad`，`forward` 内展开到模型组件级并在图中标注对应打点位置即可，不继续拆组件内部（多卡标注 HCCL）。
 
+- 模型结构图（P1 产出，用 Markdown `text` 代码块画层级树）：
+  ```text
+  <顶层模型类>
+  ├── <组件 A>  # <file:line>
+  └── <组件 B>  # <file:line>
+  ```
 - 模型结构与调用映射（P1 产出，至少覆盖 text_encoder / DiT / VAE / 条件编码器）：
   | 组件 | 模型类/函数 | 定义 file:line | 构造/加载点 | pipeline 调用点 | forward 入口 | 关键算子/融合候选 |
   |---|---|---|---|---|---|---|

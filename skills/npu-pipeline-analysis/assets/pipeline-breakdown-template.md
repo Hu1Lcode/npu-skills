@@ -26,7 +26,23 @@
 
 > 每个阶段必须有一对开始/结束打点。**阶段最小粒度为模型组件维度**：推理按 `preprocess` / `prompt_encode`（text_encoder）/ `image_encode`（如有）/ `dit_denoise`（DiT）/ `vae_decode`（VAE）/ `postprocess` 拆分；训练一级阶段为 `dataloader` / `forward` / `backward` / `optimizer` / `scheduler` / `zero_grad`，`forward` 只拆到 `forward.text_encode` / `forward.vae_encode`（或 `forward.vae_decode`）/ `forward.dit` / `forward.loss` 等模型组件级，不再向组件内部（DiT 的 attention / FFN / block、VAE 内部层）继续拆。扩散循环可额外记录 `dit_step` 单步子项（5 步预热后）。每行分别标注 `Tn` 打点位。
 
-## 3. 模型结构与调用映射
+## 3. 模型结构拆解
+
+### 3.1 模型结构图
+
+用 Markdown 纯文本代码块（` ```text `）画模型结构树；节点写在 `├──` / `└──` 后，关键节点附 `file:line`：
+
+```text
+<顶层模型类>
+├── <组件 A>  # <file:line>
+├── <组件 B>  # <file:line>
+│   └── <子模块>
+└── <组件 C>  # <file:line>
+```
+
+> 模型结构图只用于理解模型层级与数据流，**不参与第 2 节的阶段拆解与计时**；第 2 节仍止于模型组件维度。
+
+### 3.2 组件与源码映射表
 
 | 组件 | 模型类/函数 | 定义 file:line | 构造/加载点 | pipeline 调用点 | forward 入口 | 关键算子/融合候选 | 证据/置信度 |
 |---|---|---|---|---|---|---|---|

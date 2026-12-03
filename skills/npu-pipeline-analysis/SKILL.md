@@ -21,7 +21,7 @@ metadata:
 
 1. **完整调用链**：启动命令 → 入口 → Pipeline → 各模型组件的调用关系（落到 `file:line`）；关键算子位置只作融合算子的静态定位信息，不纳入阶段拆解与计时粒度；
 2. **Pipeline 拆解**：按执行顺序拆出各阶段、输入/输出、阶段边界与先验热点，并标注后续打点位（`T1`、`T2`…）；阶段粒度到**模型组件维度**为止（text_encoder / DiT / VAE / 前处理 / 后处理；训练另含 optimizer / scheduler 等），不再向组件内部（如 DiT 的 attention / FFN / block）继续拆；
-3. **模型结构**：各组件（text_encoder / DiT / VAE / 条件编码器等）的类定义、构造/加载点、pipeline 调用点、forward 入口与关键算子位置。
+3. **模型结构**：画出模型结构图（层级树 + 关键节点 `file:line`），并列出各组件（text_encoder / DiT / VAE / 条件编码器等）的类定义、构造/加载点、pipeline 调用点、forward 入口与关键算子位置。
 
 该文档用于理解框架调用链、快速定位性能优化点，并为 `npu-baseline-benchmark` 的无打点基线与后续分段打点提供依据。本技能可**独立运行**（无需 NPU 硬件即可完成静态代码分析），也可作为 `npu-model-tuning` SOP 的 P1 阶段。
 
@@ -55,7 +55,7 @@ metadata:
 
 ### Standardized Output
 
-- `<out_dir>/pipeline_breakdown.md`：**唯一交付物**，固定五节（启动入口与运行模式、阶段切分表、模型结构与调用映射、调用流程图与打点位、未解决项）。三部分内容必须在同一文档内完整呈现：完整调用链、Pipeline 阶段拆解、模型结构；不得用扫描 JSON 或流程图单独替代。
+- `<out_dir>/pipeline_breakdown.md`：**唯一交付物**，固定五节（启动入口与运行模式、阶段切分表、模型结构拆解（结构图 + 映射表）、调用流程图与打点位、未解决项）。三部分内容必须在同一文档内完整呈现：完整调用链、Pipeline 阶段拆解、模型结构；不得用扫描 JSON 或流程图单独替代。
 
 内部工作文件（可选，仅供生成/校验报告使用，不作为交付物）：
 
@@ -90,7 +90,7 @@ python <skills_root>/npu-model-tuning/scripts/check_task_inputs.py \
 3. **Fill the five-section report（填写正式报告）**：按 `assets/pipeline-breakdown-template.md` 写 `<out_dir>/pipeline_breakdown.md`：
    - 第 1 节写启动入口、运行模式与用户确认证据；
    - 第 2 节写阶段切分表，每阶段一对 `Tn` 打点位；**阶段最小粒度为模型组件维度**：推理按 `preprocess` / `prompt_encode`（text_encoder）/ `image_encode`（如有）/ `dit_denoise`（DiT）/ `vae_decode`（VAE）/ `postprocess` 拆分，训练一级阶段为 `dataloader` / `forward` / `backward` / `optimizer` / `scheduler` / `zero_grad`，`forward` 只拆到 `forward.text_encode` / `forward.vae_encode`（或 `forward.vae_decode`）/ `forward.dit` / `forward.loss` 等模型组件级；扩散循环可额外记录 `dit_step` 单步子项（5 步预热后）；**不再向组件内部（DiT 的 attention / FFN / block、VAE 内部层）继续拆**，每行分别标注 `Tn` 打点位；
-   - 第 3 节写模型结构与调用映射表，组件/类/定义/构造/调用/forward/关键算子全部落到 `file:line` 或 `external:<package>==<version>`；
+   - 第 3 节先画模型结构图（Markdown `text` 代码块，用 `├──` / `└──` 表达层级，关键节点附 `file:line`），再写组件与源码映射表，组件/类/定义/构造/调用/forward/关键算子全部落到 `file:line` 或 `external:<package>==<version>`；模型结构图只用于理解模型，不参与第 2 节阶段拆解与计时；
    - 第 4 节用 Markdown 纯文本代码块（` ```text `）画调用流程图，每个阶段后标 `[Tn/Tn+1]` 打点位；**不要使用 Mermaid**；
    - 第 5 节保留所有动态/未解决项及建议回退方式。
 4. **Write optional structured map（可选结构化映射）**：如需给下游脚本使用，写 `<out_dir>/artifacts/pipeline_map.json`，至少包含 `schema_version`、`repo`、`mode`、`entry`、`pipeline`、`components`、`stages`、`probes`、`unresolved`、`evidence`；字段内容必须与 Markdown 一致。
@@ -105,7 +105,7 @@ python <skills_root>/npu-model-tuning/scripts/check_task_inputs.py \
 | Script | Purpose | Arguments |
 |---|---|---|
 | `scripts/scan_pipeline.py` | 静态扫描启动脚本、Pipeline/组件候选、mode 建议，输出 `pipeline_scan.json` 与报告骨架 | `--repo <dir>`, `--entry <script/cmd>`, `--out-dir <dir>`, `--mode inference/training`, `--suggest-only`, `--max-files N` |
-| `scripts/check_pipeline_breakdown.py` | 校验 `pipeline_breakdown.md` 五节结构、表格列、Markdown 纯文本流程图、`Tn` 打点位、`file:line` 与可选 `pipeline_map.json` | `--out-dir <dir>`, `--repo <dir>`, `--json <out>`, `--strict` |
+| `scripts/check_pipeline_breakdown.py` | 校验 `pipeline_breakdown.md` 五节结构、模型结构图、表格列、Markdown 纯文本流程图、`Tn` 打点位、`file:line` 与可选 `pipeline_map.json` | `--out-dir <dir>`, `--repo <dir>`, `--json <out>`, `--strict` |
 | `<skills_root>/npu-model-tuning/scripts/check_task_inputs.py` | 统一 L1–L4 输入检查，缺失时生成问题清单 | `--task pipeline_analysis`, `--mode`, `--repo`, `--entry`, `--out-dir`, `--input-json`, `--mode-suggestion-json` |
 | `<skills_root>/npu-model-tuning/scripts/experience.py` | 召回/沉淀 `code` 类读码经验 | `search --task pipeline_analysis --query ... --json <out>` |
 | `<skills_root>/npu-model-tuning/scripts/route_task.py` | Step 0：读取 `input_check.json` 并强制召回任务相关经验，写 `experience_recall.json` / `route.json` | `--task pipeline_analysis`, `--out-dir <dir>`, `--query`, `--force-recall` |
@@ -152,7 +152,7 @@ python scripts/check_pipeline_breakdown.py \
 3. scan_pipeline.py --repo /home/user/Wan2.2 --entry <repo>/scripts/infer.sh --mode inference --out-dir <out_dir>
 4. 阅读源码核实后写 <out_dir>/pipeline_breakdown.md
 5. check_pipeline_breakdown.py --out-dir <out_dir> --repo /home/user/Wan2.2
-产出：<out_dir>/pipeline_breakdown.md（五节 + Markdown 调用流程图 + Tn 打点位）+ <out_dir>/agent/result_summary.md + <out_dir>/agent/experience_harvest.json
+产出：<out_dir>/pipeline_breakdown.md（五节 + Markdown 模型结构图 + Markdown 调用流程图 + Tn 打点位）+ <out_dir>/agent/result_summary.md + <out_dir>/agent/experience_harvest.json
 ```
 
 ### Example 2：与性能拆解串联（不做 profiling 与调优）

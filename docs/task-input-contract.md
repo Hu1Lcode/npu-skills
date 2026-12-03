@@ -29,7 +29,7 @@
 | `task` | 说明 | 典型触发 |
 |---|---|---|
 | `end_to_end` | 端到端性能调优 SOP（P0–P8） | “完整调优”“端到端优化”“出一份最终报告和 patch” |
-| `pipeline_analysis` | 调用链拆解、模型结构与调用映射、打点位规划 | “拆解调用链”“画调用流程图”“找算子 file:line” |
+| `pipeline_analysis` | 调用链拆解、模型结构拆解（结构图 + 映射表）、打点位规划 | “拆解调用链”“画模型结构图/调用流程图”“找算子 file:line” |
 | `baseline_benchmark` | 无打点基线与 Pipeline 分段拆解（训练 `forward` 内拆 text_encode / VAE / DiT 等组件） | “采基线”“无打点基线”“性能拆解” |
 | `profiling` | Profiling 采集或已有 trace 分析 | “采 profiling”“分析这份 trace”“定位瓶颈” |
 | `op_optimize` | 融合算子/环境变量优化与候选清单 | “做融合算子优化”“列优化候选” |

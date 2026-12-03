@@ -71,7 +71,7 @@ metadata:
 | `task` | 判定线索 | 执行者 | 典型输出 |
 |---|---|---|---|
 | `end_to_end` | “完整调优”“端到端优化”“出最终报告和 patch” | `npu-model-tuning` | `final_report.md`、`final_summary.json`、`patches/` |
-| `pipeline_analysis` | “拆解调用链”“画 Mermaid”“找模型结构/file:line” | `npu-pipeline-analysis` | `pipeline_breakdown.md` |
+| `pipeline_analysis` | “拆解调用链”“画模型结构图/调用流程图”“找模型结构/file:line” | `npu-pipeline-analysis` | `pipeline_breakdown.md` |
 | `baseline_benchmark` | “采基线”“无打点基线”“性能拆解/打点” | `npu-baseline-benchmark` | `baseline.json`、`baseline_report.md` |
 | `profiling` | “采 profiling”“分析 trace”“定位瓶颈” | `npu-profiling` | `profiling_analysis.md`、`prof/` |
 | `op_optimize` | “融合算子优化”“环境变量优化”“列优化候选” | `npu-op-optimize` | `optimization_ledger.md`、`artifacts/optimization_candidates.json` |
@@ -124,7 +124,7 @@ metadata:
    - 建立安全工作区：git 仓库新建 `npu-tuning/<YYYYMMDD>` 分支；非 git 仓库将源码完整备份至 `<out_dir>/backup_src/`（排除 `perf_reports/`）；
    - 确认并跑通 `smoke` 与 `full` 命令，固化步数、warmup 与精度口径；
    - 运行 `scripts/validate_artifacts.py --out-dir <out_dir> --stage P0` 校验 P0 产物；汇总输出可读文档 `<out_dir>/env_intake_report.md` 供用户审阅。
-2. **P1 调用链拆解** → 委派 `npu-pipeline-analysis`，产出 `<out_dir>/pipeline_breakdown.md`（含模型结构与算子 `file:line` 映射 + Mermaid 图）；运行 `scripts/validate_artifacts.py --out-dir <out_dir> --stage P1` 时会把结构校验委托给 `npu-pipeline-analysis/scripts/check_pipeline_breakdown.py`，未通过不得进入 P2。
+2. **P1 调用链拆解** → 委派 `npu-pipeline-analysis`，产出 `<out_dir>/pipeline_breakdown.md`（含 Markdown 模型结构图 + 模型结构与算子 `file:line` 映射 + Markdown 调用流程图）；运行 `scripts/validate_artifacts.py --out-dir <out_dir> --stage P1` 时会把结构校验委托给 `npu-pipeline-analysis/scripts/check_pipeline_breakdown.py`，未通过不得进入 P2。
 3. **P2 无打点基线 + 分段拆解** → 委派 `npu-baseline-benchmark`：先在不打点条件下测权威基线（推理 warmup 1 次 + 3 次取平均并校验抖动 `<= 10%`；训练 1 个 20-step 任务、前 10 步 warmup、后 10 步取平均），写入 `<out_dir>/baseline.json`；再按 `<out_dir>/pipeline_breakdown.md` 的 `Tn` 打点位注入可开关打点，运行打点拆解并写入 `stage_breakdown`（**阶段最小粒度为模型组件维度**：推理拆 `preprocess` / `prompt_encode` / `image_encode`（如有）/ `dit_denoise` / `vae_decode` / `postprocess`；训练一级阶段为 `dataloader` / `forward` / `backward` / `optimizer` / `scheduler` / `zero_grad`，`forward` 内只拆 `forward.text_encode` / `forward.vae_encode` 或 `forward.vae_decode` / `forward.dit` / `forward.loss` 等模型组件，组件内部不再拆），导出 `<out_dir>/artifacts/probes.patch`（测完还原源码）；并在 P3 O2 环境变量组之前，按 P7.5 同口径采集 `<out_dir>/prof/baseline/` 与 `<out_dir>/prof/baseline/manifest.json`（`NPU_TUNE_PROBE=0`，仅作最终对照，不作性能数字）。
 4. **P3 Warm-start & P4 Profiling 诊断**
    - 委派 `npu-op-optimize` 完成 `torch_npu` 基础接入、环境变量组与 `<out_dir>/fusion_ops.json` 扫描并复测；

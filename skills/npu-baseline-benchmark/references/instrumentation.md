@@ -156,7 +156,7 @@ jitter_pct = (max(e2e_ms) - min(e2e_ms)) / mean(e2e_ms) × 100%
 
 ### 3.1 打点位置
 
-只按 `<out_dir>/pipeline_breakdown.md` 第 2 节阶段表和第 4 节 Mermaid 中的 `T1`/`T2`… 打点位插入。典型推理阶段：
+只按 `<out_dir>/pipeline_breakdown.md` 第 2 节阶段表和第 4 节 Markdown 调用流程图中的 `T1`/`T2`… 打点位插入。典型推理阶段：
 
 | 阶段 | 计时边界 |
 |---|---|
