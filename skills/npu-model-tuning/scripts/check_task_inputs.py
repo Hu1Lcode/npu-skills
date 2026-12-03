@@ -16,6 +16,7 @@
 import argparse
 import json
 import os
+import re
 import sys
 from datetime import datetime, timezone
 
@@ -24,20 +25,23 @@ TASKS = (
     "pipeline_analysis",
     "baseline_benchmark",
     "profiling",
+    "optimization_analysis",
     "op_optimize",
     "precision_compare",
 )
 MODES = ("inference", "training")
+ANALYSIS_SCOPES = ("slo", "optimization_points", "both")
 DEFAULTS = {
     "precision_threshold": 0.999,
     "baseline_runs": 3,
     "jitter_threshold_pct": 10,
     "allow_invasive": False,
+    "analysis_scope": "both",
 }
 STRING_FIELDS = (
     "task", "mode", "out_dir", "repo", "entry", "devices", "profile_dir",
     "reference", "candidate", "metric", "target", "change_scope",
-    "time_budget", "experience_store",
+    "time_budget", "experience_store", "analysis_scope",
 )
 NUMERIC_FIELDS = ("precision_threshold", "baseline_runs", "jitter_threshold_pct")
 LIST_FIELDS = ("run_commands", "forbidden_techniques")
@@ -52,6 +56,8 @@ TASK_REQUIREMENTS = {
                            "L3": ["metric"], "L4": []},
     "profiling": {"L1": ["task", "mode", "out_dir"], "L2": ["repo", "entry", "devices"],
                   "L3": [], "L4": []},
+    "optimization_analysis": {"L1": ["task", "mode", "out_dir"], "L2": [],
+                               "L3": ["metric", "target"], "L4": []},
     "op_optimize": {"L1": ["task", "mode", "out_dir"], "L2": ["repo", "entry", "devices"],
                     "L3": ["metric", "target"], "L4": []},
     "precision_compare": {"L1": ["task", "mode", "out_dir"], "L2": ["reference", "candidate"],
@@ -70,6 +76,7 @@ FIELD_LABELS = {
     "run_commands": "两组运行命令",
     "metric": "目标指标",
     "target": "目标值",
+    "analysis_scope": "分析范围",
 }
 
 
@@ -108,6 +115,11 @@ def build_values(args):
     return values
 
 
+def is_absolute_target(value):
+    """SLO 只接受 `<= <正数> [ms|s]` 的绝对时间目标；相对加速比与其它比较符一律拒绝。"""
+    return bool(re.fullmatch(r"\s*<=\s*\d+(?:\.\d+)?\s*(?:ms|s)?\s*", str(value or "")))
+
+
 def is_empty(value):
     if value is None:
         return True
@@ -129,6 +141,12 @@ def requirement_for(task, values):
     requirements = {layer: list(fields) for layer, fields in TASK_REQUIREMENTS[task].items()}
     if task == "profiling" and not is_empty(values.get("profile_dir")):
         requirements["L2"] = ["profile_dir"]
+    if task == "optimization_analysis":
+        scope = values.get("analysis_scope") or "both"
+        if scope == "optimization_points":
+            requirements["L3"] = []
+        else:
+            requirements["L3"] = ["metric", "target"]
     if task == "precision_compare":
         commands = values.get("run_commands")
         command_ok = isinstance(commands, list) and len(commands) == 2 and all(
@@ -174,9 +192,11 @@ def question_for(field, values, suggestion=None):
     if field == "task":
         return "请确认任务类型：" + "、".join(f"`{item}`" for item in TASKS) + "。"
     if field == "metric":
-        return "请提供目标指标（如 `e2e_ms`、`dit_step_ms`、`s_per_step`），不要使用默认猜测值。"
+        return "请提供目标指标（推理用 `e2e_ms`，训练用 `s_per_step`），不要使用默认猜测值。"
     if field == "target":
-        return "请提供目标值（如 `<= 800` 或 `>= 1.20x`），不要使用默认猜测值。"
+        return "请提供绝对时间目标（如推理 `<= 800`，单位 ms；训练 `<= 2.5`，单位 s），不要使用 `>= 1.20x` 这类相对加速比。"
+    if field == "analysis_scope":
+        return "请确认分析范围：`slo`（仅 SLO 可行性）、`optimization_points`（仅优化点）还是 `both`（两者都做）？"
     if field == "devices":
         return "请提供目标 NPU 卡号（如 `0` 或 `0,1`），用于空闲校验与执行。"
     if field == "run_commands":
@@ -234,6 +254,18 @@ def check(values, args):
         if values.get("mode") and values["mode"] not in MODES:
             if not any(item["field"] == "mode" for item in missing):
                 missing.append(_missing_item("mode", "L1", f"非法运行模式: {values['mode']!r}", list(MODES)))
+        if values.get("target") and not is_absolute_target(values["target"]):
+            if not any(item["field"] == "target" for item in missing):
+                missing.append(_missing_item(
+                    "target", "L3",
+                    f"非法目标值: {values['target']!r}",
+                    "必须是绝对时间目标并使用 `<=`，如 `<= 800`（ms）或 `<= 2.5`（s）；"
+                    "`>= 1.20x` 等相对加速比不接受",
+                ))
+        if task == "optimization_analysis" and values.get("analysis_scope") not in (None, "", *ANALYSIS_SCOPES):
+            missing.append(_missing_item(
+                "analysis_scope", "L1", f"非法分析范围: {values['analysis_scope']!r}", list(ANALYSIS_SCOPES)
+            ))
 
     # 去重：同字段保留第一条（优先更具体的必填原因）。
     seen = {}
@@ -264,7 +296,7 @@ def check(values, args):
             key: values.get(key) for key in (
                 "task", "mode", "out_dir", "repo", "entry", "devices", "profile_dir",
                 "reference", "candidate", "run_commands", "metric", "target",
-                "change_scope", "time_budget", "experience_store",
+                "analysis_scope", "change_scope", "time_budget", "experience_store",
             ) if not is_empty(values.get(key))
         },
         "missing": missing,
@@ -319,6 +351,7 @@ def main():
                         help="可重复，精度对比需要恰好 2 条")
     parser.add_argument("--metric", default=None)
     parser.add_argument("--target", default=None)
+    parser.add_argument("--analysis-scope", choices=ANALYSIS_SCOPES, default=None)
     parser.add_argument("--precision-threshold", type=float, default=None)
     parser.add_argument("--baseline-runs", type=int, default=None)
     parser.add_argument("--jitter-threshold-pct", type=float, default=None)

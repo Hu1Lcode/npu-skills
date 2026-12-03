@@ -1,0 +1,149 @@
+# 分析方法：两层下界、SLO 判定与收益区间
+
+本文件定义 `npu-optimization-analysis` P3 的算法口径。所有中间计算统一使用 **毫秒（ms）**；训练报告展示时再换算为秒。数字必须可回溯到 `baseline.json`、`prof/baseline/` 与 `model_info.json` / `hardware_spec.json`。
+
+## 1. 输入与优先级
+
+| 输入 | 用途 | 缺失处理 |
+|---|---|---|
+| `baseline.json` | 权威基线值与阶段拆解 | `baseline.valid != true` → 停止，回 P2 重测 |
+| `prof/baseline/step_trace_time.csv` | `T_emp` 主来源 | 缺失时推理可回退 `kernel_details.csv`；训练无法回退 → P3 阻断 |
+| `model_info.json` 的 `theoretical_flops_per_step` / `theoretical_bytes_per_step` | `T_hw` Roofline 主来源 | 缺失则尝试 profiler pipe 利用率估算 |
+| `hardware_spec.json` 的 `peak_tflops` / `peak_hbm_bandwidth_gbps` | Roofline 峰值 | 缺失时 `T_hw=undetermined`（不得用未知规格猜测） |
+
+## 2. `T_emp`：实测经验下界
+
+### 2.1 推理
+
+一次完整 pipeline 的 `T_emp`：
+
+```text
+T_emp_ms = (total_computing_us + total_communication_us) / 1000
+```
+
+- 直接对 `step_trace_time.csv` 中属于该次 profile 的所有 step 行求和；`Free` 不计入。
+- 若 `step_trace_time.csv` 缺失，回退 `kernel_details.csv` 全部设备 kernel 的 `Duration(us)` 总和：
+  `T_emp_ms = total_kernel_us / 1000`，`method=kernel_total`，置信度 `medium`。
+
+### 2.2 训练
+
+训练不看 E2E 任务时间，只看单 step：
+
+```text
+T_emp_ms = mean_over_valid_steps((computing_us + communication_us) per step) / 1000
+```
+
+- 必须按有效 step 取平均，**不能把多个 step 直接求和**。
+- `Free` 不计入；若 `step_trace_time.csv` 缺失，训练不使用 `kernel_details` 回退，直接判定 `T_emp` 缺失并阻断 P3。
+
+### 2.3 输出字段
+
+```json
+{
+  "value_ms": 0.0,
+  "method": "computing_plus_communication | kernel_total",
+  "confidence": "high | medium | low"
+}
+```
+
+同时在 `components` 中保留 `computing_ms`、`communication_ms`、`free_ms`，并记录 `profile.source_files`。
+
+## 3. `T_hw`：硬件 Roofline 理论下界
+
+### 3.1 主路径：Roofline
+
+```text
+T_compute_ms = theoretical_flops_per_step / (peak_tflops × 1e12) × 1000
+T_memory_ms  = theoretical_bytes_per_step / (peak_hbm_bandwidth_gbps × 1e9) × 1000
+T_hw_ms      = max(T_compute_ms, T_memory_ms)
+```
+
+- `theoretical_flops_per_step`：按 step 统计的总 FLOPs（前向 + 反向如适用，含重计算则计入重计算）；
+- `theoretical_bytes_per_step`：按 step 统计的总访存量（权重 + 激活 + KV/中间张量，注明口径）；
+- `peak_tflops`：目标 dtype 的稠密峰值，不使用稀疏/理论峰值；
+- `peak_hbm_bandwidth_gbps`：HBM 峰值带宽（GB/s）。
+- 结果：`method=roofline`，`status=estimated`（模型理论量可能含估算），`confidence=medium`；若理论量由厂商/实测标定且可追溯，可提升为 `high`。
+- `limiting_resource`：`T_compute_ms >= T_memory_ms` 时为 `compute`，否则为 `memory`。
+
+### 3.2 回退路径：profiler pipe 利用率估算
+
+当没有理论 FLOPs/bytes，但 `kernel_details.csv` 含 pipe 利用率列（如 `aic_mac_ratio`、`aiv_vec_ratio`、`mte2_ratio`）时：
+
+```text
+T_hw_est_ms ≈ Σ_kernel (duration_us × max(利用率列)) / 1000
+```
+
+- 利用率支持 0–1 或 0–100，脚本自动归一化；只取数值有效且 >0 的 kernel；
+- 结果：`method=utilization_normalized`，`status=estimated`，`confidence=low`；
+- 这只是**由当前实现反推的粗略下界**，不能替代真实 Roofline；报告中必须注明 fallback 与局限。
+
+### 3.3 两者都缺失
+
+```json
+{"value_ms": null, "method": null, "status": "undetermined", "confidence": "low"}
+```
+
+不得用经验值或拍脑袋的硬件参数填充。`verdict` 仍可基于 `T_emp` 判定为 `undetermined`。
+
+## 4. SLO 判定
+
+### 4.1 归一化
+
+- 推理：`metric=e2e_ms`，`unit=ms`，`target_value` 直接使用；
+- 训练：`metric=s_per_step`，`unit=s`，内部换算为 `target_ms = target_value × 1000`；
+- `comparison` 固定为 `<=`。用户给出 `>= 1.20x` 这类相对加速比时必须拒绝并请用户改填绝对时间目标。
+
+### 4.2 判定表
+
+| 条件 | `verdict.state` | 含义 |
+|---|---|---|
+| `target_ms >= T_emp_ms` | `feasible` | 现有实现下可达，优化空间充足 |
+| `T_hw_ms <= target_ms < T_emp_ms` | `marginal` | 需要提升 kernel/算子效率或减少计算；需用户决策 |
+| `target_ms < T_hw_ms` | `infeasible` | 低于硬件物理下界，不可达 |
+| `T_hw` 缺失且 `target_ms < T_emp_ms` | `undetermined` | 证据不足，先补充理论量/硬件峰值 |
+| `T_hw` 缺失且 `target_ms >= T_emp_ms` | `feasible` | 以经验下界判定即可 |
+
+派生指标：
+
+```text
+required_speedup = baseline_ms / target_ms
+speedup_ceiling  = baseline_ms / T_emp_ms
+```
+
+- `speedup_ceiling` 是“消除全部 Free / 调度空泡”后的经验加速上限，不代表可全部实现；
+- `limiting_stage` 取 `baseline.stage_breakdown.stages` 中 `mean_ms` 最大的阶段；阶段分析只做归因，不构造阶段级理论下界。
+
+### 4.3 置信度
+
+- `high`：`T_emp` 来自 step_trace 且 `T_hw` 来自可追溯的理论量/峰值；
+- `medium`：`T_emp` 来自 step_trace 但 `T_hw` 为估算，或 `T_emp` 回退 kernel_total；
+- `low`：`T_hw` 为 pipe 利用率 fallback 或 `undetermined`。
+
+## 5. 优化点收益区间
+
+对每个优化点：
+
+```text
+expected_gain_pct = evidence_hotspot_share_pct × estimated_elimination_ratio
+```
+
+- `evidence_hotspot_share_pct`：来自 profiling 的 kernel/op/Task Type 占比，或阶段占比；
+- `estimated_elimination_ratio`：预计能消除的比例范围（如 0.3–0.7），必须给出来源或经验依据；
+- 结果写成区间 `[lower, upper]`，保留 1 位小数；
+- `gain_basis`：
+  - `profiling_share_x_elimination`：有当前任务 profiling 热点占比；
+  - `experience`：来自经验库且注明经验 ID/适用条件；
+  - `theoretical`：只有理论推导，必须标“待验证”；
+- `confidence`：
+  - `high`：热点占比 ≥ 10% 且消除比例有实测/强经验依据；
+  - `medium`：热点占比可见但消除比例来自经验或类比；
+  - `low`：只有理论或弱证据。
+
+**禁止**把多个优化点的收益直接相加作为总收益；`summary.expected_total_gain_pct` 只是区间提示，执行后必须按单点增量实测更新。
+
+## 6. 输出自检
+
+- `T_emp` 为 `null` → 不得生成 `slo_feasibility.md`，P3 阻断；
+- `T_hw.status=undetermined` → JSON 仍合法，报告必须写清缺失原因与 `verdict=undetermined`（当 target < T_emp）；
+- 所有 `source_file` / `source_files` 必须是相对 `out_dir` 的路径或明确的 `prof/baseline/...`；
+- 报告中的每个数字必须能在 JSON 中找到对应字段。

@@ -34,6 +34,7 @@ TASKS = (
     "pipeline_analysis",
     "baseline_benchmark",
     "profiling",
+    "optimization_analysis",
     "op_optimize",
     "precision_compare",
 )
@@ -42,6 +43,7 @@ TASK_SKILL = {
     "pipeline_analysis": "npu-pipeline-analysis",
     "baseline_benchmark": "npu-baseline-benchmark",
     "profiling": "npu-profiling",
+    "optimization_analysis": "npu-optimization-analysis",
     "op_optimize": "npu-op-optimize",
     "precision_compare": "npu-precision-compare",
 }
@@ -50,6 +52,7 @@ DEFAULT_PLANNED_SKILLS = {
         "npu-pipeline-analysis",
         "npu-baseline-benchmark",
         "npu-profiling",
+        "npu-optimization-analysis",
         "npu-op-optimize",
         "npu-precision-compare",
     ],

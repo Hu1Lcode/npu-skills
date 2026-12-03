@@ -19,7 +19,7 @@ metadata:
 
 对 Ascend NPU 上的训练或推理任务进行 torch_npu.profiler 采集与 `npu-smi` 遥测采样，或直接分析已有的 profiling 产物目录，完成 Computing / Communication / Free 瓶颈分型、Task Type（AICore / AIV / AICPU / HCCL）占比统计、Top-N 热点算子定位，并输出可执行的候选优化方向。同时支持 P7.5 最终全栈复核：对 `prof/baseline/` 与 `prof/final/` 做同口径对比，验证优化机制真实生效与瓶颈迁移。
 
-本技能可**独立运行**（支持仅传入已有 `<out_dir>/prof/` 目录直接做分析，无需重新上卡采集），也可作为 `npu-model-tuning` SOP 的 P4 阶段与 P7.5 最终 Profiling 复核的执行方。
+本技能可**独立运行**（支持仅传入已有 `<out_dir>/prof/` 目录直接做分析，无需重新上卡采集），也可作为 `npu-model-tuning` SOP 的 P4 阶段与 P7.5 最终 Profiling 复核的执行方。**SOP P4 的默认行为是直接分析 P2 已采集的 `<out_dir>/prof/baseline/`，不重新采集**；只有数据缺口或单卡 profile 出现明显快慢卡/通信异常时才允许补充采集，且必须经用户确认并在报告中记录 `profile_scope` / `supplement_reason`。
 
 ## Input / Output Contract
 
@@ -51,10 +51,11 @@ metadata:
 0. **Recall prior experience（Step 0 · 经验召回，强制）**：在任何采集/分析动作之前运行
    `python <skills_root>/npu-model-tuning/scripts/route_task.py --task profiling --out-dir <out_dir> --query "<模型类型/AICPU/HCCL/Hostbound>"`。
    该脚本读取 `agent/input_check.json`，按 task 映射召回 `device` 与 `optimization` 类典型瓶颈经验，写入 `<out_dir>/agent/experience_recall.json` 与 `agent/route.json`；上游已有召回结果时复用（`--force-recall` 可刷新）。无命中时写入空数组 `[]` 并标记 `no_match`，**不得跳过**。经验仅作候选假设，须以当前 trace 实证为准。
-1. **Run profiler collection（若尚无 `<out_dir>/prof/` 则采集 Profiling）**：
-   - 使用 torch_npu.profiler 包住目标流水线：推理默认仅采主 rank 且 denoise steps 降为 **5 步**；训练采 **3–5 个 step**（避免产生 GB 级 trace）；
-   - 开启 `ProfilerActivity.CPU + NPU` 与 `_ExperimentalConfig(profiler_level=Level1, aic_metrics=PipeUtilization)`；
-   - 同步运行 `scripts/npu_monitor.py` 记录运行期间的 `npu-smi` 指标，并在 `<out_dir>/prof/manifest.json` 记录命令、步数与版本。
+1. **Run profiler collection（SOP P4 默认复用 P2 快照；仅独立采集或补充采集时执行）**：
+   - **SOP P4**：若 `<out_dir>/prof/baseline/` 存在，直接分析该快照，**不得重新采集**；P2 已按 P7.5 同口径落盘，重采会破坏 baseline/final 的可比性；
+   - **独立分析模式**：直接使用用户提供的已有 `<out_dir>/prof/`（或 `--profile-dir`），不要求上卡；
+   - **独立采集模式或补充采集**：使用 `torch_npu.profiler` 包住目标流水线，推理默认仅采主 rank 且 denoise steps 降为 **5 步**；训练采 **3–5 个 step**（避免产生 GB 级 trace）；开启 `ProfilerActivity.CPU + NPU` 与 `_ExperimentalConfig(profiler_level=Level1, aic_metrics=PipeUtilization)`；同步运行 `scripts/npu_monitor.py` 记录 `npu-smi`，并在 `<out_dir>/prof/manifest.json` 记录命令、步数与版本；
+   - **补充采集门禁**：仅当 `step_trace_time.csv` / `kernel_details.csv` 缺失、数据明显不完整，或单卡 profile 显示 `Communication(Not Overlapped) > 10%`、step 抖动 > 10% 且无法解释、多卡扩展明显非线性/疑似慢卡时启用；默认单 rank，全 rank 采集必须经用户确认，并在 `profiling_analysis.md` 记录 `profile_scope` 与 `supplement_reason`。
 2. **Analyze key metrics（汇总核心指标）**：运行 `scripts/profile_summary.py` 解析 step_trace_time / kernel_details / op_statistics CSV 文件（缺失回退 op_summary CSV），多 rank 场景用 `--rank N` 指定目标 rank。
 3. **Classify bottlenecks（瓶颈分型与下钻）**：
    - 依据 Computing / Communication / Free 占比判定计算受限、通信受限或调度/Hostbound；
@@ -106,6 +107,7 @@ python scripts/profile_summary.py /path/to/repo/perf_reports/20261130/prof --top
 ## Limitations
 
 - 不直接修改模型代码进行算子替换（请将诊断结果交给 `npu-op-optimize`）；
+- SOP P4 默认复用 P2 的 `prof/baseline/`，不重新采集；补充采集仅限数据缺口或疑似快慢卡/通信异常，且必须经用户确认；
 - 多 rank 全量采集仅在怀疑快慢卡或通信异常时启用，默认只采 rank 0。
 
 ## Troubleshooting

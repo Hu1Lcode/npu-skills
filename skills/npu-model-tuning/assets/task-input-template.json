@@ -13,6 +13,7 @@
   "run_commands": [],
   "metric": "",
   "target": "",
+  "analysis_scope": "both",
   "precision_threshold": 0.999,
   "baseline_runs": 3,
   "jitter_threshold_pct": 10,

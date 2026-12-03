@@ -6,7 +6,7 @@
 
 多个改动一起上，无法归因是哪个起了作用、哪个其实有害；也无法在某项导致精度回归时定位。单变量 + 每次复测，才能把"有效"沉淀为可复用的确定收益。
 
-例外：P3 的**环境变量组**作为一个优化点成组测量（用户已确认）；融合算子必须逐个替换、逐个测量。
+例外：P5 Warm-start 的**环境变量组**作为一个优化点成组测量（用户已确认）；融合算子必须逐个替换、逐个测量。
 
 ## 两阶段优化与侵入性分级（用户已确认）
 
@@ -101,7 +101,7 @@
 最终验收前，必须证明“所有已采纳优化叠加后的最终代码路径”上机制真实生效、瓶颈按预期迁移，而不是只看单项收益表。
 
 **采集规则**：
-- `prof/baseline/`：P2 完成、P3 O2 环境变量组**之前**采集；原始代码状态（P3 O1 若只是最小跑通接入，可包含在基线内并在 manifest 说明），`NPU_TUNE_PROBE=0`。
+- `prof/baseline/`：P2 完成、P5 Warm-start / 环境变量组**之前**采集；原始代码状态（P5 的 O1 若只是最小跑通接入，可包含在基线内并在 manifest 说明），`NPU_TUNE_PROBE=0`；同时供 P3 `T_emp` 与 P4 分析使用。
 - `prof/final/`：在 P7 的干净集成分支/工作区（`baseline_commit` + 全部已采纳 patch，内容与最终 `all.patch` 等价）、加载最终环境变量（`artifacts/env.applied.sh` 或 manifest 记录）后采集；`NPU_TUNE_PROBE=0`，无调试代码、无未提交改动。
 - baseline/final 必须同 profiler 配置（Level1 + PipeUtilization）、同主 rank、同 warmup、同 active/denoise steps、同输入 shape/dtype/batch；每份 profile 都要有 `manifest.json`，记录环境变量与 purpose。
 - profile 只作为机制证据，**profiling run 不作为最终性能数字**；最终性能仍取 P7 第 2 步的打点关闭复测。

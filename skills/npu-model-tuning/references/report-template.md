@@ -61,7 +61,7 @@
   | 吞吐 samples/s（完整训练日志，可选附加） | ... |
   | 显存峰值（allocated / reserved，资源观测） | ... |
 - 基线阶段耗时：见第 4 节（**单独打点拆解**得到，仅解释基线构成，不能替代无打点基线数字；`baseline.json` 同时保存无打点原始值与 `stage_breakdown`）
-- 基线 profiling：`prof/baseline/`（P2 末、P3 O2 之前采集；仅用于 P7.5 同口径对照，不作为性能数字）
+- 基线 profiling：`prof/baseline/`（P2 末、P5 Warm-start / 环境变量组之前采集；用于 P3 `T_emp`、P4 分析与 P7.5 同口径对照，不作为性能数字）
 - 原始测量值：推理 3 次逐次值 / 训练后 10 步逐 step 值；原始数据见 artifacts/
 
 ## 4. 阶段打点耗时
@@ -137,7 +137,7 @@ vae_decode  [T7/T8]  VAE decoder
 
 ## 6. 优化点逐一说明
 
-> 每个优化点一小节。性能收益是**单点增量**（基于上一个固化状态）；精度影响必须写实测方法与结果。
+> 每个优化点一小节。性能收益是**单点增量**（基于上一个固化状态）；精度影响必须写实测方法与结果。优化点来源为 P4 `optimization_analysis.md`（含收益区间与置信度），SLO 判定见 P3 `slo_feasibility.md`；实际收益以本节 P5 实测为准。
 
 ### 优化点 1：<名称>
 
@@ -234,7 +234,9 @@ vae_decode  [T7/T8]  VAE decoder
 - 产物索引：
   - patches：`patches/`（含 `all.patch`）
   - 机器可读汇总：`final_summary.json`（字段与本节数字一致）
-  - profiling：`prof/baseline/`、`prof/final/`（各自 `manifest.json`；`warmstart/` 可选）
+  - profiling：`prof/baseline/`、`prof/final/`（各自 `manifest.json`；`warmstart/` 为历史兼容可选）
+  - SLO 可行性：`slo_feasibility.md`（机器可读 `artifacts/slo_feasibility.json`）
+  - 优化点分析：`optimization_analysis.md`（机器可读 `artifacts/optimization_analysis.json`）
   - profiling 分析：`profiling_analysis.md`
   - 最终 profiling 对比：`final_profiling_analysis.md`（结构化数据 `artifacts/profile_compare.json`）
   - 优化点生效矩阵：`optimization_verification.md`

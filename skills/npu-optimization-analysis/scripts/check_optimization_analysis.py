@@ -1,0 +1,218 @@
+#!/usr/bin/env python3
+"""校验 P4 优化点分析产物：optimization_analysis.json + optimization_analysis.md。
+
+用法:
+    python check_optimization_analysis.py --out-dir <out_dir> [--json <check.json>]
+
+退出码: 0=通过, 1=有错误。
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+
+CATEGORIES = {
+    "env", "fusion", "attention_backend", "parallel", "graph",
+    "quantization", "memory", "dataloader", "other",
+}
+GAIN_BASES = {"profiling_share_x_elimination", "experience", "theoretical"}
+CONFIDENCES = {"high", "medium", "low"}
+INTRUSIONS = {"none", "low", "medium", "high"}
+EFFORTS = {"low", "medium", "high"}
+EVIDENCE_TYPES = {"profiling", "stage", "experience"}
+REQUIRED = {
+    "schema_version", "mode", "baseline_ref", "profile_ref", "pipeline_ref",
+    "profiling_analysis_ref", "summary", "items", "do_not_pursue",
+    "assumptions", "unresolved",
+}
+REQUIRED_ITEM = {
+    "id", "priority_rank", "name", "category", "stage", "component", "file_line",
+    "evidence", "expected_gain_pct", "gain_basis", "confidence", "intrusion",
+    "effort", "risk", "dependencies", "rollback",
+}
+
+
+def load_json(path):
+    with open(path, "r", encoding="utf-8") as handle:
+        return json.load(handle)
+
+
+def number(value):
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def check_gain(value, label, errors):
+    if not isinstance(value, list) or len(value) != 2:
+        errors.append(f"{label} 必须是 [下限, 上限] 两项数组")
+        return
+    low, high = value
+    if not number(low) or not number(high):
+        errors.append(f"{label} 两项必须是数值")
+        return
+    if low < 0 or high < 0:
+        errors.append(f"{label} 不能为负数")
+    if low > high:
+        errors.append(f"{label} 下限不能大于上限")
+    if high > 100:
+        errors.append(f"{label} 上限不能超过 100（热点占比 × 消除比例）")
+
+
+def check_payload(payload):
+    errors = []
+    if not isinstance(payload, dict):
+        return ["optimization_analysis.json 顶层必须是对象"]
+    missing = REQUIRED - set(payload)
+    if missing:
+        errors.append(f"optimization_analysis.json 缺少字段: {sorted(missing)}")
+    if payload.get("mode") not in ("inference", "training"):
+        errors.append(f"mode 非法: {payload.get('mode')!r}")
+    for key in ("baseline_ref", "profile_ref", "pipeline_ref", "profiling_analysis_ref"):
+        if not isinstance(payload.get(key), str) or not payload.get(key).strip():
+            errors.append(f"{key} 必须是非空字符串")
+    items = payload.get("items")
+    if not isinstance(items, list):
+        errors.append("items 必须是数组")
+        items = []
+    do_not_pursue = payload.get("do_not_pursue")
+    if not isinstance(do_not_pursue, list):
+        errors.append("do_not_pursue 必须是数组")
+        do_not_pursue = []
+    assumptions = payload.get("assumptions")
+    if not isinstance(assumptions, list):
+        errors.append("assumptions 必须是数组")
+    unresolved = payload.get("unresolved")
+    if not isinstance(unresolved, list):
+        errors.append("unresolved 必须是数组")
+
+    seen_ids = set()
+    ranks = set()
+    for index, item in enumerate(items, 1):
+        if not isinstance(item, dict):
+            errors.append(f"items[{index}] 不是对象")
+            continue
+        missing = REQUIRED_ITEM - set(item)
+        if missing:
+            errors.append(f"items[{index}] 缺少字段: {sorted(missing)}")
+            continue
+        item_id = item.get("id")
+        if not isinstance(item_id, str) or not item_id.strip():
+            errors.append(f"items[{index}].id 必须是非空字符串")
+        elif item_id in seen_ids:
+            errors.append(f"items 重复 id: {item_id}")
+        seen_ids.add(item_id)
+        rank = item.get("priority_rank")
+        if not isinstance(rank, int) or isinstance(rank, bool) or rank < 1:
+            errors.append(f"items[{index}].priority_rank 必须是正整数")
+        elif rank in ranks:
+            errors.append(f"items 重复 priority_rank: {rank}")
+        ranks.add(rank)
+        if item.get("category") not in CATEGORIES:
+            errors.append(f"items[{index}].category 非法: {item.get('category')!r}")
+        if not isinstance(item.get("name"), str) or not item.get("name").strip():
+            errors.append(f"items[{index}].name 不能为空")
+        if not isinstance(item.get("stage"), str) or not item.get("stage").strip():
+            errors.append(f"items[{index}].stage 不能为空")
+        if not isinstance(item.get("component"), str) or not item.get("component").strip():
+            errors.append(f"items[{index}].component 不能为空")
+        if not isinstance(item.get("file_line"), str) or not item.get("file_line").strip():
+            errors.append(f"items[{index}].file_line 不能为空（无法回指时写 unknown 并进 do_not_pursue）")
+        evidence = item.get("evidence")
+        if not isinstance(evidence, list) or not evidence:
+            errors.append(f"items[{index}].evidence 必须是非空数组")
+        else:
+            for ev_index, ev in enumerate(evidence, 1):
+                if not isinstance(ev, dict):
+                    errors.append(f"items[{index}].evidence[{ev_index}] 不是对象")
+                    continue
+                if ev.get("type") not in EVIDENCE_TYPES:
+                    errors.append(f"items[{index}].evidence[{ev_index}].type 非法: {ev.get('type')!r}")
+                if not isinstance(ev.get("ref"), str) or not ev.get("ref").strip():
+                    errors.append(f"items[{index}].evidence[{ev_index}].ref 不能为空")
+                if not isinstance(ev.get("detail"), str) or not ev.get("detail").strip():
+                    errors.append(f"items[{index}].evidence[{ev_index}].detail 不能为空")
+        check_gain(item.get("expected_gain_pct"), f"items[{index}].expected_gain_pct", errors)
+        if item.get("gain_basis") not in GAIN_BASES:
+            errors.append(f"items[{index}].gain_basis 非法: {item.get('gain_basis')!r}")
+        if item.get("confidence") not in CONFIDENCES:
+            errors.append(f"items[{index}].confidence 非法: {item.get('confidence')!r}")
+        if item.get("intrusion") not in INTRUSIONS:
+            errors.append(f"items[{index}].intrusion 非法: {item.get('intrusion')!r}")
+        if item.get("effort") not in EFFORTS:
+            errors.append(f"items[{index}].effort 非法: {item.get('effort')!r}")
+        if not isinstance(item.get("risk"), str):
+            errors.append(f"items[{index}].risk 必须是字符串")
+        if not isinstance(item.get("dependencies"), list):
+            errors.append(f"items[{index}].dependencies 必须是数组")
+        if not isinstance(item.get("rollback"), str) or not item.get("rollback").strip():
+            errors.append(f"items[{index}].rollback 不能为空")
+
+    for index, item in enumerate(do_not_pursue, 1):
+        if not isinstance(item, dict):
+            errors.append(f"do_not_pursue[{index}] 不是对象")
+            continue
+        for key in ("name", "reason", "evidence"):
+            if key not in item:
+                errors.append(f"do_not_pursue[{index}] 缺少 {key}")
+        if not isinstance(item.get("evidence"), list):
+            errors.append(f"do_not_pursue[{index}].evidence 必须是数组")
+
+    summary = payload.get("summary") if isinstance(payload.get("summary"), dict) else {}
+    if summary.get("candidate_count") != len(items):
+        errors.append("summary.candidate_count 必须等于 items 数量")
+    if summary.get("do_not_pursue_count") != len(do_not_pursue):
+        errors.append("summary.do_not_pursue_count 必须等于 do_not_pursue 数量")
+    if items:
+        top_priority = summary.get("top_priority")
+        ranked = sorted(
+            (item for item in items if isinstance(item, dict) and isinstance(item.get("priority_rank"), int)),
+            key=lambda item: item["priority_rank"],
+        )
+        if ranked and top_priority != ranked[0].get("id"):
+            errors.append("summary.top_priority 必须等于 priority_rank=1 的 id")
+    check_gain(summary.get("expected_total_gain_pct"), "summary.expected_total_gain_pct", errors)
+    if summary.get("confidence") not in CONFIDENCES:
+        errors.append(f"summary.confidence 非法: {summary.get('confidence')!r}")
+    return errors
+
+
+def check_report(path):
+    errors = []
+    if not os.path.exists(path):
+        return [f"缺少文件: {path}"]
+    text = open(path, "r", encoding="utf-8").read()
+    required = ("## 1.", "## 2.", "## 3.", "## 4.", "## 5.", "预期收益", "do_not_pursue")
+    for item in required:
+        if item not in text:
+            errors.append(f"optimization_analysis.md 缺少关键内容: {item}")
+    return errors
+
+
+def main():
+    parser = argparse.ArgumentParser(description="校验优化点分析产物")
+    parser.add_argument("--out-dir", required=True)
+    parser.add_argument("--json", default=None)
+    args = parser.parse_args()
+    json_path = os.path.join(args.out_dir, "artifacts", "optimization_analysis.json")
+    report_path = os.path.join(args.out_dir, "optimization_analysis.md")
+    errors = []
+    if not os.path.exists(json_path):
+        errors.append(f"缺少文件: {json_path}")
+    else:
+        try:
+            errors.extend(check_payload(load_json(json_path)))
+        except (OSError, json.JSONDecodeError) as exc:
+            errors.append(f"optimization_analysis.json 无法解析: {exc}")
+    errors.extend(check_report(report_path))
+    payload = {"out_dir": os.path.abspath(args.out_dir), "ok": not errors, "errors": errors}
+    if args.json:
+        os.makedirs(os.path.dirname(os.path.abspath(args.json)), exist_ok=True)
+        with open(args.json, "w", encoding="utf-8") as handle:
+            json.dump(payload, handle, ensure_ascii=False, indent=2)
+    print(json.dumps(payload, ensure_ascii=False, indent=2))
+    return 0 if not errors else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

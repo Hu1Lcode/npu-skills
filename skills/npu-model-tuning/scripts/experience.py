@@ -55,6 +55,7 @@ TASK_CATEGORIES = {
     "pipeline_analysis": ["code"],
     "baseline_benchmark": ["device"],
     "profiling": ["device", "optimization"],
+    "optimization_analysis": ["optimization", "device"],
     "op_optimize": ["optimization", "device"],
     "precision_compare": ["optimization", "device"],
 }

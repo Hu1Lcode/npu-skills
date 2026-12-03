@@ -25,6 +25,12 @@ SKILLS_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__
 PIPELINE_CHECK = os.path.join(
     SKILLS_ROOT, "npu-pipeline-analysis", "scripts", "check_pipeline_breakdown.py"
 )
+SLO_CHECK = os.path.join(
+    SKILLS_ROOT, "npu-optimization-analysis", "scripts", "check_slo_feasibility.py"
+)
+OPTIMIZATION_ANALYSIS_CHECK = os.path.join(
+    SKILLS_ROOT, "npu-optimization-analysis", "scripts", "check_optimization_analysis.py"
+)
 
 VERIFICATION_STATUSES = {"verified", "mechanism_verified", "time_only", "failed"}
 HARVEST_STATUSES = {"updated", "partial", "no_update"}
@@ -354,6 +360,41 @@ def run_pipeline_check(out_dir, repo, errors, warnings):
         warnings.append(f"P1 pipeline_breakdown 子检查: {item}")
 
 
+def run_dedicated_check(script, out_dir, check_name, errors):
+    """Run a skill-owned JSON checker and merge its errors into this report."""
+    if not os.path.exists(script):
+        errors.append(f"缺少专用校验器: {script}")
+        return
+    check_json = os.path.join(out_dir, "artifacts", f"{check_name}_check.json")
+    command = [sys.executable, script, "--out-dir", out_dir, "--json", check_json]
+    try:
+        proc = subprocess.run(command, capture_output=True, text=True, timeout=120)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        errors.append(f"{check_name} 子检查执行失败: {exc}")
+        return
+    try:
+        payload = json.loads(proc.stdout)
+    except json.JSONDecodeError:
+        errors.append(f"{check_name} 子检查无有效 JSON（exit={proc.returncode}）: {proc.stderr.strip()}")
+        return
+    for item in payload.get("errors", []):
+        errors.append(f"{check_name} 子检查: {item}")
+
+
+def state_analysis_scope(out_dir):
+    """Return (task, analysis_scope); default both when unavailable."""
+    path = os.path.join(out_dir, "agent", "state.json")
+    try:
+        with open(path, "r", encoding="utf-8") as handle:
+            state = json.load(handle)
+    except (OSError, json.JSONDecodeError):
+        return "", "both"
+    inputs = state.get("input") if isinstance(state, dict) else {}
+    if not isinstance(inputs, dict):
+        return "", "both"
+    return str(inputs.get("task") or ""), str(inputs.get("analysis_scope") or "both")
+
+
 def check_stage(out_dir, stage, errors, warnings, repo=None):
     if stage == "R5":
         for relative in ("agent/result_summary.md", "agent/experience_candidates.json",
@@ -427,16 +468,46 @@ def check_stage(out_dir, stage, errors, warnings, repo=None):
         else:
             warnings.append("缺少 prof/baseline/manifest.json（SOP P2 应采集；单点子流程可忽略）")
     elif stage == "P3":
-        require_file(out_dir, "artifacts/env.applied.sh", errors)
-        if os.path.exists(os.path.join(out_dir, "artifacts/fusion_ops.json")):
-            fusion = load_json(os.path.join(out_dir, "artifacts/fusion_ops.json"), errors, warnings, "fusion_ops.json")
-            if not isinstance(fusion, (dict, list)):
-                errors.append("fusion_ops.json 必须是对象或数组")
-        else:
-            warnings.append("缺少 artifacts/fusion_ops.json（如未做融合算子扫描可忽略）")
+        _task, scope = state_analysis_scope(out_dir)
+        if scope in ("slo", "both"):
+            require_file(out_dir, "slo_feasibility.md", errors)
+            if os.path.exists(os.path.join(out_dir, "artifacts", "slo_feasibility.json")):
+                run_dedicated_check(SLO_CHECK, out_dir, "slo_feasibility", errors)
+            else:
+                errors.append("缺少文件: artifacts/slo_feasibility.json")
+        # P3 is analysis-only; env.applied.sh and fusion_ops.json belong to P5 execution.
     elif stage == "P4":
         require_file(out_dir, "profiling_analysis.md", errors)
+        _task, scope = state_analysis_scope(out_dir)
+        if scope in ("optimization_points", "both"):
+            require_file(out_dir, "optimization_analysis.md", errors)
+            if os.path.exists(os.path.join(out_dir, "artifacts", "optimization_analysis.json")):
+                run_dedicated_check(OPTIMIZATION_ANALYSIS_CHECK, out_dir, "optimization_analysis", errors)
+            else:
+                errors.append("缺少文件: artifacts/optimization_analysis.json")
     elif stage == "P5":
+        _task, scope = state_analysis_scope(out_dir)
+        if scope in ("slo", "both"):
+            slo_path = os.path.join(out_dir, "artifacts", "slo_feasibility.json")
+            if not os.path.exists(slo_path):
+                errors.append("缺少 artifacts/slo_feasibility.json：P5 前必须完成 P3 SLO 可行性分析")
+            else:
+                slo = load_json(slo_path, errors, warnings, "slo_feasibility.json")
+                verdict = slo.get("verdict", {}) if isinstance(slo, dict) else {}
+                state = verdict.get("state") if isinstance(verdict, dict) else None
+                if state in ("infeasible", "undetermined"):
+                    errors.append(f"SLO verdict={state}：P5 执行被阻断，需先调整 SLO 或补齐证据")
+                elif state == "marginal":
+                    decision_path = os.path.join(out_dir, "agent", "slo_decision.json")
+                    if not os.path.exists(decision_path):
+                        errors.append("SLO verdict=marginal：缺少 agent/slo_decision.json，需用户显式决策")
+                    else:
+                        decision = load_json(decision_path, errors, warnings, "slo_decision.json")
+                        if isinstance(decision, dict) and decision.get("status") != "approved":
+                            errors.append(
+                                f"SLO verdict=marginal：agent/slo_decision.json status={decision.get('status')!r}，"
+                                "必须为 approved 才能进入 P5"
+                            )
         for relative in ("optimization_ledger.md", "artifacts/optimization_candidates.json"):
             require_file(out_dir, relative, errors)
         check_candidates(os.path.join(out_dir, "artifacts/optimization_candidates.json"), errors)

@@ -13,18 +13,18 @@
 
 | 阶段 | 名称 | 必做动作 | 产物 |
 |---|---|---|---|
-| **R0** | 任务识别 | 根据用户输入判定六个合法 `task` 之一、`mode`、`out_dir` 与目标 Skill；不明确时先问用户，禁止替用户选择 | `<out_dir>/agent/route.json`（与 R2 一并落盘） |
+| **R0** | 任务识别 | 根据用户输入判定七个合法 `task` 之一、`mode`、`out_dir` 与目标 Skill；不明确时先问用户，禁止替用户选择 | `<out_dir>/agent/route.json`（与 R2 一并落盘） |
 | **R1** | 输入门禁 | 按 `task` 运行 `check_task_inputs.py` 检查 L1–L4；`status=blocked` 时按 `input_request.md` 询问用户准确值，禁止猜测 | `agent/input_check.json`、`agent/input_request.md` |
 | **R2** | 经验召回（强前置） | **在调用任何 Skill 之前**运行 `route_task.py --task <task> --out-dir <out_dir>`；按 task 映射检索 `code` / `device` / `optimization` 类经验；无命中写空数组 `[]`，不得跳过 | `agent/experience_recall.json`、`agent/route.json` |
 | **R3** | Skill 执行 | `end_to_end` → P0–P8；其他 task → 对应子 Skill。执行方必须读取召回结果并记录采用/不采用原因 | 各任务标准产物 |
 | **R4** | 结果总结 | 汇总关键指标、门禁状态、经验使用情况、输出件路径与限制 | `agent/result_summary.md` + 任务主交付物 |
 | **R5** | 经验回收（收尾必做） | 先读 `experience_recall.json` 逐条回写本次采用结果，再复盘是否有新经验；有则写入 `agent/experience_candidates.json`（旧经验用 `update_id`）并运行 `harvest_experience.py` 去重沉淀；无则写 `[]` 后同样运行并记录 `no_update`，不得跳过 | `agent/experience_candidates.json`、`agent/experience_harvest.json` |
 
-任务到经验类别的固定映射由 `route_task.py` 执行：`end_to_end` → `code`+`device`+`optimization`；`pipeline_analysis` → `code`；`baseline_benchmark` → `device`；`profiling` / `op_optimize` / `precision_compare` → `optimization`+`device`。局部组合会按 `planned_skills` 合并各自类别（如 `task=baseline_benchmark` + `planned_skills=[npu-pipeline-analysis, npu-baseline-benchmark]` 时同时召回 `code` 与 `device`）。R0–R2 全部通过（`route.json` 的 `status=ready`）后才能进入 R3；R5 必须产生 `experience_harvest.json`（`updated` / `partial` / `no_update`）后才能宣告任务完成。
+任务到经验类别的固定映射由 `route_task.py` 执行：`end_to_end` → `code`+`device`+`optimization`；`pipeline_analysis` → `code`；`baseline_benchmark` → `device`；`profiling` / `optimization_analysis` / `op_optimize` / `precision_compare` → `optimization`+`device`。局部组合会按 `planned_skills` 合并各自类别（如 `task=baseline_benchmark` + `planned_skills=[npu-pipeline-analysis, npu-baseline-benchmark]` 时同时召回 `code` 与 `device`）。R0–R2 全部通过（`route.json` 的 `status=ready`）后才能进入 R3；R5 必须产生 `experience_harvest.json`（`updated` / `partial` / `no_update`）后才能宣告任务完成。
 
 ## 1. 任务类型
 
-`task` 必须是以下六个值之一，禁止使用同义词或自行扩展：
+`task` 必须是以下七个值之一，禁止使用同义词或自行扩展：
 
 | `task` | 说明 | 典型触发 |
 |---|---|---|
@@ -32,6 +32,7 @@
 | `pipeline_analysis` | 调用链拆解、模型结构拆解（结构图 + 映射表）、打点位规划 | “拆解调用链”“画模型结构图/调用流程图”“找算子 file:line” |
 | `baseline_benchmark` | 无打点基线与 Pipeline 分段拆解（训练 `forward` 内拆 text_encode / VAE / DiT 等组件） | “采基线”“无打点基线”“性能拆解” |
 | `profiling` | Profiling 采集或已有 trace 分析 | “采 profiling”“分析这份 trace”“定位瓶颈” |
+| `optimization_analysis` | SLO 可行性与两层性能下界、优化点分析（只分析不执行） | “SLO 可行吗”“理论上限多少”“分析优化点/预期收益” |
 | `op_optimize` | 融合算子/环境变量优化与候选清单 | “做融合算子优化”“列优化候选” |
 | `precision_compare` | 输出级精度对比与逐层排查 | “对比精度”“cosine 是否达标” |
 
@@ -43,7 +44,7 @@
 
 | 字段 | 类型 | 说明 |
 |---|---|---|
-| `task` | string | 上表六个任务类型之一 |
+| `task` | string | 上表七个任务类型之一 |
 | `mode` | string | `inference` 或 `training`。必须来自用户显式输入或用户确认的扫描建议 |
 | `out_dir` | string | 本次全部产物的输出目录。默认建议 `<repo>/perf_reports/<YYYYMMDD>/`，但必须先确认 |
 
@@ -68,6 +69,7 @@
 | `pipeline_analysis` | `repo`、`entry` |
 | `baseline_benchmark` | `repo`、`entry`、`devices` |
 | `profiling` | 二选一：`profile_dir`，或 `repo` + `entry` + `devices` |
+| `optimization_analysis` | 无额外字段；依赖 `<out_dir>` 内已有的 P2 `baseline.json` + `prof/baseline/`、P1 `pipeline_breakdown.md` 与 P4 `profiling_analysis.md` |
 | `op_optimize` | `repo`、`entry`、`devices` |
 | `precision_compare` | 二选一：`reference` + `candidate`，或 `run_commands`（恰好 2 条） |
 
@@ -75,8 +77,9 @@
 
 | 字段 | 类型 | 默认值 | 说明 |
 |---|---|---|---|
-| `metric` | string | 无默认，必须询问 | 如 `e2e_ms`、`dit_step_ms`、`s_per_step` |
-| `target` | string | 无默认，必须询问 | 如 `<= 800`、`>= 1.20x` |
+| `metric` | string | 无默认，必须询问 | 推理 `e2e_ms`，训练 `s_per_step` |
+| `target` | string | 无默认，必须询问 | **绝对时间目标**，如 `<= 800`（ms）、`<= 2.5`（s）；`>= 1.20x` 等相对加速比不是合法 SLO 输入 |
+| `analysis_scope` | string | `both` | 仅 `optimization_analysis` 使用：`slo` / `optimization_points` / `both` |
 | `precision_threshold` | number | `0.999` | 默认 cosine 红线；用户可覆盖 |
 | `baseline_runs` | integer | `3` | 基线独立轮数；默认值来自统一协议 |
 | `jitter_threshold_pct` | number | `10` | 基线抖动阈值（百分比）；默认值来自统一协议 |
@@ -87,6 +90,7 @@
 |---|---|
 | `end_to_end` | `metric`、`target` |
 | `baseline_benchmark` | `metric` |
+| `optimization_analysis` | 仅当 `analysis_scope` 含 `slo`（即 `slo` / `both`）时要求 `metric`、`target`；`optimization_points` 时不要求 |
 | `op_optimize` | `metric`、`target` |
 | `pipeline_analysis` / `profiling` / `precision_compare` | 无（精度对比使用默认 `precision_threshold`） |
 
@@ -107,7 +111,8 @@
 - 用户补齐后，必须重新运行输入检查，不能只在对话里确认后继续。
 - `mode` 未提供时，允许先分析启动脚本/入口代码，输出 `mode_suggestion`、`mode_evidence`、`mode_confidence`；但该建议**不是最终输入**，必须发给用户确认 `inference` 或 `training`。
 - `out_dir` 未提供时，可以给出默认建议 `<repo>/perf_reports/<YYYYMMDD>/`；必须经用户确认后才能作为正式 `out_dir`。
-- 标准默认值（`precision_threshold=0.999`、`baseline_runs=3`、`jitter_threshold_pct=10`、`allow_invasive=false`）属于**已定义的契约值**，可直接采用并记录到 `defaults_applied`；`metric`、`target` 没有默认值。
+- 标准默认值（`precision_threshold=0.999`、`baseline_runs=3`、`jitter_threshold_pct=10`、`allow_invasive=false`、`analysis_scope=both`）属于**已定义的契约值**，可直接采用并记录到 `defaults_applied`；`metric`、`target` 没有默认值。
+- `target` 必须是绝对时间目标并使用 `<=`；用户给 `>= 1.20x` 这类相对加速比时必须请用户改填绝对时间值，加速比只能在报告中派生。
 
 ## 4. 共享输入检查器
 
@@ -144,7 +149,7 @@ python skills/npu-model-tuning/scripts/check_task_inputs.py \
     {"field": "mode", "layer": "L1", "reason": "必填输入缺失", "suggestion": "可运行 scan_pipeline.py 分析启动脚本后确认"}
   ],
   "questions": ["请确认运行模式：inference 还是 training？"],
-  "defaults_applied": {"precision_threshold": 0.999, "baseline_runs": 3, "jitter_threshold_pct": 10, "allow_invasive": false},
+  "defaults_applied": {"precision_threshold": 0.999, "baseline_runs": 3, "jitter_threshold_pct": 10, "allow_invasive": false, "analysis_scope": "both"},
   "errors": ["缺少 1 项必需输入"],
   "generated_at": "2026-12-01T00:00:00+00:00"
 }
@@ -180,6 +185,7 @@ python skills/npu-model-tuning/scripts/sop_state.py init \
   "run_commands": [],
   "metric": "e2e_ms",
   "target": "<= 800",
+  "analysis_scope": "both",
   "precision_threshold": 0.999,
   "baseline_runs": 3,
   "jitter_threshold_pct": 10,
@@ -202,6 +208,7 @@ python skills/npu-model-tuning/scripts/sop_state.py init \
 | `pipeline_analysis` | `npu-pipeline-analysis` | 纯静态分析，不要求 NPU |
 | `baseline_benchmark` | `npu-baseline-benchmark` | 需要目标卡空闲 |
 | `profiling` | `npu-profiling` | 可采集或直接分析已有 trace |
+| `optimization_analysis` | `npu-optimization-analysis` | 复用 P2 `baseline.json` / `prof/baseline/` 与 P4 `profiling_analysis.md`；只分析不执行 |
 | `op_optimize` | `npu-op-optimize` | 至少完成 `pipeline_analysis` + 基线后使用 |
 | `precision_compare` | `npu-precision-compare` | 不依赖 NPU 也可以做文件级对比 |
 

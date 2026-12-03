@@ -8,7 +8,10 @@
 <out_dir>/                           # 默认: <repo>/perf_reports/<YYYYMMDD>/
 ├── artifacts/
 │   ├── env_info.json                # [SOP P0] 硬件/CANN/驱动/torch_npu/git 自检
-│   ├── model_info.json              # [SOP P0] 模型类型、结构、参数量、输入规格
+│   ├── model_info.json              # [SOP P0] 模型类型、结构、参数量、输入规格、理论 FLOPs/bytes（可选）
+│   ├── hardware_spec.json           # [npu-optimization-analysis] 芯片峰值算力/HBM 带宽（可选，用于 T_hw）
+│   ├── slo_feasibility.json         # [npu-optimization-analysis P3] T_emp/T_hw 两层下界与 SLO 判定
+│   ├── optimization_analysis.json   # [npu-optimization-analysis P4] 优化点清单（证据/收益区间/置信度）
 │   ├── probes.patch                 # [npu-baseline-benchmark] 可开关分段打点补丁
 │   ├── stages.instrumented.json     # [npu-baseline-benchmark] 打点拆解原始 records/summary
 │   ├── baseline_stats.json          # [npu-baseline-benchmark] 无打点基线平均值与抖动校验
@@ -30,9 +33,11 @@
 ├── baseline_report.md               # [npu-baseline-benchmark] 无打点基线、抖动与阶段拆解分析报告
 ├── prof/
 │   ├── baseline/                    # [npu-baseline-benchmark P2] P7.5 对照基线 Profiling（含 manifest.json）
-│   ├── warmstart/                   # [npu-profiling P3/P4] 可选，含 P3 优化，不能当原始基线
+│   ├── warmstart/                   # 历史兼容（可选）；含早期 warm-start 优化，不能当原始基线
 │   └── final/                       # [npu-profiling P7.5] 最终全栈 Profiling（含 manifest.json）
+├── slo_feasibility.md               # [npu-optimization-analysis P3] SLO 可行性与两层下界报告
 ├── profiling_analysis.md            # [npu-profiling] 瓶颈分型、热点算子与优化方向
+├── optimization_analysis.md         # [npu-optimization-analysis P4] 优化点分析（逐项证据/收益/回退）
 ├── final_profiling_analysis.md      # [npu-profiling P7.5] baseline vs final 瓶颈迁移分析
 ├── optimization_ledger.md           # [npu-op-optimize / SOP] 优化实验台账
 ├── optimization_verification.md     # [SOP P7.5] 优化点生效矩阵（verified/mechanism_verified/time_only/failed）
@@ -40,7 +45,7 @@
 ├── precision_report.md              # [npu-precision-compare] 精度对比结论与逐层定位可读报告
 ├── stack_verification.md            # [SOP P7] Patch 栈集成验证与全栈复测可读报告
 ├── patches/                         # [SOP P7/P8] 001-*.patch、all.patch、index.json、stack_verify.json
-├── agent/                           # [SOP] plan.md、state.json；[所有任务] route.json、experience_recall.json、input_check.json、input_request.md、result_summary.md、experience_candidates.json、experience_harvest.json
+├── agent/                           # [SOP] plan.md、state.json；[所有任务] route.json、experience_recall.json、input_check.json、input_request.md、result_summary.md、experience_candidates.json、experience_harvest.json；[SLO marginal] slo_decision.json
 ├── final_summary.json               # [SOP P8] 机器可读汇总（与 final_report.md 数字一致）
 └── final_report.md                  # [SOP P8] 固定 8 节交付报告
 ```
@@ -53,11 +58,12 @@
 |---|---|---|---|
 | `npu-pipeline-analysis` | `task=pipeline_analysis` + `mode` + `out_dir` + 代码目录 + 启动脚本 | `<out_dir>/artifacts/model_info.json`、`agent/experience_recall.json` | `<out_dir>/pipeline_breakdown.md`（**唯一交付物**，含调用链 + Pipeline 拆解 + 模型结构）；`artifacts/pipeline_scan.json` 等仅为内部工作文件 |
 | `npu-baseline-benchmark` | 代码目录 + 启动脚本 | `<out_dir>/pipeline_breakdown.md` | `<out_dir>/baseline_report.md`、`<out_dir>/baseline.json`（无打点基线 + `stage_breakdown`）、`<out_dir>/artifacts/probes.patch`、`<out_dir>/artifacts/baseline_stats.json`、`<out_dir>/artifacts/stages.instrumented.json`；SOP 模式下另产出 `<out_dir>/prof/baseline/` + `manifest.json` |
-| `npu-profiling` | 已有 `prof/` 目录 **或**（代码目录 + 启动脚本） | `<out_dir>/baseline.json`、`<out_dir>/pipeline_breakdown.md`、`<out_dir>/prof/baseline/` | `<out_dir>/prof/`、`<out_dir>/artifacts/npu_smi.csv`、`<out_dir>/profiling_analysis.md`；P7.5 模式另产出 `<out_dir>/final_profiling_analysis.md`、`<out_dir>/artifacts/profile_compare.json` |
-| `npu-op-optimize` | 代码目录 + 启动脚本 | `<out_dir>/profiling_analysis.md`、`<out_dir>/pipeline_breakdown.md`、`<out_dir>/baseline.json` | `<out_dir>/artifacts/fusion_ops.json`、`<out_dir>/artifacts/env.applied.sh`、`<out_dir>/artifacts/optimization_candidates.json`、`<out_dir>/optimization_ledger.md`、`<out_dir>/invasive_candidates.md` |
+| `npu-profiling` | 已有 `prof/` 目录 **或**（代码目录 + 启动脚本） | `<out_dir>/baseline.json`、`<out_dir>/pipeline_breakdown.md`、`<out_dir>/prof/baseline/`（SOP P4 默认直接分析，不重采） | `<out_dir>/prof/`、`<out_dir>/artifacts/npu_smi.csv`、`<out_dir>/profiling_analysis.md`；P7.5 模式另产出 `<out_dir>/final_profiling_analysis.md`、`<out_dir>/artifacts/profile_compare.json` |
+| `npu-optimization-analysis` | `baseline.json` + `prof/baseline/`（SLO）；`profiling_analysis.md`（优化点） | `<out_dir>/pipeline_breakdown.md`、`<out_dir>/artifacts/model_info.json`、`<out_dir>/artifacts/hardware_spec.json`、`<out_dir>/baseline.json`、`<out_dir>/agent/experience_recall.json` | `<out_dir>/slo_feasibility.md`、`<out_dir>/artifacts/slo_feasibility.json`（scope 含 slo）；`<out_dir>/optimization_analysis.md`、`<out_dir>/artifacts/optimization_analysis.json`（scope 含 optimization_points）；`marginal` 时 `<out_dir>/agent/slo_decision.json` |
+| `npu-op-optimize` | 代码目录 + 启动脚本 | `<out_dir>/artifacts/slo_feasibility.json`、`<out_dir>/artifacts/optimization_analysis.json`、`<out_dir>/profiling_analysis.md`、`<out_dir>/pipeline_breakdown.md`、`<out_dir>/baseline.json` | `<out_dir>/artifacts/fusion_ops.json`、`<out_dir>/artifacts/env.applied.sh`、`<out_dir>/artifacts/optimization_candidates.json`、`<out_dir>/optimization_ledger.md`、`<out_dir>/invasive_candidates.md` |
 | `npu-precision-compare` | 参考输出 vs 候选输出（文件/目录）**或** 两组运行命令 | `<out_dir>/pipeline_breakdown.md` | `<out_dir>/precision_report.md`、`<out_dir>/artifacts/precision/precision_report.json`（及可选逐层 dump） |
 
-> **Step 0 经验召回约定（强制）**：所有 5 个子 Skill 在执行任何业务动作前都必须完成 Step 0 经验召回——运行 `<skills_root>/npu-model-tuning/scripts/route_task.py --task <task> --out-dir <out_dir>`；该脚本读取 `agent/input_check.json`，按 task 映射检索 `code` / `device` / `optimization` 类经验，并写入 `<out_dir>/agent/experience_recall.json` 与 `agent/route.json`。SOP 模式下上游已召回时直接复用；独立调用同样必须执行，**无命中时写入空数组 `[]` 并标记 `no_match`，不得跳过或静默省略该环节**。
+> **Step 0 经验召回约定（强制）**：所有 6 个子 Skill 在执行任何业务动作前都必须完成 Step 0 经验召回——运行 `<skills_root>/npu-model-tuning/scripts/route_task.py --task <task> --out-dir <out_dir>`；该脚本读取 `agent/input_check.json`，按 task 映射检索 `code` / `device` / `optimization` 类经验，并写入 `<out_dir>/agent/experience_recall.json` 与 `agent/route.json`。SOP 模式下上游已召回时直接复用；独立调用同样必须执行，**无命中时写入空数组 `[]` 并标记 `no_match`，不得跳过或静默省略该环节**。
 
 ## 3. 关键 JSON Schema 约定
 
@@ -71,6 +77,25 @@
 - **打点拆解**：`stage_breakdown.stages` 至少一项，每项含 `name`、`mean_ms`（可附 `share_pct`、`parent`）；**阶段最小粒度为模型组件维度**。推理覆盖 `preprocess` / `prompt_encode` / `image_encode`（如有）/ `dit_denoise` / `vae_decode` / `postprocess` 等 pipeline 阶段；训练一级阶段覆盖 `dataloader` / `forward` / `backward` / `optimizer` / `scheduler` / `zero_grad`，且 `forward` 必须继续拆出 `forward.text_encode` / `forward.vae_encode`（或 `forward.vae_decode`）/ `forward.dit` / `forward.loss` 等模型组件子阶段（带 `parent: "forward"`，子阶段 `share_pct` 以 `forward` 均值为分母），不能只报 `forward` 总数；不得继续拆组件内部（如 `forward.dit.attention`），更细粒度热点交给 profiling。
 - **有效性门禁**：抖动 `(max - min) / mean * 100% <= jitter_threshold_pct`（默认 10%）；`baseline.valid` 必须为 `true`，否则该性能不能作为基线。`baseline_stats.py` 退出码 0 表示有效。
 - 完整结构与示例见 `skills/npu-baseline-benchmark/references/instrumentation.md`。
+
+### `slo_feasibility.json`
+- 顶层必备：`schema_version`、`mode`、`analysis_scope`（`slo` / `both`）、`profile_scope`（`single_rank` / `multi_rank`）、`slo`、`baseline`、`profile`、`components`、`bounds`、`verdict`、`assumptions`、`unresolved`。
+- `slo`：`metric`（推理 `e2e_ms` / 训练 `s_per_step`）、`comparison` 固定 `<=`、`target_value`（正值）、`unit`（`ms` / `s`）。
+- `baseline`：`value`、`unit`、`source="baseline.json"`、`protocol="p2_baseline"`。
+- `bounds.T_emp`：`value_ms`、`method`（`computing_plus_communication` / 推理回退 `kernel_total`）、`confidence`、`detail`；训练不允许 `kernel_total` 回退。
+- `bounds.T_hw`：`value_ms`、`method`（`roofline` / `utilization_normalized`）、`status`（`estimated` / `undetermined`；无实测峰值来源时不写 `measured`）、`confidence`、`detail`。
+- `verdict`：`state`（`feasible` / `marginal` / `infeasible` / `undetermined`）、`required_speedup`、`speedup_ceiling`、`limiting_resource`、`limiting_stage`、`confidence`、`reasons`；判定映射为 `target >= T_emp` → `feasible`，`T_hw <= target < T_emp` → `marginal`，`target < T_hw` → `infeasible`，`T_hw` 缺失且 `target < T_emp` → `undetermined`。
+- 校验器：`npu-optimization-analysis/scripts/check_slo_feasibility.py`。
+
+### `optimization_analysis.json`
+- 顶层必备：`schema_version`、`mode`、`baseline_ref`、`profile_ref`、`pipeline_ref`、`profiling_analysis_ref`、`summary`、`items`、`do_not_pursue`、`assumptions`、`unresolved`。
+- `items[]` 必备：`id`、`priority_rank`（唯一正整数）、`name`、`category`（`env` / `fusion` / `attention_backend` / `parallel` / `graph` / `quantization` / `memory` / `dataloader` / `other`）、`stage`、`component`、`file_line`、`evidence`（`profiling` / `stage` / `experience`，含 `ref`、`detail`）、`expected_gain_pct`（`[下限, 上限]`，0–100）、`gain_basis`（`profiling_share_x_elimination` / `experience` / `theoretical`）、`confidence`、`intrusion`、`effort`、`risk`、`dependencies`、`rollback`。
+- `summary` 必须与 `items` / `do_not_pursue` 数量一致，`top_priority` 等于 `priority_rank=1` 的 `id`。
+- 校验器：`npu-optimization-analysis/scripts/check_optimization_analysis.py`。
+
+### `agent/slo_decision.json`
+- 仅在 `slo_feasibility.json` 的 `verdict.state=marginal` 时生成：`status` 取 `pending_user_decision` / `approved` / `rejected`，并记录 `required_speedup`、`speedup_ceiling`、`limiting_resource`、`limiting_stage`、用户决策时间与备注。
+- `validate_artifacts.py --stage P5` 要求该文件存在且 `status=approved` 才能进入 P5 执行。
 
 ### `precision_report.json`
 - 主判据：`cosine >= 0.999`（`pass: true/false`；`cosine` 在参考/候选全零时为 `null`，须人工确认口径）。
@@ -165,8 +190,10 @@
 | P0 接入建档 | `npu-model-tuning` | `<out_dir>/env_intake_report.md` | 硬件/CANN/torch_npu 环境、卡状态、模型信息、smoke/full 口径、召回经验摘要 |
 | P1 调用链拆解 | `npu-pipeline-analysis` | `<out_dir>/pipeline_breakdown.md` | 启动参数解析、Markdown 模型结构图、模型结构与算子 `file:line` 映射表、Markdown 调用流程图、打点位 |
 | P2 基线拆解 | `npu-baseline-benchmark` | `<out_dir>/baseline_report.md` | 无打点基线（推理 3 次逐次值 / 训练后 10 步逐 step 值）、平均值与抖动校验、Pipeline 各阶段耗时/占比表 |
-| P4 Profiling 诊断 | `npu-profiling` | `<out_dir>/profiling_analysis.md` | Computing/Communication/Free 分型、Task Type 占比、Top-N 热点与候选优化方向 |
-| P3+P5 优化迭代 | `npu-op-optimize` | `<out_dir>/optimization_ledger.md` + `invasive_candidates.md` + `artifacts/optimization_candidates.json` | 逐点实验台账（收益/精度/状态）、按预期收益降序的侵入性优化决策清单，以及供 P7.5 复核的机器可读候选清单 |
+| P3 SLO 可行性 | `npu-optimization-analysis` | `<out_dir>/slo_feasibility.md` | SLO 口径、`T_emp` / `T_hw` 两层下界、`feasible` / `marginal` / `infeasible` / `undetermined` 判定与依据 |
+| P4 Profiling 诊断 | `npu-profiling` | `<out_dir>/profiling_analysis.md` | Computing/Communication/Free 分型、Task Type 占比、Top-N 热点与候选优化方向（默认复用 P2 `prof/baseline/`） |
+| P4 优化点分析 | `npu-optimization-analysis` | `<out_dir>/optimization_analysis.md` | 优化点总表（证据、收益区间、置信度、侵入程度、风险与回退）、`do_not_pursue` 与执行建议 |
+| P5 优化执行 | `npu-op-optimize` | `<out_dir>/optimization_ledger.md` + `invasive_candidates.md` + `artifacts/optimization_candidates.json` | 逐点实验台账（收益/精度/状态）、按预期收益降序的侵入性优化决策清单，以及供 P7.5 复核的机器可读候选清单 |
 | P7 精度对齐 | `npu-precision-compare` | `<out_dir>/precision_report.md` | PASS/FAIL 结论、cosine/误差/PSNR/SSIM 对比表、异常层逐层排查轨迹 |
 | P7 全栈集成 | `npu-model-tuning` | `<out_dir>/stack_verification.md` | 逐个 patch 应用结果、全栈复测对比表、最终精度与开关关闭回归结论 |
 | P7.5 最终复核 | `npu-model-tuning` + `npu-profiling` | `<out_dir>/final_profiling_analysis.md` + `<out_dir>/optimization_verification.md` | baseline→final 瓶颈迁移、逐优化点生效证据与 `failed`/`time_only` 处置结论 |

@@ -8,6 +8,9 @@
     "trainable": "",
     "notes": "统计口径（是否含 text_encoder / VAE）"
   },
+  "theoretical_flops_per_step": null,
+  "theoretical_bytes_per_step": null,
+  "theoretical_notes": "FLOPs/bytes 为单 step 总量，注明是否含反向/重计算与权重+激活口径；无法确认填 null，不要编造",
   "dtype": "bf16 | fp16 | fp32",
   "input_spec": {
     "resolution": "",

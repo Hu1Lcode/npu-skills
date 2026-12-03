@@ -1,6 +1,6 @@
-# P3 · Warm-start：基础接入与环境变量
+# P5 · Warm-start：基础接入与环境变量
 
-基线量完后，先上"经验有效、代码侵入小"的基础手段，落地后按 P2 同口径复测一次，量化这一组（或一项）的收益，再进入 P4 深挖。
+基线量完且 P3 SLO 可行性 / P4 优化点分析通过后，先上"经验有效、代码侵入小"的基础手段，落地后按 P2 同口径复测一次，量化这一组（或一项）的收益，再按优化点分析逐项深挖。
 
 ## 3.1 torch_npu 接入检查（O1）
 
@@ -46,9 +46,9 @@ from torch_npu.contrib import transfer_to_npu
 | `PRECISION` | `0` / `1` | 随机数在 CPU 生成，保证跨平台可复现 | 精度验证用，性能场景可关 |
 | `OVERLAP` | `0` / `1` | FA 与 AllToAll 通信重叠（序列并行） | 需 xFuser 长上下文 attention 路径 |
 
-## 3.3 融合算子清单（不在 P3 执行）
+## 3.3 融合算子清单（不在 Warm-start 组执行）
 
-运行 `scripts/scan_fusion_ops.py --detail` 列出当前机器 `torch_npu` 实际导出的 `npu_*` 接口及函数签名/说明。把结果保存到 `artifacts/fusion_ops.json`，P5 选算子时用。
+运行 `scripts/scan_fusion_ops.py --detail` 列出当前机器 `torch_npu` 实际导出的 `npu_*` 接口及函数签名/说明。把结果保存到 `artifacts/fusion_ops.json`，融合算子逐点执行时使用。
 
 融合算子替换必须：
 - 先由 P4 profiling 定位到热点（Top-N 算子或 AICPU 热点）

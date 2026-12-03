@@ -33,7 +33,7 @@
       "properties": {
         "schema_version": {"type": "integer", "const": 1},
         "task": {
-          "enum": ["end_to_end", "pipeline_analysis", "baseline_benchmark", "profiling", "op_optimize", "precision_compare"]
+          "enum": ["end_to_end", "pipeline_analysis", "baseline_benchmark", "profiling", "optimization_analysis", "op_optimize", "precision_compare"]
         },
         "mode": {"enum": ["inference", "training"]},
         "out_dir": {"type": "string"},
@@ -47,6 +47,7 @@
         "run_commands": {"type": "array", "items": {"type": "string"}},
         "metric": {"type": "string"},
         "target": {"type": "string"},
+        "analysis_scope": {"enum": ["slo", "optimization_points", "both"]},
         "precision_threshold": {"type": "number"},
         "baseline_runs": {"type": "integer"},
         "jitter_threshold_pct": {"type": "number"},

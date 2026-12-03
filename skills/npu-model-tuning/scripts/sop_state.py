@@ -22,16 +22,17 @@ TASKS = (
     "pipeline_analysis",
     "baseline_benchmark",
     "profiling",
+    "optimization_analysis",
     "op_optimize",
     "precision_compare",
 )
 PHASE_LABELS = {
     "P0": "接入建档、环境、口径、经验召回",
     "P1": "调用链拆解",
-    "P2": "分段打点基线",
-    "P3": "Warm-start 与环境变量组",
-    "P4": "Profiling 诊断",
-    "P5": "迭代优化与侵入性候选",
+    "P2": "无打点基线、分段拆解与 prof/baseline 采集",
+    "P3": "SLO 可行性与两层性能下界",
+    "P4": "Profiling 分析与优化点分析",
+    "P5": "优化执行、Warm-start 与侵入性候选",
     "P6": "安全实施红线",
     "P7": "全栈集成复测与精度验收",
     "P7.5": "最终全栈 Profiling 复核",
@@ -176,6 +177,7 @@ def cmd_init(args):
             "run_commands": list(args.run_command or []),
             "metric": args.metric,
             "target": args.target,
+            "analysis_scope": args.analysis_scope,
             "precision_threshold": args.precision_threshold,
             "baseline_runs": args.baseline_runs,
             "jitter_threshold_pct": args.jitter_threshold_pct,
@@ -296,6 +298,7 @@ def main():
     init.add_argument("--mode", choices=("inference", "training"), default="inference")
     init.add_argument("--metric", default="e2e_ms")
     init.add_argument("--target", default="")
+    init.add_argument("--analysis-scope", choices=("slo", "optimization_points", "both"), default="both")
     init.add_argument("--precision", default="cosine>=0.999")
     init.add_argument("--precision-threshold", type=float, default=0.999)
     init.add_argument("--baseline-runs", type=int, default=3)

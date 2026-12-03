@@ -1,0 +1,9 @@
+{
+  "schema_version": "1.0",
+  "chip": "Ascend 910B",
+  "peak_tflops": null,
+  "peak_hbm_bandwidth_gbps": null,
+  "dtype": "bf16",
+  "source": "厂商规格书 / npu-smi / 实测标定，二选一填写",
+  "notes": "peak_tflops 填该 dtype 下的稠密峰值；peak_hbm_bandwidth_gbps 填 HBM 带宽。无法确认时填 null，不要编造。"
+}

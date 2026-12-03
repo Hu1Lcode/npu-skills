@@ -1,4 +1,4 @@
-# Profiling 采集配方（P2 基线 / P4 热点 / P7.5 最终复核）
+# Profiling 采集配方（P2 基线 / P4 分析 / P7.5 最终复核）
 
 目标：拿到"时间到底花在哪种 task 上"的证据（AICore / AIV / MIX / AICPU / HCCL / memcpy），与 P2 分段耗时互相印证，锁定瓶颈类型；同时保证最终 profile 能与基线同口径对照。
 
@@ -18,8 +18,8 @@
 
 ### 基线 / 最终 profile 对照（P2 / P7.5）
 
-- `prof/baseline/`：P2 计时基线完成后、P3 O2 环境变量组**之前**采集；原始代码状态，`NPU_TUNE_PROBE=0`。它是最终对照的固定基线，后续 P4 的 profile 不能替代它。
-- `prof/warmstart/`：P3 环境变量组之后、P4 热点分析用的 profile（可选）；它包含 P3 优化，不能当作原始基线。
+- `prof/baseline/`：P2 计时基线完成后、P5 Warm-start / 环境变量组**之前**采集；原始代码状态，`NPU_TUNE_PROBE=0`。它同时用于 P3 `T_emp` 下界、P4 profiling 分析与 P7.5 最终对照，是唯一标准采集点；P4 默认直接分析它，不得用新采 profile 替代。
+- `prof/warmstart/`：历史兼容的可选 profile，包含早期 warm-start 优化，不能当作原始基线；新流程 P4 默认不再依赖它。
 - `prof/final/`：P7.5 在 P7 的干净集成分支/工作区（`baseline_commit` + 全部已采纳 patch，内容与最终 `all.patch` 等价）、加载最终环境变量（`artifacts/env.applied.sh`，若有）后采集；`NPU_TUNE_PROBE=0`。
 - baseline 与 final 必须使用**相同**的 profiler 配置（Level1 + PipeUtilization）、主 rank、warmup、active/denoise steps、输入 shape/dtype/batch；否则只能做趋势参考，不能得出“优化生效”结论。
 - 每份 profile 的 `manifest.json` 必须记录 `purpose`（baseline / warmstart / final）、命令、环境变量、warmup/active 步数、profiler 配置、版本、模型配置、rank、输入规格和时间。
@@ -53,7 +53,7 @@ with profile(
     activities=[ProfilerActivity.CPU, ProfilerActivity.NPU],
     schedule=schedule(wait=0, warmup=2, active=3, repeat=1),
     experimental_config=exp,
-    on_trace_ready=torch_npu.profiler.tensorboard_trace_handler("./perf_reports/20260101/prof/warmstart"),
+    on_trace_ready=torch_npu.profiler.tensorboard_trace_handler("./perf_reports/20260101/prof/baseline"),
 ) as prof:
     for i in range(WARMUP + ACTIVE):
         run_one_step()      # 推理：run_pipeline()；训练：train_step()
@@ -70,7 +70,7 @@ with profile(
 
 ```text
 perf_reports/<日期>/prof/
-├── baseline/                     # P2 基线（最终对照用）
+├── baseline/                     # P2 基线（供 P3 T_emp、P4 分析与 P7.5 对照）
 │   ├── <hostname>_<pid>_<ts>_ascend_pt/
 │   │   ├── ASCEND_PROFILER_OUTPUT/
 │   │   │   ├── kernel_details.csv      # 逐 kernel：Name / Task Type / Duration(us) / ...
@@ -78,7 +78,7 @@ perf_reports/<日期>/prof/
 │   │   │   └── ...
 │   │   └── ...
 │   └── manifest.json
-├── warmstart/                    # P3 后、P4 分析用（可选）
+├── warmstart/                    # 历史兼容（可选，不能当原始基线）
 │   └── ...
 ├── final/                        # P7.5 最终全栈
 │   └── ...

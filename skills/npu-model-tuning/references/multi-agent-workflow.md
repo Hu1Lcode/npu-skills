@@ -27,7 +27,7 @@
 |---|---|---|---|---|
 | **架构师**（主 Agent） | 项目经理 + 验收人 | 定目标/指标/口径/验收标准；维护 `state.json` 和台账；给 A/B/C 派活；检查每个交付物；升级需要用户拍板的决策；汇总最终报告和 patch | 不深入算子分析、不亲自写优化代码 | `final_report.md`、`optimization_ledger.md`、`invasive_candidates.md`、`patches/`、`agent/state.json` |
 | **小弟 A** | 调用链与基线分析师 | P1 静态调用链拆解（输出单一 `pipeline_breakdown.md`）；P2 先跑无打点基线，再按调用链设计打点、生成 `probes.patch`、跑分段拆解；P2 末采集 `prof/baseline/` 并写 manifest | 不提优化建议、不改模型逻辑（打点除外） | `pipeline_breakdown.md`、`baseline.json`（无打点基线 + `stage_breakdown`）、`prof/baseline/`、`artifacts/probes.patch`、`agent/handoff_A.md` |
-| **小弟 B** | Profiling 分析与优化工程师 | P3/P4 分析 profiling 和基础无侵入手段；P5 形成优化点候选；**实施无侵入 patch（环境变量/融合算子）**；写实验 spec（含验收阈值）；P7.5 分析 final profile 并填生效矩阵 | 不自己宣布测试通过（以 C 的数据为准）；不实现侵入性方案（只列清单并按预期收益排序） | `profiling_analysis.md`、`artifacts/optimization_candidates.json`、`patches/NNN-*.patch`、`final_profiling_analysis.md`、`optimization_verification.md`、`agent/handoff_B.md` |
+| **小弟 B** | Profiling 分析与优化工程师 | P3 做 SLO 可行性与两层下界；P4 分析 profiling 并做优化点分析；P5 形成候选清单并**实施无侵入 patch（Warm-start/环境变量/融合算子）**；写实验 spec（含验收阈值）；P7.5 分析 final profile 并填生效矩阵 | 不自己宣布测试通过（以 C 的数据为准）；不实现侵入性方案（只列清单并按预期收益排序） | `slo_feasibility.md`、`artifacts/slo_feasibility.json`、`profiling_analysis.md`、`optimization_analysis.md`、`artifacts/optimization_analysis.json`、`artifacts/optimization_candidates.json`、`patches/NNN-*.patch`、`final_profiling_analysis.md`、`optimization_verification.md`、`agent/handoff_B.md` |
 | **小弟 C** | 独立测试工程师 | 按 B 的 experiment spec 做单点测试：同轮 control vs candidate、同卡同输入、warmup/重复次数、性能 + 精度；P7.5 在干净卡/干净工作区按 manifest 采集 `prof/final/`（含最终环境变量）；保存原始日志和结果 | 不修改优化代码、不调整验收阈值、不替 B 下“是否采纳”的结论 | `artifacts/tests/<opt_id>/result.json`、`run.log`、`precision/`、`prof/final/`、`agent/handoff_C.md`（结果文件同时供 B 判定和架构师验收） |
 
 > **关键**：如果 B 只做分析不做实现，必须增加“小弟 D · 优化实施工程师”，否则流程会断在“谁改代码”。本技能默认 B 兼任实施。
@@ -60,9 +60,9 @@ flowchart TD
 | P0 接入/环境/口径 | 架构师（C 可代跑环境检查） | 架构师定目标、口径、验收标准、创建分支；读取 R2 的 `experience_recall.json` |
 | P1 调用链拆解 | A | 输出 Markdown 模型结构图 + 调用流程图 + 打点位置表 |
 | P2 无打点基线 + 分段拆解 | A | 先跑无打点基线（推理 1 warmup + 3 次取平均；训练 20 step 后 10 步取平均），再生成 probes.patch 做 pipeline 阶段拆解；C 可提前准备测试输入和参考输出 |
-| P3 Warm-start | B（C 测试） | B 选环境变量组/入口 import，C 按单点测试 |
-| P4 Profiling | B | B 自己采集并分析（需要边跑边调 profiler 配置） |
-| P5 优化迭代 | B（C 测试） | B 提出并实现无侵入候选（环境变量/融合算子）；C 独立测；B 判定；架构师记录；侵入性候选列清单交用户 |
+| P3 SLO 可行性 | B | 基于 P2 `baseline.json` 与 `prof/baseline/` 计算 `T_emp` / `T_hw`，输出 `slo_feasibility.md` / `artifacts/slo_feasibility.json`；`marginal` 交架构师请用户决策 |
+| P4 Profiling 与优化点分析 | B | 直接分析 P2 的 `prof/baseline/`（默认不重采），写 `profiling_analysis.md`；再产出 `optimization_analysis.md` / `artifacts/optimization_analysis.json` |
+| P5 优化执行 | B（C 测试） | B 先做 Warm-start/环境变量组，再按优化点分析优先级实现融合算子替换；C 独立测；B 判定；架构师记录；侵入性候选列清单交用户 |
 | P6 安全实施 | B | 每步 py_compile/import 校验；保留开关 |
 | P7 复测/精度 | C（B 判定） | C 做最终 paired 复测；B 对照预先阈值判定 |
 | P7.5 最终 profiling 复核 | C 采集 + B 分析（架构师验收） | C 在干净工作区、加载最终环境变量后按 `prof/baseline/manifest.json` 同口径采集 `prof/final/`；B 写 `final_profiling_analysis.md` / `optimization_verification.md`；架构师按硬门禁验收 |
@@ -204,7 +204,7 @@ agent/
   ],
   "current_baseline": {"metric": "e2e_ms", "mean": 1234.5, "jitter_pct": 0.9, "valid": true, "file": "baseline.json", "commit": "abc1234"},
   "profiles": {
-    "baseline": {"dir": "prof/baseline", "manifest": "prof/baseline/manifest.json", "purpose": "P2 pre-P3 baseline"},
+    "baseline": {"dir": "prof/baseline", "manifest": "prof/baseline/manifest.json", "purpose": "P2 baseline before P5 warm-start; used by P3/P4/P7.5"},
     "warmstart": {"dir": "prof/warmstart", "manifest": "prof/warmstart/manifest.json", "optional": true},
     "final": {"dir": "prof/final", "manifest": "prof/final/manifest.json", "purpose": "P7.5 P7 integration branch + final env", "same_config_as_baseline": true}
   },
@@ -252,7 +252,7 @@ agent/
 2. **先跑无打点基线**：推理执行 1 次 warmup 后连续跑 3 次完整流程，`baseline.json` 的 `runs[]` 记录 3 个 `e2e_ms`，取平均值作为基线；抖动 `(max-min)/mean ≤ 10%` 才有效，否则明确“该性能不能作为基线”并重测。训练跑 1 个 20-step 任务，前 10 步 warmup，`step_times[]` 记录后 10 步逐 step 耗时，取平均值作为 `s_per_step` 基线。基线阶段 `protocol.probe_enabled=false`，禁止启用 `StageTimer`。
 3. 设计打点方案：按 `pipeline_breakdown.md` 的 `Tn` 打点位，**最小粒度为模型组件维度**——扩散模型覆盖 `preprocess` / `prompt_encode` / `image_encode`（如有）/ `dit_denoise` 总时间 / `dit_step` 单步（5 步预热后）/ `vae_decode` / `postprocess`；训练覆盖单步内一级 `dataloader` / `forward` / `backward` / `optimizer` / `scheduler` / `zero_grad`，并且 **`forward` 必须拆出 `forward.text_encode` / `forward.vae_encode`（或 `forward.vae_decode`）/ `forward.dit` / `forward.loss` 等模型组件子阶段**（这些组件是训练侧主要优化点，不能只报 `forward` 总数；独立的音频/视觉等条件编码器按模型组件继续列出，组件内部不再拆）。生成 `artifacts/probes.patch`（打点代码只在 patch 里，默认关闭）。
 4. **再跑打点拆解**：在相同配置下以 `NPU_TUNE_PROBE=1` 运行一轮，阶段均值/占比写入 `baseline.json` 的 `stage_breakdown`；阶段总和不等于无打点 E2E 属正常，报告中说明。用 `scripts/baseline_stats.py` 校验无打点基线的平均值与抖动并留档。
-5. **P2 基线 profile**：在 P3 O2 环境变量组之前，按 P7.5 同口径采集 `prof/baseline/`（`NPU_TUNE_PROBE=0`，Level1 + PipeUtilization，主 rank，同 warmup/active 步数与输入），写 `manifest.json`。这份 profile 只用于最终对照，不作为性能数字。
+5. **P2 基线 profile**：在 P5 Warm-start / 环境变量组之前，按 P7.5 同口径采集 `prof/baseline/`（`NPU_TUNE_PROBE=0`，Level1 + PipeUtilization，主 rank，同 warmup/active 步数与输入），写 `manifest.json`。该快照同时供 P3 `T_emp`、P4 分析与 P7.5 最终对照使用，是唯一标准采集点，不作为性能数字。
 6. 写 `agent/handoff_A.md`：关键发现、最重阶段、计时不确定性、模型结构与调用映射的关键条目、baseline/final profile 对照口径和文件路径。
 
 **不做**：不提优化建议；除打点外不改模型逻辑。
@@ -263,9 +263,10 @@ agent/
 
 **任务**
 1. 先读 `agent/experience_recall.json` 中的 `optimization-methods` 和 `device-issues` 条目，把匹配项作为候选假设，不要直接照搬。
-2. P4 采集并分析 profiling：按 `references/profiling-recipes.md` 采集（**默认只采主 rank，全 rank 需用户确认**；扩散 profiling 可用 5 步），按 `references/profiling-analysis.md` 做 step_trace 分型、算子透视、Roofline 与慢卡判断，写 `profiling_analysis.md`。
-3. P3 评估基础无侵入手段：按 `references/warmstart-defaults.md` 检查 `torch_npu` 接入与候选环境变量，作为一个优化点成组提出。
-4. P5 形成候选清单 `artifacts/optimization_candidates.json`，分两组（推理场景优先查 `references/inference-optimization-playbook.md` 的路线图与"症状 → 候选"表；训练场景查 `references/training-optimization-playbook.md`）：
+2. P3 SLO 可行性：复用 A 的 `baseline.json` 与 `prof/baseline/`，按 `npu-optimization-analysis/references/analysis-method.md` 计算 `T_emp` / `T_hw`，运行 `compute_slo_bounds.py` 并写 `slo_feasibility.md`；`marginal` 时草拟 `agent/slo_decision.json` 交架构师请用户确认。
+3. P4 profiling 分析：**默认直接分析 A 的 `prof/baseline/`，不重新采集**（数据缺口或疑似快慢卡/通信异常时补充采集需用户确认并记录 `profile_scope` / `supplement_reason`），按 `references/profiling-analysis.md` 做 step_trace 分型、算子透视、Roofline 与慢卡判断，写 `profiling_analysis.md`。
+4. P4 优化点分析：按 `npu-optimization-analysis/references/optimization-points.md`，把 profiling 热点、`stage_breakdown` 占比、`pipeline_breakdown.md` 的 `file:line` 与经验召回转成 `optimization_analysis.md` / `artifacts/optimization_analysis.json`（收益必须是区间并记录 `gain_basis` 与 `confidence`）。
+5. P5 形成候选清单 `artifacts/optimization_candidates.json`，按 `optimization_analysis.json` 的优先级执行（先 Warm-start/环境变量组，再融合算子），分两组（推理场景优先查 `references/inference-optimization-playbook.md` 的路线图与"症状 → 候选"表；训练场景查 `references/training-optimization-playbook.md`）：
    - `non_invasive`：**只允许环境变量组与融合算子替换**。融合算子必须先跑 `python scripts/scan_fusion_ops.py --detail --json <repo>/perf_reports/<date>/artifacts/fusion_ops.json`，只列本机实际存在的接口，并从 A 的 `pipeline_breakdown.md` 模型结构与调用映射定位到具体 `file:line`，参考签名/说明确认参数，按 `fusion-op-catalog.md` 的收益/精度规则筛选；
    - `invasive_pending_decision`：其余全部改动，**按预期性能收益从高到低排序**（依据优先级：P4 热点占比 × 预计消除比例 > 经验库实测 > 理论估算）。
 

@@ -295,7 +295,7 @@ python scripts/profile_compare.py --baseline prof/baseline --final prof/final --
 # 最终 Profiling 复核（<日期> / <模型> / <推理|训练>）
 
 ## 口径
-- baseline：`prof/baseline/`，采集于 P2、P3 O2 之前
+- baseline：`prof/baseline/`，采集于 P2、P5 Warm-start / 环境变量组之前；同时供 P3 `T_emp`、P4 分析与 P7.5 对照使用
 - final：`prof/final/`，采集于 P7.5，P7 干净集成分支（`baseline_commit` + 全部已采纳 patch，内容与最终 `all.patch` 等价）+ 最终环境变量
 - profiler：Level1 + PipeUtilization；rank=<N>；warmup=<N>；active=<N>；输入=<shape/dtype/batch>
 - 说明：以下为机制证据，不作为最终性能数字
