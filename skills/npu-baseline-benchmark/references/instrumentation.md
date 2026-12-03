@@ -69,10 +69,12 @@ jitter_pct = (max(e2e_ms) - min(e2e_ms)) / mean(e2e_ms) × 100%
     "run_count": 1,
     "source": "artifacts/stages.instrumented.json",
     "stages": [
+      {"name": "preprocess", "mean_ms": 60.0, "share_pct": 4.9},
       {"name": "prompt_encode", "mean_ms": 45.2, "share_pct": 3.7},
       {"name": "image_encode", "mean_ms": 120.0, "share_pct": 9.7},
       {"name": "dit_denoise", "mean_ms": 900.0, "share_pct": 72.9},
-      {"name": "vae_decode", "mean_ms": 169.3, "share_pct": 13.7}
+      {"name": "vae_decode", "mean_ms": 169.3, "share_pct": 13.7},
+      {"name": "postprocess", "mean_ms": 30.0, "share_pct": 2.4}
     ]
   }
 }
@@ -141,6 +143,7 @@ jitter_pct = (max(e2e_ms) - min(e2e_ms)) / mean(e2e_ms) × 100%
       {"name": "forward.loss", "parent": "forward", "mean_ms": 60.0, "share_pct": 4.0},
       {"name": "backward", "mean_ms": 900.0, "share_pct": 34.1},
       {"name": "optimizer", "mean_ms": 100.0, "share_pct": 3.8},
+      {"name": "scheduler", "mean_ms": 15.0, "share_pct": 0.6},
       {"name": "zero_grad", "mean_ms": 20.0, "share_pct": 0.8}
     ]
   }
@@ -157,6 +160,7 @@ jitter_pct = (max(e2e_ms) - min(e2e_ms)) / mean(e2e_ms) × 100%
 
 | 阶段 | 计时边界 |
 |---|---|
+| `preprocess` | 输入读取/解码/前处理开始 → 模型输入准备好（如计入 E2E 必须明确） |
 | `prompt_encode` | tokenizer 开始 → text_encoder 输出拿到 |
 | `image_encode` | 参考图/源视频预处理开始 → VAE encoder 输出拿到（如无此阶段则跳过） |
 | `dit_denoise` | 第一个 denoise step 前 → 最后一个 denoise step 后（总时间） |
@@ -164,10 +168,12 @@ jitter_pct = (max(e2e_ms) - min(e2e_ms)) / mean(e2e_ms) × 100%
 | `vae_decode` | VAE decoder 调用前 → 输出张量拿到 |
 | `postprocess` | 后处理/格式转换开始 → 结束（如计入 E2E 必须明确） |
 
+> **最小粒度 = 模型组件维度**：推理到 `preprocess` / `prompt_encode` / `image_encode`（如有）/ `dit_denoise` / `vae_decode` / `postprocess` 为止，不再拆组件内部（如 DiT 的 attention / FFN / block）。
+
 训练阶段必须做**两级拆解**：
 
-- 一级（step 内）：`dataloader`、`forward`、`backward`、`optimizer`、`zero_grad`；
-- 二级（`forward` 内，必拆）：`forward.text_encode`（text encoder / tokenizer）、`forward.vae_encode`（VAE encoder，若 forward 内在线编码）、`forward.vae_decode`（VAE decoder，若训练 forward 含解码/重建）、`forward.dit`（DiT / transformer 主体）、`forward.loss`（若 loss 单独计算）。这些组件才是训练侧的主要优化点，**不能只报一个 `forward` 总数**；若还有条件编码器、投影层、正则分支等，按实际调用链继续细分。
+- 一级（step 内）：`dataloader`（含数据加载/前处理/H2D，若前处理独立可单列 `preprocess`）、`forward`、`backward`、`optimizer`、`scheduler`、`zero_grad`；
+- 二级（`forward` 内，必拆，模型组件级）：`forward.text_encode`（text encoder / tokenizer）、`forward.vae_encode`（VAE encoder，若 forward 内在线编码）、`forward.vae_decode`（VAE decoder，若训练 forward 含解码/重建）、`forward.dit`（DiT / transformer 主体）、`forward.loss`（若 loss 单独计算）。这些组件才是训练侧的主要优化点，**不能只报一个 `forward` 总数**；**模型组件即最小粒度，不再向组件内部（DiT 的 attention / FFN / block、VAE 内部层）继续拆**；若有独立的音频/视觉等条件编码器，按模型组件继续列出。
 
 | 训练子阶段 | 计时边界 |
 |---|---|
@@ -211,11 +217,13 @@ for step in range(20):
         loss.backward()
     with timer.stage("optimizer"):
         optimizer.step()
+    with timer.stage("scheduler"):
+        lr_scheduler.step()
     with timer.stage("zero_grad"):
         optimizer.zero_grad()
 ```
 
-> 示例中的 `vae_encode` / `vae_decode` 按训练 forward 实际调用链取用：在线编码图像/视频时拆 `vae_encode`；含重建或解码分支时再拆 `vae_decode`。DiT 内部若还有明显热点（如 attention / FFN），可在 `forward.dit` 下再拆一层，但必须保留 `forward.dit` 总数作为汇总。
+> 示例中的 `vae_encode` / `vae_decode` 按训练 forward 实际调用链取用：在线编码图像/视频时拆 `vae_encode`；含重建或解码分支时再拆 `vae_decode`。`forward.text_encode` / `forward.vae_encode` / `forward.vae_decode` / `forward.dit` / `forward.loss` 就是最小粒度，**不要继续拆组件内部（如 DiT 的 attention / FFN / block）**；组件内热点交给 `npu-profiling`。
 
 推理的 `dit_step` 子项建议使用独立 `StageTimer` 实例，避免与 `dit_denoise` 总时间重复计入阶段占比：
 
@@ -279,9 +287,9 @@ python scripts/baseline_stats.py --values 1234.5 1240.2 1228.7 --label e2e_ms
    - 推理：warmup 1 次 + 3 次测量表格，逐次列出 `run` / `e2e_ms`，并给出 `mean_ms`、`min_ms`、`max_ms`、`jitter_pct`、`valid`；
    - 训练：20-step 协议说明，逐行列出 step 11–20 的 `time_ms`，并给出 `mean_s_per_step`、`min/max`、`jitter_pct`。
 2. **抖动结论**：明确写“有效，可作为基线”或“抖动超阈值，该性能不能作为基线”。
-3. **Pipeline 阶段拆解**：基于打点运行，列出阶段 `mean_ms` / `share_pct` / 数据来源；说明阶段总和与无打点 E2E 的差异原因。训练场景必须同时给出：
-   - 一级阶段表：`dataloader` / `forward` / `backward` / `optimizer` / `zero_grad`；
-   - **`forward` 组件子表（必填）**：`forward.text_encode` / `forward.vae_encode`（或 `forward.vae_decode`）/ `forward.dit` / `forward.loss` 等实际存在的组件，列出各自 `mean_ms` 与占 `forward` 的比例，并指出主要优化点。
+3. **Pipeline 阶段拆解**：基于打点运行，列出阶段 `mean_ms` / `share_pct` / 数据来源；说明阶段总和与无打点 E2E 的差异原因。推理场景给出 `preprocess` / `prompt_encode` / `image_encode`（如有）/ `dit_denoise` / `vae_decode` / `postprocess` 的模型组件级表格。训练场景必须同时给出：
+   - 一级阶段表：`dataloader` / `forward` / `backward` / `optimizer` / `scheduler` / `zero_grad`；
+   - **`forward` 组件子表（必填）**：`forward.text_encode` / `forward.vae_encode`（或 `forward.vae_decode`）/ `forward.dit` / `forward.loss` 等实际存在的模型组件，列出各自 `mean_ms` 与占 `forward` 的比例，并指出主要优化点；模型组件即最小粒度，不拆组件内部。
 4. **证据与限制**：命令、卡号、seed、dtype、denoise steps / total steps、是否包含模型加载与后处理、probe patch 路径。
 
 ## 6. 陷阱
@@ -293,4 +301,5 @@ python scripts/baseline_stats.py --values 1234.5 1240.2 1228.7 --label e2e_ms
 - **无打点基线阶段禁止启用 `StageTimer`**；正式性能数字只用 `protocol.probe_enabled=false` 的数据。
 - 阶段拆解之和与 E2E 不相等是预期现象；需要占比时用阶段均值 / 无打点 E2E 均值说明口径，不要把同步后的阶段总和冒充 E2E。
 - 训练只拆到 `forward` 总数、不拆 `forward.text_encode` / `forward.vae_encode` / `forward.dit` / `forward.loss`，会导致无法定位主要优化点；这是不合格的训练阶段拆解。
+- 反过来，把 `forward.dit` 继续拆成 `forward.dit.attention` / `forward.dit.ffn` 等属于过度拆解：模型组件就是最小粒度，组件内部热点交给 `npu-profiling`。
 - `forward` 子阶段必须用独立 `StageTimer` 或 `parent` 标记与总数区分，避免 `share_pct` 重复累计。

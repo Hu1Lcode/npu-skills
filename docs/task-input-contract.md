@@ -4,8 +4,23 @@
 
 所有 Skill 都支持两种使用方式：
 
-1. **SOP 编排模式**：`npu-model-tuning` 在 P0 收集并校验输入，写入 `<out_dir>/agent/state.json` 的 `input` 块，后续阶段只读复用；
-2. **单 Skill 独立模式**：直接调用某个子 Skill 时，由该 Skill 使用同一契约收集输入，并运行共享的 `npu-model-tuning/scripts/check_task_inputs.py`（整仓安装，脚本路径固定）。
+1. **SOP 编排模式**：`npu-model-tuning` 在统一入口 R1 收集并校验输入，P0 初始化时写入 `<out_dir>/agent/state.json` 的 `input` 块，后续阶段只读复用；
+2. **单 Skill 独立模式**：直接调用某个子 Skill 时，由该 Skill 使用同一契约收集输入，并运行共享的 `npu-model-tuning/scripts/check_task_inputs.py` 与 `route_task.py`（整仓安装，脚本路径固定）。
+
+## 0. 统一调用流程（R0 → R5）
+
+无论端到端还是单个子任务，都从 `npu-model-tuning` 统一入口进入；独立调用子 Skill 时，该 Skill 也必须自行完成等价的 R1（输入门禁）、R2（经验召回）、R4（结果摘要）与 R5（经验回收）。
+
+| 阶段 | 名称 | 必做动作 | 产物 |
+|---|---|---|---|
+| **R0** | 任务识别 | 根据用户输入判定六个合法 `task` 之一、`mode`、`out_dir` 与目标 Skill；不明确时先问用户，禁止替用户选择 | `<out_dir>/agent/route.json`（与 R2 一并落盘） |
+| **R1** | 输入门禁 | 按 `task` 运行 `check_task_inputs.py` 检查 L1–L4；`status=blocked` 时按 `input_request.md` 询问用户准确值，禁止猜测 | `agent/input_check.json`、`agent/input_request.md` |
+| **R2** | 经验召回（强前置） | **在调用任何 Skill 之前**运行 `route_task.py --task <task> --out-dir <out_dir>`；按 task 映射检索 `code` / `device` / `optimization` 类经验；无命中写空数组 `[]`，不得跳过 | `agent/experience_recall.json`、`agent/route.json` |
+| **R3** | Skill 执行 | `end_to_end` → P0–P8；其他 task → 对应子 Skill。执行方必须读取召回结果并记录采用/不采用原因 | 各任务标准产物 |
+| **R4** | 结果总结 | 汇总关键指标、门禁状态、经验使用情况、输出件路径与限制 | `agent/result_summary.md` + 任务主交付物 |
+| **R5** | 经验回收（收尾必做） | 先读 `experience_recall.json` 逐条回写本次采用结果，再复盘是否有新经验；有则写入 `agent/experience_candidates.json`（旧经验用 `update_id`）并运行 `harvest_experience.py` 去重沉淀；无则写 `[]` 后同样运行并记录 `no_update`，不得跳过 | `agent/experience_candidates.json`、`agent/experience_harvest.json` |
+
+任务到经验类别的固定映射由 `route_task.py` 执行：`end_to_end` → `code`+`device`+`optimization`；`pipeline_analysis` → `code`；`baseline_benchmark` → `device`；`profiling` / `op_optimize` / `precision_compare` → `optimization`+`device`。局部组合会按 `planned_skills` 合并各自类别（如 `task=baseline_benchmark` + `planned_skills=[npu-pipeline-analysis, npu-baseline-benchmark]` 时同时召回 `code` 与 `device`）。R0–R2 全部通过（`route.json` 的 `status=ready`）后才能进入 R3；R5 必须产生 `experience_harvest.json`（`updated` / `partial` / `no_update`）后才能宣告任务完成。
 
 ## 1. 任务类型
 
@@ -14,13 +29,13 @@
 | `task` | 说明 | 典型触发 |
 |---|---|---|
 | `end_to_end` | 端到端性能调优 SOP（P0–P8） | “完整调优”“端到端优化”“出一份最终报告和 patch” |
-| `pipeline_analysis` | 调用链拆解、模型结构与调用映射、打点位规划 | “拆解调用链”“画 Mermaid”“找算子 file:line” |
+| `pipeline_analysis` | 调用链拆解、模型结构与调用映射、打点位规划 | “拆解调用链”“画调用流程图”“找算子 file:line” |
 | `baseline_benchmark` | 无打点基线与 Pipeline 分段拆解（训练 `forward` 内拆 text_encode / VAE / DiT 等组件） | “采基线”“无打点基线”“性能拆解” |
 | `profiling` | Profiling 采集或已有 trace 分析 | “采 profiling”“分析这份 trace”“定位瓶颈” |
 | `op_optimize` | 融合算子/环境变量优化与候选清单 | “做融合算子优化”“列优化候选” |
 | `precision_compare` | 输出级精度对比与逐层排查 | “对比精度”“cosine 是否达标” |
 
-当用户意图同时覆盖多个任务时，先选择端到端 `end_to_end`；当用户明确只要一个小任务时，才选择对应子任务。任务不明确时**先问用户**，不要替用户选。
+当用户意图覆盖完整调优全流程时，选择端到端 `end_to_end`；当用户明确只要一个子任务时，选择对应子任务；当用户要多个子任务但**不是完整 P0–P8** 时，选择主要交付物对应的 task，并在 `agent/route.json` 的 `planned_skills` 中记录实际执行顺序（如 P1+P2 记录 `npu-pipeline-analysis` → `npu-baseline-benchmark`）。任务不明确时**先问用户**，不要替用户选。
 
 ## 2. 输入分层
 
@@ -178,6 +193,8 @@ python skills/npu-model-tuning/scripts/sop_state.py init \
 ```
 
 ## 6. 任务与 Skill 路由
+
+所有 task 必须先通过 R0 任务识别 → R1 输入门禁 → R2 经验召回，再按下表路由到执行 Skill，结束后完成 R4 结果总结与 R5 经验回收；R0–R5 定义见第 0 节。
 
 | `task` | 执行者 | 说明 |
 |---|---|---|

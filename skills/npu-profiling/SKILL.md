@@ -34,19 +34,23 @@ metadata:
 - `<out_dir>/baseline.json`（用于将算子热点映射回各阶段耗时占比）；
 - `<out_dir>/pipeline_breakdown.md`（用于将热点算子回指到模型代码 `file:line`）。
 
-- `<out_dir>/agent/experience_recall.json` 或 `$NPU_TUNE_EXPERIENCE_DIR`（可选，独立调用时由 Step 0 召回 `device`/`optimization` 类瓶颈诊断经验）。
+- `<out_dir>/agent/experience_recall.json`：Step 0 / R2 强制召回的 `device` / `optimization` 类瓶颈诊断经验（无命中为空数组 `[]`）。
 
 ### Standardized Outputs
 - `<out_dir>/prof/` 与 `<out_dir>/prof/manifest.json`（采集模式下持久化原始产物及配置元数据）；
 - `<out_dir>/artifacts/npu_smi.csv`（采集期间的 HBM / AICore% / 功耗 / 温度遥测）；
 - `<out_dir>/profiling_analysis.md`：包含瓶颈分型、Task Type 占比、Top-N 热点、根因分析以及按「无侵入 / 有侵入（按预期收益降序）」分组的候选优化方向；
-- P7.5 模式额外产出：`<out_dir>/final_profiling_analysis.md` 与 `<out_dir>/artifacts/profile_compare.json`（baseline vs final 的 step_trace、Task Type、Top-N kernel/算子对比）。
+- P7.5 模式额外产出：`<out_dir>/final_profiling_analysis.md` 与 `<out_dir>/artifacts/profile_compare.json`（baseline vs final 的 step_trace、Task Type、Top-N kernel/算子对比）；
+- `<out_dir>/agent/result_summary.md`：R4 统一结果摘要（模板见 `<skills_root>/npu-model-tuning/assets/result-summary-template.md`）；
+- `<out_dir>/agent/experience_candidates.json`、`<out_dir>/agent/experience_harvest.json`：R5 经验回收候选与沉淀结果（无经验时候选为 `[]`）。
 
 ## Instructions
 
 按需阅读：`references/profiling-recipes.md`（采集配置）、`references/profiling-analysis.md`（分型与下钻）、`references/diagnosis-playbook.md`（证据到优化方向映射）。
 
-0. **Recall prior experience（Step 0 · 经验召回）**：若上游已生成 `<out_dir>/agent/experience_recall.json` 则直接复用；独立调用时，优先检索 `$NPU_TUNE_EXPERIENCE_DIR` 或同级 `<skills_root>/npu-model-tuning/assets/experience/`（执行 `python <skills_root>/npu-model-tuning/scripts/experience.py search --query "<模型类型/AICPU/HCCL/Hostbound>"`），参考 `device` 与 `optimization` 类典型瓶颈经验；未找到经验库则跳过不阻塞。经验仅作候选假设，须以当前 trace 实证为准。
+0. **Recall prior experience（Step 0 · 经验召回，强制）**：在任何采集/分析动作之前运行
+   `python <skills_root>/npu-model-tuning/scripts/route_task.py --task profiling --out-dir <out_dir> --query "<模型类型/AICPU/HCCL/Hostbound>"`。
+   该脚本读取 `agent/input_check.json`，按 task 映射召回 `device` 与 `optimization` 类典型瓶颈经验，写入 `<out_dir>/agent/experience_recall.json` 与 `agent/route.json`；上游已有召回结果时复用（`--force-recall` 可刷新）。无命中时写入空数组 `[]` 并标记 `no_match`，**不得跳过**。经验仅作候选假设，须以当前 trace 实证为准。
 1. **Run profiler collection（若尚无 `<out_dir>/prof/` 则采集 Profiling）**：
    - 使用 torch_npu.profiler 包住目标流水线：推理默认仅采主 rank 且 denoise steps 降为 **5 步**；训练采 **3–5 个 step**（避免产生 GB 级 trace）；
    - 开启 `ProfilerActivity.CPU + NPU` 与 `_ExperimentalConfig(profiler_level=Level1, aic_metrics=PipeUtilization)`；
@@ -57,6 +61,8 @@ metadata:
    - 检查 AICPU 回退、小算子下发瓶颈、内存搬运（memcpy/format_cast）、快慢卡不均与 Roofline/MFU。
 4. **Generate diagnosis report（生成诊断与优化方向）**：对照 `references/diagnosis-playbook.md`，将每条瓶颈证据映射为「无侵入（环境变量 / 融合算子）」与「有侵入（按预期收益降序）」两组方向，写入 `<out_dir>/profiling_analysis.md`。
 5. **P7.5 final profiling comparison（最终全栈复核，可选/被总控调用时执行）**：核对 `prof/baseline/manifest.json` 与 `prof/final/manifest.json` 的 profiler 配置、rank、warmup、active/denoise steps、输入规格一致；运行 `scripts/profile_compare.py --baseline <out_dir>/prof/baseline --final <out_dir>/prof/final --json <out_dir>/artifacts/profile_compare.json`，生成 `<out_dir>/final_profiling_analysis.md`（详见 `references/profiling-analysis.md` 的 P7.5 章节）。
+6. **Summarize（R4 结果摘要）**：写 `<out_dir>/agent/result_summary.md`（模板见 `<skills_root>/npu-model-tuning/assets/result-summary-template.md`），汇总瓶颈分型、Top 热点、经验使用情况与输出件路径。
+7. **Harvest experience（R5 经验回收）**：复盘本次执行，把可复用的瓶颈诊断、AICPU/HCCL/Free 判定与 trace 分析经验写入 `<out_dir>/agent/experience_candidates.json`；无经验时写 `[]`。运行 `python <skills_root>/npu-model-tuning/scripts/harvest_experience.py --out-dir <out_dir>`，生成 `<out_dir>/agent/experience_harvest.json`（`updated` / `partial` / `no_update`；`rejected` 必须修正后重跑），并把结果补进 `agent/result_summary.md` 第 6 节，不得跳过。
 
 ## Available Scripts
 
@@ -65,6 +71,8 @@ metadata:
 | `scripts/profile_summary.py` | 解析 profiler CSV，输出 step_trace 分型、Task Type 与 Top-N 热点 | `<prof_dir>`, `--top 20`, `--rank 0`, `--json <out>` |
 | `scripts/profile_compare.py` | P7.5 baseline vs final profile 对比：step_trace 占比、Task Type、Top-N 新增/消失 kernel 与算子 | `--baseline <dir>`, `--final <dir>`, `--json <out>`, `--top 20`, `--rank 0` |
 | `scripts/npu_monitor.py` | 采样 `npu-smi` 遥测（HBM / AICore% / 功耗 / 温度）到 CSV | `--interval-ms 1000`, `--duration 600`, `--output <csv>`, `--list` |
+| `<skills_root>/npu-model-tuning/scripts/route_task.py` | Step 0：读取 `input_check.json` 并强制召回任务相关经验 | `--task profiling`, `--out-dir <dir>`, `--query`, `--force-recall` |
+| `<skills_root>/npu-model-tuning/scripts/harvest_experience.py` | R5：读取经验候选，去重后沉淀并生成 `experience_harvest.json` | `--out-dir <dir>`, `--candidates <json>`, `--store <dir>` |
 
 调用示例（`run_script` 或终端执行）：
 ```bash

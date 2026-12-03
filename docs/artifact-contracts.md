@@ -40,7 +40,7 @@
 ├── precision_report.md              # [npu-precision-compare] 精度对比结论与逐层定位可读报告
 ├── stack_verification.md            # [SOP P7] Patch 栈集成验证与全栈复测可读报告
 ├── patches/                         # [SOP P7/P8] 001-*.patch、all.patch、index.json、stack_verify.json
-├── agent/                           # [SOP] plan.md、state.json、experience_recall.json、input_check.json、input_request.md
+├── agent/                           # [SOP] plan.md、state.json；[所有任务] route.json、experience_recall.json、input_check.json、input_request.md、result_summary.md、experience_candidates.json、experience_harvest.json
 ├── final_summary.json               # [SOP P8] 机器可读汇总（与 final_report.md 数字一致）
 └── final_report.md                  # [SOP P8] 固定 8 节交付报告
 ```
@@ -57,7 +57,7 @@
 | `npu-op-optimize` | 代码目录 + 启动脚本 | `<out_dir>/profiling_analysis.md`、`<out_dir>/pipeline_breakdown.md`、`<out_dir>/baseline.json` | `<out_dir>/artifacts/fusion_ops.json`、`<out_dir>/artifacts/env.applied.sh`、`<out_dir>/artifacts/optimization_candidates.json`、`<out_dir>/optimization_ledger.md`、`<out_dir>/invasive_candidates.md` |
 | `npu-precision-compare` | 参考输出 vs 候选输出（文件/目录）**或** 两组运行命令 | `<out_dir>/pipeline_breakdown.md` | `<out_dir>/precision_report.md`、`<out_dir>/artifacts/precision/precision_report.json`（及可选逐层 dump） |
 
-> **Step 0 经验召回约定**：所有 5 个子 Skill 均支持在执行前通过 Step 0 检索经验库——在 SOP 模式下直接复用 `<out_dir>/agent/experience_recall.json`；独立调用时自动查询 `$NPU_TUNE_EXPERIENCE_DIR` 或同级 `npu-model-tuning/assets/experience/`，未找到则优雅跳过不阻塞。
+> **Step 0 经验召回约定（强制）**：所有 5 个子 Skill 在执行任何业务动作前都必须完成 Step 0 经验召回——运行 `<skills_root>/npu-model-tuning/scripts/route_task.py --task <task> --out-dir <out_dir>`；该脚本读取 `agent/input_check.json`，按 task 映射检索 `code` / `device` / `optimization` 类经验，并写入 `<out_dir>/agent/experience_recall.json` 与 `agent/route.json`。SOP 模式下上游已召回时直接复用；独立调用同样必须执行，**无命中时写入空数组 `[]` 并标记 `no_match`，不得跳过或静默省略该环节**。
 
 ## 3. 关键 JSON Schema 约定
 
@@ -68,7 +68,7 @@
 - **无打点门槛**：`protocol.probe_enabled` 必须为 `false`，即测量期间未启用 `StageTimer`/profiler；打点拆解记录在 `stage_breakdown`，其 `probe_enabled` 必须为 `true`。
 - **推理模式 (`mode: "inference"`)**：`protocol` 含 `warmup_runs: 1`、`measured_runs: 3`、实际 `denoise_steps`、`jitter_threshold_pct`；`runs` 必须恰好 3 项，每项含 `run`、`e2e_ms`；`baseline` 含 `metric: "e2e_ms"`、`mean_ms`（3 次算术平均）、`min_ms`、`max_ms`、`jitter_pct`、`valid`。
 - **训练模式 (`mode: "training"`)**：`protocol` 含 `total_steps: 20`、`warmup_steps: 10`、`measure_steps: 10`；`step_times` 必须恰好 10 项（step 11–20），每项含 `step`、`time_ms`；`baseline` 含 `metric: "s_per_step"`、`mean_s_per_step`（10 步算术平均）、`min_s_per_step`、`max_s_per_step`、`jitter_pct`、`valid`。
-- **打点拆解**：`stage_breakdown.stages` 至少一项，每项含 `name`、`mean_ms`（可附 `share_pct`、`parent`）；推理重点覆盖 `prompt_encode` / `image_encode` / `dit_denoise` / `vae_decode` 等 pipeline 阶段；训练一级阶段覆盖 `dataloader` / `forward` / `backward` / `optimizer` / `zero_grad`，且 `forward` 必须继续拆出 `forward.text_encode` / `forward.vae_encode`（或 `forward.vae_decode`）/ `forward.dit` / `forward.loss` 等模型组件子阶段（带 `parent: "forward"`，子阶段 `share_pct` 以 `forward` 均值为分母），不能只报 `forward` 总数。
+- **打点拆解**：`stage_breakdown.stages` 至少一项，每项含 `name`、`mean_ms`（可附 `share_pct`、`parent`）；**阶段最小粒度为模型组件维度**。推理覆盖 `preprocess` / `prompt_encode` / `image_encode`（如有）/ `dit_denoise` / `vae_decode` / `postprocess` 等 pipeline 阶段；训练一级阶段覆盖 `dataloader` / `forward` / `backward` / `optimizer` / `scheduler` / `zero_grad`，且 `forward` 必须继续拆出 `forward.text_encode` / `forward.vae_encode`（或 `forward.vae_decode`）/ `forward.dit` / `forward.loss` 等模型组件子阶段（带 `parent: "forward"`，子阶段 `share_pct` 以 `forward` 均值为分母），不能只报 `forward` 总数；不得继续拆组件内部（如 `forward.dit.attention`），更细粒度热点交给 profiling。
 - **有效性门禁**：抖动 `(max - min) / mean * 100% <= jitter_threshold_pct`（默认 10%）；`baseline.valid` 必须为 `true`，否则该性能不能作为基线。`baseline_stats.py` 退出码 0 表示有效。
 - 完整结构与示例见 `skills/npu-baseline-benchmark/references/instrumentation.md`。
 
@@ -91,9 +91,9 @@
 - 与 `pipeline_breakdown.md` 的组件名、阶段名、打点 id 必须一致，`check_pipeline_breakdown.py` 会检查。
 
 ### `pipeline_breakdown.md`
-- 固定五节：启动入口与运行模式、阶段切分表、模型结构与调用映射、Mermaid 调用图与打点位置、未解决项与假设；
-- 阶段表列：`阶段`、`模型/模块`、`源码 file:line`、`输入 → 输出`、`打点位置`、`先验热点`；
-- 映射表列：`组件`、`模型类/函数`、`定义 file:line`、`构造/加载点`、`pipeline 调用点`、`forward 入口`、`关键算子/融合候选`、`证据/置信度`；
+- 固定五节：启动入口与运行模式、阶段切分表、模型结构与调用映射、调用流程图与打点位置、未解决项与假设；第 4 节使用 Markdown 纯文本（`text`）流程图，不使用 Mermaid；
+- 阶段表列：`阶段`、`模型/模块`、`源码 file:line`、`输入 → 输出`、`打点位置`、`先验热点`；阶段切分止于**模型组件维度**（推理 `preprocess` / `prompt_encode` / `image_encode`（如有）/ `dit_denoise` / `vae_decode` / `postprocess`；训练 `dataloader` / `forward` / `backward` / `optimizer` / `scheduler` / `zero_grad`，`forward` 内为 `forward.text_encode` / `forward.vae_encode`（或 `forward.vae_decode`）/ `forward.dit` / `forward.loss` 等模型组件），不继续拆组件内部；
+- 映射表列：`组件`、`模型类/函数`、`定义 file:line`、`构造/加载点`、`pipeline 调用点`、`forward 入口`、`关键算子/融合候选`、`证据/置信度`；关键算子仅作静态定位信息，不参与阶段拆解/计时粒度；
 - 每个阶段必须有 `T<n>` 打点位；`file:line` 必须可回指真实文件与行号，外部包用 `external:<package>==<version>`；
 - 模板：`skills/npu-pipeline-analysis/assets/pipeline-breakdown-template.md`。
 
@@ -133,6 +133,29 @@
 - 新版本同时写入 `input` 块（完整 L1–L4，见 [task-input-contract.md](./task-input-contract.md)）；`goal` 保留兼容。
 - 阶段只允许 `P0`–`P8`；schema 见 `skills/npu-model-tuning/assets/state.schema.json`。
 
+### `agent/route.json`
+- 由 `route_task.py` 生成，记录 R0 任务路由与 R2 经验召回结果；必备字段：`schema_version`、`status`（`ready` / `blocked`）、`task`、`mode`、`out_dir`、`target_skill`、`planned_skills`、`input_check`、`experience_recall`、`next_action`、`generated_at`。
+- `experience_recall` 至少含 `status`（`matched` / `no_match` / `reused` / `blocked`）、`count`、`categories`、`path`。
+- P0 产物校验（`validate_artifacts.py --stage P0`）要求该文件存在且 `status=ready`。
+
+### `agent/experience_recall.json`
+- 顶层必须是数组：命中时为经验条目列表；无命中时为 `[]`。不得缺失该文件。
+
+### `agent/result_summary.md`
+- R4 统一结果摘要，所有 task（含独立调用子 Skill）结束时必须生成；模板见 `skills/npu-model-tuning/assets/result-summary-template.md`。
+- 至少包含：任务与执行范围、R0–R2 门禁结果、经验采用/不采用记录、关键指标、输出件清单、R5 经验回收记录、限制与后续建议。
+
+### `agent/experience_candidates.json`
+- R5 输入：顶层必须是数组；本次执行复盘出的经验候选条目，无经验时写 `[]`（不得缺失或跳过）。
+- add 候选必填 `category`（`optimization`/`device`/`code`）、`title`、`symptom`、`action`；`verified` 条目必须含 `source_run` 与非空 `evidence`。
+- 更新已有经验时写 `update_id`（可附 `result` / `note` / `evidence`），不得用新条目重复沉淀。
+- 完整字段示例见 `skills/npu-model-tuning/assets/experience/README.md`。
+
+### `agent/experience_harvest.json`
+- R5 输出：由 `harvest_experience.py` 生成，记录 `status`（`updated` / `partial` / `no_update`）、`candidates_reviewed`、`added`、`updated`、`skipped`、`store` 与 `generated_at`。
+- `rejected`（全部候选被拒）不是合法终态：必须按提示改用 `update_id` 或补齐证据后重跑。
+- `validate_artifacts.py --stage R5` 会强制校验本文件与 `experience_candidates.json`、`result_summary.md`。
+
 ## 4. 每阶段可读 Markdown 交付清单
 
 每个阶段（含独立调用子 Skill）结束后均须输出一份面向人工审阅的 Markdown 文档（JSON 产物供脚本/下游解析，MD 产物供人工分析与阶段决策）：
@@ -140,7 +163,7 @@
 | 阶段 | 负责 Skill | 人类可读 MD 报告 | 核心阅读内容 |
 | --- | --- | --- | --- |
 | P0 接入建档 | `npu-model-tuning` | `<out_dir>/env_intake_report.md` | 硬件/CANN/torch_npu 环境、卡状态、模型信息、smoke/full 口径、召回经验摘要 |
-| P1 调用链拆解 | `npu-pipeline-analysis` | `<out_dir>/pipeline_breakdown.md` | 启动参数解析、模型结构与算子 `file:line` 映射表、Mermaid 流程图、打点位 |
+| P1 调用链拆解 | `npu-pipeline-analysis` | `<out_dir>/pipeline_breakdown.md` | 启动参数解析、模型结构与算子 `file:line` 映射表、Markdown 调用流程图、打点位 |
 | P2 基线拆解 | `npu-baseline-benchmark` | `<out_dir>/baseline_report.md` | 无打点基线（推理 3 次逐次值 / 训练后 10 步逐 step 值）、平均值与抖动校验、Pipeline 各阶段耗时/占比表 |
 | P4 Profiling 诊断 | `npu-profiling` | `<out_dir>/profiling_analysis.md` | Computing/Communication/Free 分型、Task Type 占比、Top-N 热点与候选优化方向 |
 | P3+P5 优化迭代 | `npu-op-optimize` | `<out_dir>/optimization_ledger.md` + `invasive_candidates.md` + `artifacts/optimization_candidates.json` | 逐点实验台账（收益/精度/状态）、按预期收益降序的侵入性优化决策清单，以及供 P7.5 复核的机器可读候选清单 |
@@ -148,3 +171,5 @@
 | P7 全栈集成 | `npu-model-tuning` | `<out_dir>/stack_verification.md` | 逐个 patch 应用结果、全栈复测对比表、最终精度与开关关闭回归结论 |
 | P7.5 最终复核 | `npu-model-tuning` + `npu-profiling` | `<out_dir>/final_profiling_analysis.md` + `<out_dir>/optimization_verification.md` | baseline→final 瓶颈迁移、逐优化点生效证据与 `failed`/`time_only` 处置结论 |
 | P8 最终交付 | `npu-model-tuning` | `<out_dir>/final_report.md` + `<out_dir>/final_summary.json` | 固定 8 节正式交付报告、机器可读汇总（数字与报告第 7/8 节一致）与复现/回退指南 |
+| R4 结果总结 | 总控或独立调用的子 Skill | `<out_dir>/agent/result_summary.md` | 任务与执行范围、R0–R2 门禁状态、经验采用/不采用、关键指标、输出件清单与限制 |
+| R5 经验回收 | 总控或独立调用的子 Skill | `<out_dir>/agent/result_summary.md`（第 6 节）+ `<out_dir>/agent/experience_harvest.json` | 本次执行经验复盘、新增/更新/跳过记录、经验库落盘位置 |

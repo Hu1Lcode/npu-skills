@@ -1,6 +1,6 @@
 # P1 · 静态分析：调用链拆解与打点位置
 
-目标：从**启动脚本**追到真正执行计算的位置，产出一张可打点的调用链 + **模型结构与调用映射表**，并画出带打点位置的 Mermaid 流程图。这张图和映射表是后续所有打点、profiling 归因、融合算子替换和报告的统一依据。
+目标：从**启动脚本**追到真正执行计算的位置，产出一张可打点的调用链 + **模型结构与调用映射表**，并画出带打点位置的 Markdown 纯文本流程图。这张图和映射表是后续所有打点、profiling 归因、融合算子替换和报告的统一依据。
 
 ## 怎么追踪：四层调用链
 
@@ -23,7 +23,8 @@
 4. **模型实现层**：进入每个模型类/函数的定义，记录：
    - 模型类/函数名与定义 `file:line`、forward 入口 `file:line`；
    - 关键子模块和算子位置：Attention（QKV / softmax / out proj）、Norm（RMSNorm / LayerNorm / Add+Norm）、RoPE、FFN / 激活（SwiGLU / GELU）、VAE 卷积 / 逐元素；
-   - 这些位置就是 P5 融合算子替换和侵入性候选的落点，必须能精确回指。
+   - 这些位置就是 P5 融合算子替换和侵入性候选的落点，必须能精确回指；
+   - **注意**：上述算子位置只用于静态定位与融合算子规划，不参与阶段拆解/计时；阶段拆解的最小粒度是模型组件（text_encoder / DiT / VAE / 前处理 / 后处理；训练加 optimizer / scheduler）。
 5. **切分阶段**：把执行路径切成有序的、可观测的阶段，判定推理还是训练。
    - 推理：拆出整条流水线每一部分及它使用的模型/模块；
    - 训练：拆出一个 step 的各部分。
@@ -46,11 +47,15 @@
 
 | 阶段 | 模型/模块 | 源码 file:line | 输入 → 输出 | 打点位置 | 先验热点 |
 |---|---|---|---|---|---|
-| prompt_encode | text_encoder + tokenizer | `pipeline.py:120` | prompt → embeds | T1: `pipeline.py:118`, T2: `pipeline.py:125` | 低 |
-| image_encode | VAE encoder | `pipeline.py:130` | 参考图 → latent | T3: `pipeline.py:128`, T4: `pipeline.py:136` | 中 |
-| dit_denoise | DiT transformer | `pipeline.py:180` | latent → latent | T5: `pipeline.py:178`, T6: `pipeline.py:238` | 高 |
-| dit_step | DiT 单步循环体 | `pipeline.py:205` | latent + timestep → latent | T7: `pipeline.py:201`, T8: `pipeline.py:218` | 高 |
-| vae_decode | VAE decoder | `pipeline.py:240` | latent → 输出 | T9: `pipeline.py:238`, T10: `pipeline.py:250` | 中 |
+| preprocess | 输入读取 / 解码 / 前处理 | `pipeline.py:95` | 原始输入 → 模型输入 | T0: `pipeline.py:92`, T1: `pipeline.py:98` | 低 |
+| prompt_encode | text_encoder + tokenizer | `pipeline.py:120` | prompt → embeds | T2: `pipeline.py:118`, T3: `pipeline.py:125` | 低 |
+| image_encode | VAE encoder | `pipeline.py:130` | 参考图 → latent | T4: `pipeline.py:128`, T5: `pipeline.py:136` | 中 |
+| dit_denoise | DiT transformer | `pipeline.py:180` | latent → latent | T6: `pipeline.py:178`, T7: `pipeline.py:238` | 高 |
+| dit_step | DiT 单步循环体（`dit_denoise` 子项） | `pipeline.py:205` | latent + timestep → latent | T8: `pipeline.py:201`, T9: `pipeline.py:218` | 高 |
+| vae_decode | VAE decoder | `pipeline.py:240` | latent → 输出 | T10: `pipeline.py:238`, T11: `pipeline.py:250` | 中 |
+| postprocess | 格式转换 / 视频封装 / 保存 | `pipeline.py:260` | 模型输出 → 最终输出 | T12: `pipeline.py:258`, T13: `pipeline.py:270` | 低 |
+
+> 阶段拆解的最小粒度是模型组件维度：`preprocess`（前处理）、`prompt_encode`（text encoder）、`image_encode`（VAE encoder，如有）、`dit_denoise`（DiT）、`vae_decode`（VAE decoder）、`postprocess`（后处理）。不要继续拆组件内部（如 DiT 的 attention / FFN / block、VAE 内部层）；更细粒度热点交给 profiling。
 
 ### 3. 模型结构与调用映射表（必须）
 
@@ -62,33 +67,37 @@
 
 > 这张表是 P4 profiling 热点回查源码、P5 融合算子替换定位 `file:line` 的桥梁；没有它，融合算子候选和侵入性清单只能停在“某阶段”，无法执行和评估精度影响范围。
 
-### 4. Mermaid 流程图（必须标注打点位置）
+### 4. Markdown 流程图（必须标注打点位置）
 
-在报告中用 Mermaid 画调用链，并用 `probe` class 标注打点位置：
+在报告中用 Markdown 纯文本代码块（` ```text `）画调用链，并在每个阶段后标注 `[Tn/Tn+1]` 打点位置；**不要使用 Mermaid**：
 
-```mermaid
-flowchart TD
-    A[启动脚本 run.sh] --> B[python main.py --config ...]
-    B --> C[构建 Pipeline / 加载模型]
-    C --> D["prompt_encode<br/>text_encoder + tokenizer"]
-    D --> E["image_encode<br/>VAE encoder"]
-    E --> F["dit_denoise<br/>DiT × num_steps"]
-    F --> G["vae_decode<br/>VAE decoder"]
-    G --> H[后处理 / 保存输出]
-
-    D -.-> T1((T1/T2))
-    E -.-> T3((T3/T4))
-    F -.-> T5((T5/T6))
-    F -.-> T7((每步 T7/T8))
-    G -.-> T9((T9/T10))
-
-    classDef probe fill:#ffe,stroke:#e90,stroke-width:2px;
-    class T1,T3,T5,T7,T9 probe;
+```text
+启动脚本 run.sh
+        │
+        ▼
+python main.py --config ...
+        │
+        ▼
+prompt_encode  [T1/T2]  text_encoder + tokenizer
+        │
+        ▼
+image_encode  [T3/T4]  VAE encoder
+        │
+        ▼
+dit_denoise  [T5/T6]  DiT × num_steps
+        │
+        ├──▶ dit_step  [T7/T8]  DiT 单步循环体
+        │
+        ▼
+vae_decode  [T9/T10]  VAE decoder
+        │
+        ▼
+后处理 / 保存输出
 ```
 
 > 如果调用链有分支（如 CFG、不同输入路径、条件分支），把分支画出来；计时点放在“每次都会经过的边界”上。循环体（`num_steps`、逐样本 for）要单独标出，因为它常是隐蔽热点。
 >
-> 模型定义层级较深时，拆成两张图：pipeline 调用图（本图）+ 模型 forward 展开图（模型类 → forward → 关键子模块/算子）；报告中两者都保留，后者用于融合算子替换定位。
+> 阶段图只画到模型组件级（text_encoder / DiT / VAE / 前处理 / 后处理）；组件内部的关键算子位置记录在第 3 节映射表中供融合算子替换定位，不再单独展开为阶段图或计时点。
 
 ### 5. 未解决项与假设
 
@@ -100,18 +109,20 @@ flowchart TD
 
 | 阶段 | 包含内容 | 说明 |
 |---|---|---|
+| `preprocess` | 输入读取 / 解码 / tokenizer 前处理 | 前处理阶段；若启动脚本将其计入 E2E，必须单独列出 |
 | `prompt_encode` | tokenizer + text_encoder | prompt / 文本编码，通常每次请求执行一次 |
 | `image_encode` | VAE encoder（参考图/源视频编码） | 图像编辑、图生视频、视频编辑场景有；纯文生图可能没有 |
 | `dit_denoise` | DiT transformer × `num_inference_steps` | 去噪循环，通常是最重阶段；需记录总耗时和 DiT 单步时间（5 步预热后逐 step 采集） |
 | `vae_decode` | VAE decoder | latent → 最终图像/视频帧 |
+| `postprocess` | 格式转换 / 视频封装 / 保存 | 后处理阶段；若计入 E2E 必须单独列出 |
 
-如果模型有额外的音频编码器、视觉编码器（如 VLM 条件编码）、文本/图像交叉注意力预处理，也作为独立阶段列出，不要混进 `prompt_encode`。
+如果模型有额外的音频编码器、视觉编码器等独立模型组件，也作为独立阶段列出，不要混进 `prompt_encode`；组件内部的子层不再继续拆。
 
 ## 训练模型拆解模板
 
 | # | 阶段 | 说明 |
 |---|---|---|
-| 1 | dataloader / batch fetch | 含数据加载、预处理、H2D 拷贝（常是空泡来源） |
+| 1 | dataloader / batch fetch | 含数据加载、预处理、H2D 拷贝（常是空泡来源）；若前处理独立于 dataloader，可单列 `preprocess` |
 | 2 | forward | 前向总时间（含 loss） |
 | 2.1 | forward.text_encode | text encoder / tokenizer 文本编码 |
 | 2.2 | forward.vae_encode | VAE encoder（forward 内在线编码图像/视频时） |
@@ -120,16 +131,17 @@ flowchart TD
 | 2.5 | forward.loss | loss 计算（如与 DiT 分开） |
 | 3 | backward | 反向 |
 | 4 | optimizer.step() | 更新权重（含梯度累积 / DDP/HCCL 通信） |
-| 5 | zero_grad() | 清零 |
+| 5 | scheduler.step() | 学习率调度等（如框架在 step 内执行） |
+| 6 | zero_grad() | 清零 |
 
-`forward` 必须拆到组件级，不能只留一个总数；`forward.text_encode` / `forward.vae_encode`（或 `forward.vae_decode`）/ `forward.dit` / `forward.loss` 是训练侧主要优化点，也是 P2 打点 `Tn` 的规划依据。若还有条件编码器、投影层、正则分支等，按实际调用链继续列出。
+`forward` 必须拆到模型组件级，不能只留一个总数；`forward.text_encode` / `forward.vae_encode`（或 `forward.vae_decode`）/ `forward.dit` / `forward.loss` 是训练侧主要优化点，也是 P2 打点 `Tn` 的规划依据。**模型组件就是最小粒度，不再向组件内部（DiT 的 attention / FFN / block、VAE 内部层）继续拆**；若还有独立的音频/视觉等条件编码器，按模型组件继续列出。更细粒度的组件内热点交给 `npu-profiling`。
 
 多卡/多进程：标注哪些阶段含通信（DDP all-reduce、HCCL）；把 `torchrun` 启动方式、rank 数、并行策略写进 P0 记录。
 
 ## 注意事项
 
 - 模型定义必须落到类/函数和 `file:line`；只记录 pipeline 阶段或脚本参数不够，P5 的融合算子替换需要这些位置。
-- 拆解要到“可观测的边界”：不必拆到单个算子（那是 profiling 的事），但要能回答“时间花在哪一段、这段用哪个模型”。
+- 拆解要到“可观测的边界”：最小粒度就是模型组件维度（text_encoder / DiT / VAE / 前处理 / 后处理；训练再加 optimizer / scheduler 等），不再拆组件内部子层或单个算子（那是 profiling 的事），但要能回答“时间花在哪一段、这段用哪个模型”。
 - 自研框架（如 cosmos-framework）没有标准 pipeline 类时，从启动脚本的 `main()` 和配置构建处开始追，找到实际执行循环；不要按框架名字猜。
 - 静态分析看不清的地方，用 `torch_npu.profiler` 的 `with_stack=True` 抓一次调用栈来校正；具体步骤见 `runtime-fallback.md`。
 - 记录 batch / seq / dtype / 并行配置，报告和复现都要用。

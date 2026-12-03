@@ -35,14 +35,16 @@ metadata:
 - `<out_dir>/pipeline_breakdown.md`（用于精准定位替换点 `file:line`）；
 - `<out_dir>/baseline.json`（作为同口径性能对比基线）。
 
-- `<out_dir>/agent/experience_recall.json` 或 `$NPU_TUNE_EXPERIENCE_DIR`（可选，独立调用时由 Step 0 召回 `optimization`/`device` 类调优经验）。
+- `<out_dir>/agent/experience_recall.json`：Step 0 / R2 强制召回的 `optimization` / `device` 类调优经验（无命中为空数组 `[]`）。
 
 ### Standardized Outputs
 - `<out_dir>/artifacts/fusion_ops.json`：当前环境实际导出的 `npu_*` 融合算子清单（含签名与说明）；
 - `<out_dir>/artifacts/env.applied.sh`：已固化的环境变量脚本（可 `source`）；
 - `<out_dir>/artifacts/optimization_candidates.json`：机器可读优化候选清单（`non_invasive` 项含 `experiment_spec`，`invasive_pending_decision` 项只列不改；schema 见 `docs/artifact-contracts.md`）；
 - `<out_dir>/optimization_ledger.md`：逐点实验台账（含有效固化、负收益/精度失败回滚、待决策三态记录）；
-- `<out_dir>/invasive_candidates.md`：按预期收益降序排列的侵入性优化候选清单（基于 `assets/invasive-candidates-template.md`）。
+- `<out_dir>/invasive_candidates.md`：按预期收益降序排列的侵入性优化候选清单（基于 `assets/invasive-candidates-template.md`）；
+- `<out_dir>/agent/result_summary.md`：R4 统一结果摘要（模板见 `<skills_root>/npu-model-tuning/assets/result-summary-template.md`）；
+- `<out_dir>/agent/experience_candidates.json`、`<out_dir>/agent/experience_harvest.json`：R5 经验回收候选与沉淀结果（无经验时候选为 `[]`）。
 
 ## Instructions
 
@@ -52,7 +54,9 @@ metadata:
 - 迭代与台账：`references/optimization-loop.md`
 - 场景候选池：`references/inference-optimization-playbook.md`（推理）或 `references/training-optimization-playbook.md`（训练）
 
-0. **Recall prior experience（Step 0 · 经验召回）**：若上游已生成 `<out_dir>/agent/experience_recall.json` 则直接复用；独立调用时，优先检索 `$NPU_TUNE_EXPERIENCE_DIR` 或同级 `<skills_root>/npu-model-tuning/assets/experience/`（执行 `python <skills_root>/npu-model-tuning/scripts/experience.py search --category optimization --query "<算子/模型/框架>"`），重点参考历史融合算子收益、精度 caveat 与环境变量经验（采用时在台账标注 `experience_id`）；未找到经验库则跳过不阻塞。
+0. **Recall prior experience（Step 0 · 经验召回，强制）**：在任何优化动作之前运行
+   `python <skills_root>/npu-model-tuning/scripts/route_task.py --task op_optimize --out-dir <out_dir> --query "<算子/模型/框架>"`。
+   该脚本读取 `agent/input_check.json`，按 task 映射召回 `optimization` 与 `device` 类历史融合算子收益、精度 caveat 与环境变量经验，写入 `<out_dir>/agent/experience_recall.json` 与 `agent/route.json`；上游已有召回结果时复用（`--force-recall` 可刷新）。无命中时写入空数组 `[]` 并标记 `no_match`，**不得跳过**。采用经验时在台账标注 `experience_id`，并须以实测证据为准。
 1. **扫描本机融合算子能力**：运行 `scripts/scan_fusion_ops.py --detail --json <out_dir>/artifacts/fusion_ops.json`，严禁照抄文档而不校验当前 `torch_npu` 版本导出接口。
 2. **Warm-start 接入与环境变量组**：
    - 检查入口是否已导入 `torch_npu` / `transfer_to_npu`；
@@ -65,12 +69,16 @@ metadata:
 4. **输出优化候选清单（机器可读 + 人类可读）**：
    - 将已实施/待实施的无侵入项与所有侵入性候选同步写入 `<out_dir>/artifacts/optimization_candidates.json`：`non_invasive` 项必须附 `experiment_spec`（patch、command、protocol、repeats、jitter_threshold_pct、precision_threshold），`invasive_pending_decision` 项只列不改；`priority_rank` 唯一且按预期收益升序；
    - 无侵入项穷尽后，将结构改写、并行范式、图模式、量化、Attention Cache / 稀疏注意力、多流预取、VAE patch parallel 等改动按 `assets/invasive-candidates-template.md` 写入 `<out_dir>/invasive_candidates.md`，按预期收益降序交用户决策后再实施；两份清单内容必须一致。
+5. **Summarize（R4 结果摘要）**：写 `<out_dir>/agent/result_summary.md`（模板见 `<skills_root>/npu-model-tuning/assets/result-summary-template.md`），汇总固化/回滚/待决策数量、经验使用情况与输出件路径。
+6. **Harvest experience（R5 经验回收）**：复盘本次执行，把实测有效/负收益/精度失败的优化手法与适用条件写入 `<out_dir>/agent/experience_candidates.json`（成功项附性能与精度证据）；无经验时写 `[]`。运行 `python <skills_root>/npu-model-tuning/scripts/harvest_experience.py --out-dir <out_dir>`，生成 `<out_dir>/agent/experience_harvest.json`（`updated` / `partial` / `no_update`；`rejected` 必须修正后重跑），并把结果补进 `agent/result_summary.md` 第 6 节，不得跳过。
 
 ## Available Scripts
 
 | Script | Purpose | Arguments |
 |---|---|---|
 | `scripts/scan_fusion_ops.py` | 扫描当前 `torch_npu` 实际导出的 `npu_*` 融合算子并按族分组 | `--grep <kw>`, `--detail`, `--json <out>` |
+| `<skills_root>/npu-model-tuning/scripts/route_task.py` | Step 0：读取 `input_check.json` 并强制召回任务相关经验 | `--task op_optimize`, `--out-dir <dir>`, `--query`, `--force-recall` |
+| `<skills_root>/npu-model-tuning/scripts/harvest_experience.py` | R5：读取经验候选，去重后沉淀并生成 `experience_harvest.json` | `--out-dir <dir>`, `--candidates <json>`, `--store <dir>` |
 
 调用示例（`run_script` 或终端执行）：
 ```bash

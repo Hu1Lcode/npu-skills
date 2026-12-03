@@ -22,6 +22,14 @@
                 pred = dit(latents, text_emb)
             with forward_timer.stage("loss"):
                 loss = criterion(pred, batch["target"])
+        with t.stage("backward"):
+            loss.backward()
+        with t.stage("optimizer"):
+            optimizer.step()
+        with t.stage("scheduler"):
+            lr_scheduler.step()
+        with t.stage("zero_grad"):
+            optimizer.zero_grad()
     t.dump("perf_reports/20260101/artifacts/stages.json")
     t.print_table()
 

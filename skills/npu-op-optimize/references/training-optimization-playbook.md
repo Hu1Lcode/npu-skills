@@ -32,10 +32,10 @@
 ## 2. 训练链路与基线口径
 
 - **训练没有 E2E 任务时间指标，只有单步时间**；所有时间拆解都在单步内部完成。
-- 阶段拆分：`dataloader`（含预处理与 H2D）→ `forward`（含 loss）→ `backward` → `optimizer.step()` → `zero_grad()`；多卡时标注 HCCL 所在的阶段。若 step 内实际还包含 text_encoder / VAE / DiT 等模型组件，按 P1 的实际调用链继续拆分子阶段（与推理一样要能看到具体组件，而不是只有一个 `forward` 总数）。
+- 阶段拆分：`dataloader`（含预处理与 H2D）→ `forward`（含 loss）→ `backward` → `optimizer.step()` → `scheduler.step()` → `zero_grad()`；多卡时标注 HCCL 所在的阶段。若 step 内实际还包含 text_encoder / VAE / DiT 等模型组件，按 P1 的实际调用链拆到模型组件级（与推理一样要能看到具体组件，而不是只有一个 `forward` 总数）；模型组件即最小粒度，不再向组件内部（attention / FFN / block）继续拆。
 - **权威指标是日志**：训练框架通常打印 `s/step`、`iter_time`、P50/P99 和吞吐；吞吐 = `global_batch_size / s_per_step`。分段打点只做少量 step 的指示性拆分，不能把分段之和当作 `s/step` 或吞吐。
 - 基线为**无打点**测量：跑 1 个 **20-step** 训练任务，前 10 步 warmup，后 10 步逐 step 记录耗时并取**平均值**作为 `s/step` 基线；打点同步会改变流水行为，不能用于基线数字。
-- **P50/P99/吞吐如需上报，必须来自完整训练任务日志**，不能用少量 step 的打点数据计算；打点用于单步内一级阶段 `dataloader` / `forward` / `backward` / `optimizer` / `zero_grad` 的占比拆解，且 `forward` 必须继续拆出 `forward.text_encode` / `forward.vae_encode`（或 `forward.vae_decode`）/ `forward.dit` / `forward.loss` 等组件耗时——这些组件才是训练侧主要优化点。
+- **P50/P99/吞吐如需上报，必须来自完整训练任务日志**，不能用少量 step 的打点数据计算；打点用于单步内一级阶段 `dataloader` / `forward` / `backward` / `optimizer` / `scheduler` / `zero_grad` 的占比拆解，且 `forward` 必须拆出 `forward.text_encode` / `forward.vae_encode`（或 `forward.vae_decode`）/ `forward.dit` / `forward.loss` 等模型组件耗时——这些组件才是训练侧主要优化点；组件内部不再拆。
 - 口径：基线 20 step（前 10 warmup）；筛选/实验测 10 steps；定稿/上报用原始启动脚本完整流程，性能数字按同口径无打点测量。固定数据、seed、batch、梯度累积和卡数。
 - 每个实验记录：后 10 步 `s/step` 平均值与抖动、显存峰值，以及单步内各阶段耗时（打点拆解，均值/占比）；P50/P99/吞吐可作日志附加指标。
 

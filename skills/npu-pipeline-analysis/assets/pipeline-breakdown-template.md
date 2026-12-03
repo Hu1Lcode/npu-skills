@@ -17,11 +17,14 @@
 
 | 阶段 | 模型/模块 | 源码 file:line | 输入 → 输出 | 打点位置 | 先验热点 |
 |---|---|---|---|---|---|
-| `<prompt_encode>` | `<text_encoder + tokenizer>` | `<file:line>` | `<prompt → embeds>` | `T1: <file:line>, T2: <file:line>` | `<低/中/高>` |
-| `<dit_denoise>` | `<DiT / transformer>` | `<file:line>` | `<latent → latent>` | `T3: <file:line>, T4: <file:line>` | `<高>` |
-| `<vae_decode>` | `<VAE decoder>` | `<file:line>` | `<latent → 输出>` | `T5: <file:line>, T6: <file:line>` | `<中>` |
+| `<preprocess>` | `<输入读取 / 解码 / tokenizer 前处理>` | `<file:line>` | `<原始输入 → 模型输入>` | `T0: <file:line>, T1: <file:line>` | `<低/中>` |
+| `<prompt_encode>` | `<text_encoder + tokenizer>` | `<file:line>` | `<prompt → embeds>` | `T2: <file:line>, T3: <file:line>` | `<低/中/高>` |
+| `<image_encode>` | `<VAE encoder，如有>` | `<file:line>` | `<参考图 → latent>` | `T4: <file:line>, T5: <file:line>` | `<中>` |
+| `<dit_denoise>` | `<DiT / transformer>` | `<file:line>` | `<latent → latent>` | `T6: <file:line>, T7: <file:line>` | `<高>` |
+| `<vae_decode>` | `<VAE decoder>` | `<file:line>` | `<latent → 输出>` | `T8: <file:line>, T9: <file:line>` | `<中>` |
+| `<postprocess>` | `<格式转换 / 视频封装 / 保存>` | `<file:line>` | `<模型输出 → 最终输出>` | `T10: <file:line>, T11: <file:line>` | `<低/中>` |
 
-> 每个阶段必须有一对开始/结束打点。扩散循环要额外拆出 `dit_step` 单步打点（5 步预热后）。训练模式：一级阶段为 `dataloader` / `forward` / `backward` / `optimizer` / `zero_grad`，且 `forward` 必须继续拆出 `forward.text_encode` / `forward.vae_encode`（或 `forward.vae_decode`）/ `forward.dit` / `forward.loss` 等组件子阶段，每行分别标注 `Tn` 打点位。
+> 每个阶段必须有一对开始/结束打点。**阶段最小粒度为模型组件维度**：推理按 `preprocess` / `prompt_encode`（text_encoder）/ `image_encode`（如有）/ `dit_denoise`（DiT）/ `vae_decode`（VAE）/ `postprocess` 拆分；训练一级阶段为 `dataloader` / `forward` / `backward` / `optimizer` / `scheduler` / `zero_grad`，`forward` 只拆到 `forward.text_encode` / `forward.vae_encode`（或 `forward.vae_decode`）/ `forward.dit` / `forward.loss` 等模型组件级，不再向组件内部（DiT 的 attention / FFN / block、VAE 内部层）继续拆。扩散循环可额外记录 `dit_step` 单步子项（5 步预热后）。每行分别标注 `Tn` 打点位。
 
 ## 3. 模型结构与调用映射
 
@@ -31,28 +34,38 @@
 | `<DiT / transformer>` | `<WanTransformer3DModel>` | `<file:line>` | `<file:line>` | `<file:line>` | `<file:line>` | `<Attention / RMSNorm / RoPE / FFN>` | `<source/high>` |
 | `<VAE decoder>` | `<AutoencoderKL>` | `<external:diffusers==0.31.0>` | `<file:line>` | `<file:line>` | `<external:diffusers==0.31.0>` | `<conv / elementwise>` | `<external/medium>` |
 
-> 组件、定义位置、构造点、pipeline 调用点与 forward 入口缺一不可。外部包记录包名与版本，不编造行号。
+> 组件、定义位置、构造点、pipeline 调用点与 forward 入口缺一不可。外部包记录包名与版本，不编造行号。“关键算子/融合候选”列只作静态定位信息（供 P5 融合算子替换），不表示阶段拆解要拆到算子级。
 
-## 4. Mermaid 调用图与打点位置
+## 4. 调用流程图与打点位置
 
-```mermaid
-flowchart TD
-    A[启动脚本] --> B[Python 入口]
-    B --> C[构建 Pipeline / 加载模型]
-    C --> D["prompt_encode<br/>text_encoder + tokenizer"]
-    D --> E["dit_denoise<br/>DiT × num_steps"]
-    E --> F["vae_decode<br/>VAE decoder"]
-    F --> G[后处理 / 保存输出]
+用 Markdown 纯文本代码块（` ```text `）画流程图，不要使用 Mermaid：
 
-    D -.-> T1((T1/T2))
-    E -.-> T3((T3/T4))
-    F -.-> T5((T5/T6))
-
-    classDef probe fill:#ffe,stroke:#e90,stroke-width:2px;
-    class T1,T3,T5 probe;
+```text
+<启动脚本>
+    │
+    ▼
+<Python 入口>
+    │
+    ▼
+preprocess  [T0/T1]  <输入读取 / 解码>
+    │
+    ▼
+prompt_encode  [T2/T3]  <text_encoder + tokenizer>
+    │
+    ▼
+image_encode  [T4/T5]  <VAE encoder，如有>
+    │
+    ▼
+dit_denoise  [T6/T7]  <DiT / transformer × num_steps>
+    │
+    ▼
+vae_decode  [T8/T9]  <VAE decoder>
+    │
+    ▼
+postprocess  [T10/T11]  <格式转换 / 保存>
 ```
 
-> 有分支（CFG、不同输入路径、条件分支）时把分支画出来；计时点放在每次都会经过的边界上。
+> 有分支（CFG、不同输入路径、条件分支）时在图中画出分支；计时点放在每次都会经过的边界上。图中每个阶段后的 `[Tn/Tn+1]` 必须与第 2 节阶段表的打点位一一对应。
 
 ## 5. 未解决项与假设
 

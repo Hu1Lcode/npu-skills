@@ -98,18 +98,19 @@ def train_repo(tmp_path: Path) -> Path:
     return repo
 
 
-def make_report(path: Path, repo: Path, *, mermaid: bool = True,
+def make_report(path: Path, repo: Path, *, flowchart: bool = True,
                 missing_file: bool = False, external_without_version: bool = False) -> None:
     transformer_line = "missing.py:1" if missing_file else "models/transformer.py:1"
     external_pkg = "external:diffusers" if external_without_version else "external:diffusers==0.31.0"
-    mermaid_block = """```mermaid
-flowchart TD
-    A["run_infer.sh<br/>入口"] --> B[demo_pipeline.py]
-    B --> C[DemoPipeline]
-    C -.-> T1((T1/T2))
-    classDef probe fill:#ffe,stroke:#e90,stroke-width:2px;
-    class T1 probe;
-```""" if mermaid else "调用图待补。"
+    flow_block = """```text
+scripts/run_infer.sh
+        │
+        ▼
+demo_pipeline.py · main
+        │
+        ▼
+DemoPipeline  [T1/T2]
+```""" if flowchart else "调用图待补。"
     content = f"""# Demo Pipeline Breakdown
 
 ## 1. 启动入口与运行模式
@@ -139,9 +140,9 @@ flowchart TD
 | transformer | `DemoTransformer` | `{transformer_line}` | `demo_pipeline.py:6` | `demo_pipeline.py:14` | `models/transformer.py:2` | Attention / FFN | source/high |
 | vae | `AutoencoderKL` | `{external_pkg}` | `demo_pipeline.py:7` | `demo_pipeline.py:15` | `{external_pkg}` | conv | external/medium |
 
-## 4. Mermaid 调用图与打点位置
+## 4. 调用流程图与打点位置
 
-{mermaid_block}
+{flow_block}
 
 ## 5. 未解决项与假设
 
@@ -166,7 +167,7 @@ def test_scan_pipeline_inference(demo_repo: Path, tmp_path: Path):
     assert any(item["name"] == "DemoTransformer" for item in payload["candidates"]["components"])
     skeleton = (out_dir / "artifacts" / "pipeline_breakdown.skeleton.md").read_text(encoding="utf-8")
     assert "## 2. 阶段切分表" in skeleton
-    assert "## 4. Mermaid 调用图与打点位置" in skeleton
+    assert "## 4. 调用流程图与打点位置" in skeleton
 
 
 def test_scan_pipeline_suggest_only_does_not_write(demo_repo: Path, tmp_path: Path):
@@ -208,17 +209,37 @@ def test_check_pipeline_breakdown_valid(demo_repo: Path, tmp_path: Path):
     assert payload["stats"]["mapping_rows"] == 3
 
 
-def test_check_pipeline_breakdown_rejects_missing_mermaid_and_bad_file(demo_repo: Path, tmp_path: Path):
+def test_check_pipeline_breakdown_rejects_missing_flowchart_and_bad_file(demo_repo: Path, tmp_path: Path):
     out_dir = tmp_path / "invalid"
-    make_report(out_dir / "pipeline_breakdown.md", demo_repo, mermaid=False, missing_file=True)
+    make_report(out_dir / "pipeline_breakdown.md", demo_repo, flowchart=False, missing_file=True)
     result = run_script(
         PIPELINE_SCRIPTS / "check_pipeline_breakdown.py",
         "--out-dir", str(out_dir), "--repo", str(demo_repo),
     )
     assert result.returncode == 1
     payload = json.loads(result.stdout)
-    assert any("mermaid" in error.lower() for error in payload["errors"])
+    assert any("流程图" in error for error in payload["errors"])
     assert any("不存在的文件" in error for error in payload["errors"])
+
+
+def test_check_pipeline_breakdown_rejects_mermaid(demo_repo: Path, tmp_path: Path):
+    out_dir = tmp_path / "mermaid"
+    make_report(out_dir / "pipeline_breakdown.md", demo_repo)
+    report = out_dir / "pipeline_breakdown.md"
+    text = report.read_text(encoding="utf-8")
+    text = text.replace(
+        "```text\nscripts/run_infer.sh",
+        "```mermaid\nflowchart TD\n    A[scripts/run_infer.sh]",
+    )
+    text = text.replace("DemoPipeline  [T1/T2]\n```", "    A --> B[DemoPipeline]\n```")
+    report.write_text(text, encoding="utf-8")
+    result = run_script(
+        PIPELINE_SCRIPTS / "check_pipeline_breakdown.py",
+        "--out-dir", str(out_dir), "--repo", str(demo_repo),
+    )
+    assert result.returncode == 1
+    payload = json.loads(result.stdout)
+    assert any("Mermaid" in error for error in payload["errors"])
 
 
 def test_check_pipeline_breakdown_strict_external_version(demo_repo: Path, tmp_path: Path):

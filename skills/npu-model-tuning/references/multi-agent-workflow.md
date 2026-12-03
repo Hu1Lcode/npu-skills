@@ -34,6 +34,8 @@
 
 ## 2. 协作主流程
 
+进入多 Agent 协作前，必须先由架构师完成统一入口的 **R0 → R2**：识别 `task` → `check_task_inputs.py` 输入门禁 → `route_task.py` 强制经验召回（写 `agent/route.json` 与 `agent/experience_recall.json`，无命中写 `[]`）。只有 `task=end_to_end` 且 `route.json` 的 `status=ready` 时，才进入下面的 P0–P8 多 Agent 协作。P8 完成后，架构师依次执行 **R4 结果总结** 与 **R5 经验回收**（`harvest_experience.py`），R5 未完成不得宣告任务结束。
+
 ```mermaid
 flowchart TD
     U[用户：目标 / 约束] --> ARCH[架构师（主 Agent）]
@@ -54,7 +56,8 @@ flowchart TD
 
 | 阶段 | 主责 | 说明 |
 |---|---|---|
-| P0 接入/环境/口径 | 架构师（C 可代跑环境检查） | 架构师定目标、口径、验收标准、创建分支 |
+| R0–R2 任务路由/输入门禁/经验召回 | 架构师 | 先识别 task，运行 `check_task_inputs.py` 与 `route_task.py`；`route.json` 的 `status=ready` 后才允许进入 P0 |
+| P0 接入/环境/口径 | 架构师（C 可代跑环境检查） | 架构师定目标、口径、验收标准、创建分支；读取 R2 的 `experience_recall.json` |
 | P1 调用链拆解 | A | 输出 Mermaid + 打点位置表 |
 | P2 无打点基线 + 分段拆解 | A | 先跑无打点基线（推理 1 warmup + 3 次取平均；训练 20 step 后 10 步取平均），再生成 probes.patch 做 pipeline 阶段拆解；C 可提前准备测试输入和参考输出 |
 | P3 Warm-start | B（C 测试） | B 选环境变量组/入口 import，C 按单点测试 |
@@ -64,6 +67,8 @@ flowchart TD
 | P7 复测/精度 | C（B 判定） | C 做最终 paired 复测；B 对照预先阈值判定 |
 | P7.5 最终 profiling 复核 | C 采集 + B 分析（架构师验收） | C 在干净工作区、加载最终环境变量后按 `prof/baseline/manifest.json` 同口径采集 `prof/final/`；B 写 `final_profiling_analysis.md` / `optimization_verification.md`；架构师按硬门禁验收 |
 | P8 报告/Patch | 架构师 | 架构师汇总；git 仓库运行 `make_patches.py`，非 git 仓库收集逐点 diff，写报告 |
+| R4 结果总结 | 架构师 | 汇总目标达成、门禁状态、关键指标、经验采用/不采用、输出件与限制，写 `result_summary.md` |
+| R5 经验回收 | 架构师 | 复盘本次执行并写 `experience_candidates.json`，运行 `harvest_experience.py` 生成 `experience_harvest.json`（`no_update` 也要显式记录） |
 
 ## 3. 交接规范（artifact-first）
 
@@ -75,8 +80,11 @@ flowchart TD
 agent/
 ├── plan.md                  # 架构师的总体计划：目标、指标、验收标准、任务队列
 ├── state.json               # 架构师维护的唯一状态源
-├── experience_recall.json   # P0 召回的匹配经验
-├── experience_harvest.md    # P8 本次新增/更新的经验摘要
+├── route.json               # R0/R2 任务路由与经验召回摘要（status 必须为 ready）
+├── experience_recall.json   # R2 强制召回的匹配经验（无命中为 []）
+├── result_summary.md        # R4 统一结果摘要（所有任务必出）
+├── experience_candidates.json # R5 本次经验候选（无则 []）
+├── experience_harvest.json  # R5 沉淀结果（added / updated / skipped）
 ├── handoff_A.md             # A 的交接摘要
 ├── handoff_B.md             # B 的交接摘要
 ├── handoff_C.md             # C 的交接摘要
@@ -220,10 +228,11 @@ agent/
 
 **职责**
 - 与用户确认目标、指标、精度红线、可改动范围。
-- P0：先执行 `scripts/check_task_inputs.py` 校验 L1–L4（缺失时向用户询问，禁止猜测；`mode` 建议必须经用户确认），再用 `scripts/sop_state.py init` 把输入写入 `state.json` 的 `input` 块；执行 `scripts/experience.py search` 召回经验，写入 `agent/experience_recall.json`；记录 `artifacts/model_info.json`；环境检查、分支创建（非 git 仓库做完整备份）、smoke 验证。
+- 统一入口 R0–R2：先执行 `scripts/check_task_inputs.py` 校验 L1–L4（缺失时向用户询问，禁止猜测；`mode` 建议必须经用户确认），再运行 `scripts/route_task.py --task <task> --out-dir <out_dir>` 完成任务路由与强制经验召回，写入 `agent/route.json` 与 `agent/experience_recall.json`（无命中写 `[]`，不得跳过）；R0–R2 未通过不得进入 P0。
+- P0：在 R0–R2 通过且 `task=end_to_end` 后，用 `scripts/sop_state.py init` 把输入写入 `state.json` 的 `input` 块；读取 R2 已生成的 `agent/experience_recall.json`（不重复召回；若 `model_info.json` 发现新模型/框架关键词可补充并合并）；记录 `artifacts/model_info.json`；环境检查、分支创建（非 git 仓库做完整备份）、smoke 验证。
 - 制定 `plan.md`，定义每个任务的验收标准（在测试前写死）。
 - 按依赖顺序派活；A 先出基线，B 才能分析；B 出实验 spec，C 才能测试。
-- P8：执行 `scripts/experience.py add/update`，把本次的新经验写入对应类别，并回写复用经验的结果。
+- R4–R5：先写 `result_summary.md`；再复盘本次执行写 `agent/experience_candidates.json`（无经验写 `[]`），运行 `scripts/harvest_experience.py --out-dir <out_dir>` 生成 `agent/experience_harvest.json`；`rejected` 必须修正候选后重跑，不得跳过。
 - 每次收到交付物先验收：文件存在、数字成对、口径一致、无打点代码进入最终 patch。
 - **P7.5 硬门禁**：核对 `prof/baseline/` 与 `prof/final/` 的 manifest 同口径（配置、rank、warmup、active/denoise steps）；验收 `final_profiling_analysis.md` 和 `optimization_verification.md`，`failed` 项不得进入最终 patch，`time_only` 必须有 P7 同卡成对性能证据。
 - 维护 `state.json` 和 `optimization_ledger.md`；失败实验也要记。
@@ -241,7 +250,7 @@ agent/
 **任务**
 1. 先读 `references/pipeline-analysis.md`、`references/instrumentation.md`，再读 `agent/experience_recall.json` 中的 `code-reading` 经验，带着这些假设追调用链，并在 handoff 里记录哪些经验有用/不适用。然后从启动脚本追到真实执行路径：先定位 pipeline 类/函数及其 `__call__`/`forward`/`train_step`，再找 pipeline 对每个模型组件（text_encoder / DiT / VAE / 条件编码器）的调用点，最后进入模型定义记录类/forward/关键算子位置。产出 `pipeline_breakdown.md`：调用链表 + **模型结构与调用映射表** + Mermaid 图（标注 T1/T2… 打点位置）。
 2. **先跑无打点基线**：推理执行 1 次 warmup 后连续跑 3 次完整流程，`baseline.json` 的 `runs[]` 记录 3 个 `e2e_ms`，取平均值作为基线；抖动 `(max-min)/mean ≤ 10%` 才有效，否则明确“该性能不能作为基线”并重测。训练跑 1 个 20-step 任务，前 10 步 warmup，`step_times[]` 记录后 10 步逐 step 耗时，取平均值作为 `s_per_step` 基线。基线阶段 `protocol.probe_enabled=false`，禁止启用 `StageTimer`。
-3. 设计打点方案：按 `pipeline_breakdown.md` 的 `Tn` 打点位，扩散模型覆盖 `prompt_encode` / `image_encode` / `dit_denoise` 总时间 / `dit_step` 单步（5 步预热后）/ `vae_decode`；训练覆盖单步内一级 `dataloader` / `forward` / `backward` / `optimizer` / `zero_grad`，并且 **`forward` 必须继续拆出 `forward.text_encode` / `forward.vae_encode`（或 `forward.vae_decode`）/ `forward.dit` / `forward.loss` 等组件子阶段**（这些组件是训练侧主要优化点，不能只报 `forward` 总数；其他条件编码器/投影层按实际调用链继续细分）。生成 `artifacts/probes.patch`（打点代码只在 patch 里，默认关闭）。
+3. 设计打点方案：按 `pipeline_breakdown.md` 的 `Tn` 打点位，**最小粒度为模型组件维度**——扩散模型覆盖 `preprocess` / `prompt_encode` / `image_encode`（如有）/ `dit_denoise` 总时间 / `dit_step` 单步（5 步预热后）/ `vae_decode` / `postprocess`；训练覆盖单步内一级 `dataloader` / `forward` / `backward` / `optimizer` / `scheduler` / `zero_grad`，并且 **`forward` 必须拆出 `forward.text_encode` / `forward.vae_encode`（或 `forward.vae_decode`）/ `forward.dit` / `forward.loss` 等模型组件子阶段**（这些组件是训练侧主要优化点，不能只报 `forward` 总数；独立的音频/视觉等条件编码器按模型组件继续列出，组件内部不再拆）。生成 `artifacts/probes.patch`（打点代码只在 patch 里，默认关闭）。
 4. **再跑打点拆解**：在相同配置下以 `NPU_TUNE_PROBE=1` 运行一轮，阶段均值/占比写入 `baseline.json` 的 `stage_breakdown`；阶段总和不等于无打点 E2E 属正常，报告中说明。用 `scripts/baseline_stats.py` 校验无打点基线的平均值与抖动并留档。
 5. **P2 基线 profile**：在 P3 O2 环境变量组之前，按 P7.5 同口径采集 `prof/baseline/`（`NPU_TUNE_PROBE=0`，Level1 + PipeUtilization，主 rank，同 warmup/active 步数与输入），写 `manifest.json`。这份 profile 只用于最终对照，不作为性能数字。
 6. 写 `agent/handoff_A.md`：关键发现、最重阶段、计时不确定性、模型结构与调用映射的关键条目、baseline/final profile 对照口径和文件路径。
@@ -347,7 +356,7 @@ agent/
      "notes": "3 次测量抖动均 ≤ 1%，同卡同输入"
    }
    ```
-   训练场景：去掉 `e2e_ms_*`，改为 20-step 基线（前 10 步 warmup）后 10 步逐 step `time_ms`、平均值 `mean_s_per_step` 与 `jitter_pct`；`stages` 使用单步内一级 `dataloader / forward / backward / optimizer / zero_grad` 的平均值与占比，并必须包含 `forward` 下的 `forward.text_encode / forward.vae_encode（或 forward.vae_decode）/ forward.dit / forward.loss` 组件子阶段（带 `parent: "forward"`）；精度主判据仍为固定 batch 前向输出的 `cosine ≥ 0.999`，loss/grad norm 辅助记录。训练没有 E2E 时间指标。
+   训练场景：去掉 `e2e_ms_*`，改为 20-step 基线（前 10 步 warmup）后 10 步逐 step `time_ms`、平均值 `mean_s_per_step` 与 `jitter_pct`；`stages` 使用单步内一级 `dataloader / forward / backward / optimizer / scheduler / zero_grad` 的平均值与占比，并必须包含 `forward` 下的 `forward.text_encode / forward.vae_encode（或 forward.vae_decode）/ forward.dit / forward.loss` 模型组件子阶段（带 `parent: "forward"`，组件内部不再拆）；精度主判据仍为固定 batch 前向输出的 `cosine ≥ 0.999`，loss/grad norm 辅助记录。训练没有 E2E 时间指标。
 6. **P7.5 最终 profile 采集**：在 P7 的干净集成分支/工作区（`baseline_commit` + 全部已采纳 patch，内容与最终 `all.patch` 等价）、加载最终环境变量（`artifacts/env.applied.sh`）、空闲卡上，按 `prof/baseline/manifest.json` 的 profiler 配置、rank、warmup、active/denoise steps、输入规格采集 `prof/final/`；`NPU_TUNE_PROBE=0`。该 run 只用于机制证据，不作为最终性能数字。写 `prof/final/manifest.json`，并在 handoff 中给出 baseline/final 同口径核对结果。
 7. 写 `agent/handoff_C.md`：测了什么、原始日志路径、异常、是否达标、final profile 路径与同口径核对。
 

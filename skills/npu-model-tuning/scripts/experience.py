@@ -49,6 +49,15 @@ CATEGORY_ALIASES = {
     "code_reading": "code",
     "code-reading": "code",
 }
+# 任务类型 -> 必查经验类别。统一调用流程 R2 按此映射召回，避免各 Skill 各自决定。
+TASK_CATEGORIES = {
+    "end_to_end": ["code", "device", "optimization"],
+    "pipeline_analysis": ["code"],
+    "baseline_benchmark": ["device"],
+    "profiling": ["device", "optimization"],
+    "op_optimize": ["optimization", "device"],
+    "precision_compare": ["optimization", "device"],
+}
 CONFIDENCES = ("verified", "observed", "hypothesis")
 
 
@@ -266,23 +275,55 @@ def format_entry(entry, index):
     return "\n".join(lines)
 
 
-def cmd_search(args):
-    entries = load_entries(args.store, args.category)
-    terms = [term for term in (args.query or "").split() if term]
+def search_entries(store, categories=None, query=None, model_type=None, framework=None,
+                   tag=None, confidence=None, limit=10, include_all=False):
+    """按多个类别合并检索经验；供 CLI 与统一路由脚本复用。"""
+    if categories is None:
+        categories = list(CATEGORY_FILES)
+    entries = []
+    seen = set()
+    for category in categories:
+        for entry in load_entries(store, category):
+            key = entry.get("id")
+            if key is not None:
+                if key in seen:
+                    continue
+                seen.add(key)
+            entries.append(entry)
+    terms = [term for term in (query or "").split() if term]
     scored = []
     for entry in entries:
-        if args.confidence and entry.get("confidence") not in args.confidence.split(","):
+        if confidence and entry.get("confidence") not in confidence.split(","):
             continue
-        if args.tag:
+        if tag:
             tags = {str(item).lower() for item in entry.get("tags", [])}
-            if not all(tag.strip().lower() in tags for tag in args.tag.split(",")):
+            if not all(item.strip().lower() in tags for item in tag.split(",")):
                 continue
-        score = score_entry(entry, terms, args.model_type, args.framework, query=args.query)
-        if terms and score <= 0 and not args.all:
+        score = score_entry(entry, terms, model_type, framework, query=query)
+        if terms and score <= 0 and not include_all:
             continue
         scored.append((score, entry))
     scored.sort(key=lambda item: (-item[0], str(item[1].get("last_verified", "")), str(item[1].get("title", ""))))
-    results = [entry for _score, entry in scored[: args.limit]]
+    return [entry for _score, entry in scored[:limit]]
+
+
+def cmd_search(args):
+    categories = None
+    if args.task:
+        categories = TASK_CATEGORIES[args.task]
+    if args.category:
+        categories = [args.category]
+    results = search_entries(
+        args.store,
+        categories=categories,
+        query=args.query,
+        model_type=args.model_type,
+        framework=args.framework,
+        tag=args.tag,
+        confidence=args.confidence,
+        limit=args.limit,
+        include_all=args.all,
+    )
     if args.json:
         with open(args.json, "w", encoding="utf-8") as handle:
             json.dump(results, handle, ensure_ascii=False, indent=2)
@@ -428,7 +469,10 @@ def main():
 
     search = subparsers.add_parser("search", help="检索经验")
     search.add_argument("--query", default=None)
-    search.add_argument("--category", choices=list(CATEGORY_FILES), default=None)
+    search.add_argument("--task", choices=list(TASK_CATEGORIES), default=None,
+                        help="按任务类型自动选择经验类别（统一调用流程 R2 推荐用法）")
+    search.add_argument("--category", choices=list(CATEGORY_FILES), default=None,
+                        help="显式限定单个类别；与 --task 同时出现时以本参数为准")
     search.add_argument("--model-type", default=None)
     search.add_argument("--framework", default=None)
     search.add_argument("--tag", default=None, help="逗号分隔，必须全部匹配")

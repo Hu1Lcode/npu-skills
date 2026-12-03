@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""校验 `pipeline_breakdown.md` 的结构、表格、Mermaid、打点位与 file:line。
+"""校验 `pipeline_breakdown.md` 的结构、表格、Markdown 流程图、打点位与 file:line。
 
 用法:
     python check_pipeline_breakdown.py --out-dir <out_dir> --repo /path/to/model
@@ -18,7 +18,7 @@ REQUIRED_SECTIONS = {
     1: ("启动入口",),
     2: ("阶段",),
     3: ("模型结构", "模型定义"),
-    4: ("Mermaid",),
+    4: ("调用图", "流程图", "打点"),
     5: ("未解决", "假设"),
 }
 STAGE_COLUMNS = {
@@ -231,11 +231,25 @@ def check_file_lines(text, repo, errors, warnings):
     return checked
 
 
-def check_mermaid(section_text, errors, warnings):
-    if not re.search(r"```mermaid\s+(flowchart|graph)\b", section_text, flags=re.IGNORECASE):
-        errors.append("第 4 节缺少 ```mermaid flowchart/graph 代码块")
-    if "probe" not in section_text.lower():
-        warnings.append("Mermaid 图未显式标注 probe 样式或打点节点")
+FENCE_RE = re.compile(r"```([^\n`]*)\n(.*?)```", re.DOTALL)
+FLOW_ARROW_RE = re.compile(r"(?:→|->|↓|▼|▲|│|└|├|▶|◀)")
+
+
+def check_flowchart(section_text, errors, warnings):
+    """第 4 节必须是 Markdown 纯文本流程图，不再使用 Mermaid。"""
+    if re.search(r"```mermaid\b", section_text, flags=re.IGNORECASE):
+        errors.append("第 4 节不应使用 Mermaid 代码块，请改用 Markdown 纯文本（```text）流程图")
+    has_flow = False
+    for language, body in FENCE_RE.findall(section_text):
+        if language.strip().lower() == "mermaid":
+            continue
+        if FLOW_ARROW_RE.search(body):
+            has_flow = True
+            break
+    if not has_flow:
+        errors.append("第 4 节缺少 Markdown 纯文本流程图代码块（```text，需包含箭头或连线）")
+    if not PROBE_RE.search(section_text):
+        warnings.append("第 4 节流程图未标注 Tn 打点位置")
 
 
 def check_unresolved(section_text, warnings):
@@ -321,7 +335,7 @@ def main():
                                    "模型结构与调用映射", errors)
         mapping_table, _ = find_table(sections.get(3, {}).get("text", ""), MAPPING_COLUMNS)
         check_mapping_rows(mapping_rows, mapping_table["indices"] if mapping_table else {}, errors)
-        check_mermaid(sections.get(4, {}).get("text", ""), errors, warnings)
+        check_flowchart(sections.get(4, {}).get("text", ""), errors, warnings)
         check_unresolved(sections.get(5, {}).get("text", ""), warnings)
         check_external_refs(text, errors, warnings)
         check_placeholders(text, errors)

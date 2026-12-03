@@ -34,18 +34,22 @@ metadata:
 - `<out_dir>/pipeline_breakdown.md`（逐层排查时快速确定需要挂载 hook 的关键模块）；
 - 自定义精度阈值（默认主判据 `cosine >= 0.999`）。
 
-- `<out_dir>/agent/experience_recall.json` 或 `$NPU_TUNE_EXPERIENCE_DIR`（可选，独立调用时由 Step 0 召回精度坑点与算子 caveat 经验）。
+- `<out_dir>/agent/experience_recall.json`：Step 0 / R2 强制召回的精度坑点与算子 caveat 经验（无命中为空数组 `[]`）。
 
 ### Standardized Outputs
 - `<out_dir>/precision_report.md`：**阶段可读分析报告**（含 PASS/FAIL 结论、对齐条件、cosine/max_abs_diff/rel_l2/PSNR/SSIM 对比表，以及未达标时的逐层偏差轨迹与根因分析）；
 - `<out_dir>/artifacts/precision/precision_report.json`（或用户指定的 `--json` 路径）：结构化指标数据（机器可读）；
-- 逐层排查模式下：首个异常层报告（层名、输入/输出 cosine 与误差变化轨迹）。
+- 逐层排查模式下：首个异常层报告（层名、输入/输出 cosine 与误差变化轨迹）；
+- `<out_dir>/agent/result_summary.md`：R4 统一结果摘要（模板见 `<skills_root>/npu-model-tuning/assets/result-summary-template.md`）；
+- `<out_dir>/agent/experience_candidates.json`、`<out_dir>/agent/experience_harvest.json`：R5 经验回收候选与沉淀结果（无经验时候选为 `[]`）。
 
 ## Instructions
 
 详细精度判据、训练监控口径与逐层 hook 方法请先阅读 `references/precision-validation.md`。
 
-0. **Recall prior experience（Step 0 · 经验召回）**：若上游已生成 `<out_dir>/agent/experience_recall.json` 则直接复用；独立调用时，优先检索 `$NPU_TUNE_EXPERIENCE_DIR` 或同级 `<skills_root>/npu-model-tuning/assets/experience/`（执行 `python <skills_root>/npu-model-tuning/scripts/experience.py search --query "<精度/cosine/融合算子/模型>"`），重点参考历史算子舍入误差、dtype 降级与精度对齐坑点；未找到经验库则跳过不阻塞。
+0. **Recall prior experience（Step 0 · 经验召回，强制）**：在任何精度比对动作之前运行
+   `python <skills_root>/npu-model-tuning/scripts/route_task.py --task precision_compare --out-dir <out_dir> --query "<精度/cosine/融合算子/模型>"`。
+   该脚本读取 `agent/input_check.json`，按 task 映射召回 `optimization` 与 `device` 类历史算子舍入误差、dtype 降级与精度对齐经验，写入 `<out_dir>/agent/experience_recall.json` 与 `agent/route.json`；上游已有召回结果时复用（`--force-recall` 可刷新）。无命中时写入空数组 `[]` 并标记 `no_match`，**不得跳过**。命中条目仅作候选假设，须以当前比对实证为准。
 1. **统一对齐前置条件**：确保 reference 与 candidate 使用**相同随机种子、相同输入样本、相同步数与配置**；训练精度比对使用固定数据 batch。
 2. **执行输出级对比**：
    - 运行 `scripts/compare_outputs.py <ref> <cand> --json <out_json>`；
@@ -56,12 +60,16 @@ metadata:
    - 若 `cosine < 0.999` 或出现明显视觉/数值异常，按 `references/precision-validation.md` 注册 forward hook 导出关键模块输出；
    - 按执行顺序逐层运行 `scripts/compare_outputs.py`，定位首个 `cosine` 显著下跌的层，检查 dtype 转换、融合算子累加精度、mask/layout 差异。
 5. **输出结论**：写入 JSON 数据并生成人类可读的 `<out_dir>/precision_report.md`（含 `PASS`/`FAIL` 结论、指标对比表、训练曲线观察与异常层定位）。
+6. **Summarize（R4 结果摘要）**：写 `<out_dir>/agent/result_summary.md`（模板见 `<skills_root>/npu-model-tuning/assets/result-summary-template.md`），汇总 `cosine`/结论、异常层（如有）、经验使用情况与输出件路径。
+7. **Harvest experience（R5 经验回收）**：复盘本次执行，把可复用的精度坑点、算子 caveat 与逐层定位经验写入 `<out_dir>/agent/experience_candidates.json`；无经验时写 `[]`。运行 `python <skills_root>/npu-model-tuning/scripts/harvest_experience.py --out-dir <out_dir>`，生成 `<out_dir>/agent/experience_harvest.json`（`updated` / `partial` / `no_update`；`rejected` 必须修正后重跑），并把结果补进 `agent/result_summary.md` 第 6 节，不得跳过。
 
 ## Available Scripts
 
 | Script | Purpose | Arguments |
 |---|---|---|
 | `scripts/compare_outputs.py` | 对比张量（`.pt/.pth/.npy`）、图像或视频输出，输出 cosine/误差/PSNR/SSIM | `<ref> <cand>`, `--frames 10`, `--threshold 0.999`, `--json <out>` |
+| `<skills_root>/npu-model-tuning/scripts/route_task.py` | Step 0：读取 `input_check.json` 并强制召回任务相关经验 | `--task precision_compare`, `--out-dir <dir>`, `--query`, `--force-recall` |
+| `<skills_root>/npu-model-tuning/scripts/harvest_experience.py` | R5：读取经验候选，去重后沉淀并生成 `experience_harvest.json` | `--out-dir <dir>`, `--candidates <json>`, `--store <dir>` |
 
 调用示例（`run_script` 或终端执行）：
 ```bash

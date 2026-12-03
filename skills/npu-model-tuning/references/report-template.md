@@ -71,21 +71,23 @@
 
 | 阶段 | 平均时间 (ms) | 占比 (%) | 说明 |
 |---|---|---|---|
+| preprocess | ... | ... | 前处理（输入读取/解码） |
 | prompt_encode | ... | ... | text_encoder |
 | image_encode | ... | ... | VAE encoder（如有） |
 | dit_denoise | ... | ... | DiT 去噪循环总时间 |
 | dit_step | ... | —（dit_denoise 子项） | **单步时间，前 5 步预热后采集** |
 | vae_decode | ... | ... | VAE decoder |
+| postprocess | ... | ... | 后处理/格式转换（如计入 E2E） |
 | **无打点 E2E** | ... | 100 | 单独无打点测量：3 次平均值，抖动 ...% |
 
-> 训练场景：一级阶段行替换为**单步内**的 `dataloader` / `forward` / `backward` / `optimizer` / `zero_grad`，并在 `forward` 下增加 `forward.text_encode` / `forward.vae_encode`（或 `forward.vae_decode`）/ `forward.dit` / `forward.loss` 等组件子行（`share_pct` 以 `forward` 为分母）；多卡时标注 HCCL 所在阶段。训练没有 E2E 行，P50/P99/吞吐以完整训练日志为权威口径。推理不报 P50/P99。
+> 训练场景：一级阶段行替换为**单步内**的 `dataloader` / `forward` / `backward` / `optimizer` / `scheduler` / `zero_grad`，并在 `forward` 下增加 `forward.text_encode` / `forward.vae_encode`（或 `forward.vae_decode`）/ `forward.dit` / `forward.loss` 等模型组件子行（`share_pct` 以 `forward` 为分母）；**模型组件即最小粒度，不拆组件内部（如 DiT 的 attention / FFN / block）**；多卡时标注 HCCL 所在阶段。训练没有 E2E 行，P50/P99/吞吐以完整训练日志为权威口径。推理不报 P50/P99。
 
 - 结论：最重阶段为 <...>，占比 <...>；初步瓶颈判断 <计算 / 搬运 / 通信 / 数据加载>。
 
 ## 5. 调用链分析
 
 - 启动脚本：`<run.sh>` → `<python entry.py ...>`
-- 调用链层级：启动脚本 → pipeline 类/函数（`__call__` / `forward` / `train_step`）→ 各模型组件调用 → 模型定义/forward → 关键算子实现
+- 调用链层级：启动脚本 → pipeline 类/函数（`__call__` / `forward` / `train_step`）→ 各模型组件调用 → 模型定义/forward（关键算子位置仅作静态定位，不参与阶段拆解/计时）
 - 调用链（带源码位置与打点位置）：
 
 ```mermaid
@@ -105,7 +107,7 @@ flowchart TD
     class T1,T3,T5,T7 probe;
 ```
 
-> 训练场景：把 D–G 替换为 `dataloader → forward{text_encode → vae_encode → dit → loss} → backward → optimizer → zero_grad`，`forward` 内必须展开组件子图并在图中标注对应打点位置（多卡标注 HCCL）。
+> 训练场景：把 D–G 替换为 `dataloader → forward{text_encode → vae_encode → dit → loss} → backward → optimizer → scheduler → zero_grad`，`forward` 内展开到模型组件级并在图中标注对应打点位置即可，不继续拆组件内部（多卡标注 HCCL）。
 
 - 模型结构与调用映射（P1 产出，至少覆盖 text_encoder / DiT / VAE / 条件编码器）：
   | 组件 | 模型类/函数 | 定义 file:line | 构造/加载点 | pipeline 调用点 | forward 入口 | 关键算子/融合候选 |
@@ -138,7 +140,7 @@ flowchart TD
   | dit_step | ... | —（子项） | ... | —（子项） | ... |
   | vae_decode | ... | ... | ... | ... | ... |
 
-  > 推理不报 P50/P99；`dit_step` 为 5 步预热后的单步时间。训练场景：一级阶段行替换为**单步内**的 `dataloader` / `forward` / `backward` / `optimizer` / `zero_grad`，`forward` 下必须增加 `forward.text_encode` / `forward.vae_encode`（或 `forward.vae_decode`）/ `forward.dit` / `forward.loss` 等组件子行（`share_pct` 以 `forward` 为分母）；P50/P99/吞吐从完整训练日志取；多卡标注 HCCL 阶段。
+  > 推理不报 P50/P99；`dit_step` 为 5 步预热后的单步时间。训练场景：一级阶段行替换为**单步内**的 `dataloader` / `forward` / `backward` / `optimizer` / `scheduler` / `zero_grad`，`forward` 下增加 `forward.text_encode` / `forward.vae_encode`（或 `forward.vae_decode`）/ `forward.dit` / `forward.loss` 等模型组件子行（`share_pct` 以 `forward` 为分母）；模型组件即最小粒度，不拆组件内部；P50/P99/吞吐从完整训练日志取；多卡标注 HCCL 阶段。
 - **精度影响**：方法 <输出级 cosine / PSNR/SSIM / 逐层 dump>；结果 <具体数值>；结论 <通过（cosine ≥ 0.999）/ 回滚>
 - **Profiling 复核**：预期签名 <应出现/消失的 kernel、Task Type 或指标变化>；P7.5 `prof/final/` 证据 <实际观察>；状态 <verified / mechanism_verified / time_only / failed>
 - **风险与副作用**：<显存增加 / 数值差异 / 版本依赖 / ...>
@@ -204,13 +206,15 @@ flowchart TD
 - 阶段耗时对比（打点开启，基线 vs 优化后，同口径）：
   | 阶段 | 基线平均时间 (ms) | 基线占比 (%) | 优化后平均时间 (ms) | 优化后占比 (%) | 变化 | 占总降幅 |
   |---|---|---|---|---|---|---|
+  | preprocess | ... | ... | ... | ... | -a0% | ... |
   | prompt_encode | ... | ... | ... | ... | -a% | ... |
   | image_encode | ... | ... | ... | ... | -b% | ... |
   | dit_denoise | ... | ... | ... | ... | -c% | ... |
   | dit_step | ... | —（子项） | ... | —（子项） | -c2% | —（子项） |
   | vae_decode | ... | ... | ... | ... | -d% | ... |
+  | postprocess | ... | ... | ... | ... | -e% | ... |
 
-  > 推理不报 P50/P99。训练场景：一级阶段行替换为**单步内**的 `dataloader` / `forward` / `backward` / `optimizer` / `zero_grad`，`forward` 下必须保留 `forward.text_encode` / `forward.vae_encode`（或 `forward.vae_decode`）/ `forward.dit` / `forward.loss` 等组件子行；最终指标以完整训练日志 `s/step`、P50、P99、吞吐为准。
+  > 推理不报 P50/P99。训练场景：一级阶段行替换为**单步内**的 `dataloader` / `forward` / `backward` / `optimizer` / `scheduler` / `zero_grad`，`forward` 下保留 `forward.text_encode` / `forward.vae_encode`（或 `forward.vae_decode`）/ `forward.dit` / `forward.loss` 等模型组件子行；模型组件即最小粒度，不拆组件内部；最终指标以完整训练日志 `s/step`、P50、P99、吞吐为准。
 
 - 结论：<一句话总结>
 - 产物索引：

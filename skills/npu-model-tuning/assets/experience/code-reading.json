@@ -532,5 +532,48 @@
       "success": 0,
       "failed": 0
     }
+  },
+  {
+    "id": "code-20261203-971148",
+    "category": "code",
+    "title": "MiniMind 训练脚本没有 --max_steps：按 batch_size×20 构造样本子集把 1 epoch 限制为 20 step",
+    "symptom": "train_pretrain.py 只按 epoch 循环，缺少 --max_steps 参数，无法直接满足训练基线要求的 20-step 协议。",
+    "action": "从原始 JSONL 取前 batch_size×20 条样本（batch_size=32 → 640 条）生成 pretrain_20step_subset.jsonl，使用 --epochs 1 --data_path subset 运行；不修改 batch、优化器、并行策略与精度配置，并在 baseline.json protocol.subset_note 记录该限制方式。",
+    "evidence": {
+      "source": "/home/wjh/minimind/perf_reports/20261202/baseline.json",
+      "detail": "640 条子集 + batch_size=32 + epochs=1 产生 20 step；后 10 步平均 0.224229 s/step，抖动 3.41%，验证子集方式可复现 20-step 协议。"
+    },
+    "confidence": "verified",
+    "tags": [
+      "minimind",
+      "training-baseline",
+      "20-step",
+      "data-subset"
+    ],
+    "applies_to": {
+      "model_types": [
+        "decoder-only-llm"
+      ],
+      "frameworks": [
+        "PyTorch",
+        "torch_npu"
+      ],
+      "hardware": [
+        "Ascend910"
+      ],
+      "software": {}
+    },
+    "caveats": [
+      "子集只用于性能基线，不代表完整训练收敛行为",
+      "不同 batch_size 需要重新计算子集行数"
+    ],
+    "source_run": "20261202 MiniMind P1+P2 rerun",
+    "created_at": "2026-12-03",
+    "last_verified": "2026-12-03",
+    "usage": {
+      "applied": 0,
+      "success": 0,
+      "failed": 0
+    }
   }
 ]

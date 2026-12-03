@@ -35,7 +35,7 @@ PHASE_LABELS = {
     "P6": "安全实施红线",
     "P7": "全栈集成复测与精度验收",
     "P7.5": "最终全栈 Profiling 复核",
-    "P8": "报告、Patch 与经验沉淀",
+    "P8": "报告与 Patch（经验沉淀在 R5 统一执行）",
 }
 STATE_REQUIRED = {
     "schema_version", "goal", "protocol", "repo", "out_dir",

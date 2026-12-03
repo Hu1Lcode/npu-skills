@@ -205,6 +205,37 @@ def test_validate_baseline_training_contract():
     assert warnings == []
 
 
+def test_validate_baseline_warns_on_subcomponent_stage_granularity():
+    module = load_module(
+        SKILLS / "npu-model-tuning/scripts/validate_artifacts.py",
+        "_test_validate_artifacts_stage_granularity",
+    )
+    errors: list[str] = []
+    warnings: list[str] = []
+    payload = {
+        "schema_version": 1,
+        "mode": "training",
+        "protocol": {"total_steps": 20, "warmup_steps": 10, "measure_steps": 10,
+                     "jitter_threshold_pct": 10, "probe_enabled": False},
+        "step_times": [
+            {"step": step, "time_ms": 2630.0 + step}
+            for step in range(11, 21)
+        ],
+        "baseline": {"metric": "s_per_step", "mean_s_per_step": 2.64,
+                     "min_s_per_step": 2.641, "max_s_per_step": 2.651,
+                     "jitter_pct": 0.38, "valid": True},
+        "stage_breakdown": {"probe_enabled": True,
+                            "stages": [
+                                {"name": "forward", "mean_ms": 1500.0},
+                                {"name": "forward.dit", "parent": "forward", "mean_ms": 1200.0},
+                                {"name": "forward.dit.attention", "parent": "forward.dit", "mean_ms": 800.0},
+                            ]},
+    }
+    module.check_baseline(payload, errors, warnings)
+    assert errors == []
+    assert any("超过模型组件粒度" in warning for warning in warnings)
+
+
 def test_precision_metrics_contract():
     reference = np.array([1.0, 2.0, 3.0], dtype=np.float32)
     candidate = np.array([1.0, 2.0, 2.999], dtype=np.float32)
@@ -323,7 +354,7 @@ def test_experience_store_entries_valid():
             assert entry["confidence"] in {"verified", "observed", "hypothesis"}
             all_ids.add(entry["id"])
             total += 1
-    assert total == 60, f"expected 60 experience entries, found {total}"
+    assert total >= 60, f"expected at least the seeded 60 experience entries, found {total}"
 
 
 def test_experience_script_reads_legacy_jsonl_store(tmp_path: Path):

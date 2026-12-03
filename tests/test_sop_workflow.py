@@ -147,6 +147,16 @@ def _make_p0_out(tmp_path: Path) -> Path:
     init = run_script("sop_state.py", "init", "--out-dir", str(out_dir), "--repo", str(repo))
     assert init.returncode == 0, init.stderr
     _write_json(out_dir / "artifacts" / "env_info.json", {"python": "3.11"})
+    _write_json(out_dir / "agent" / "route.json", {
+        "schema_version": 1,
+        "status": "ready",
+        "task": "end_to_end",
+        "target_skill": "npu-model-tuning",
+        "planned_skills": ["npu-pipeline-analysis", "npu-baseline-benchmark"],
+        "input_check": {"status": "ok"},
+        "experience_recall": {"status": "no_match", "count": 0},
+    })
+    _write_json(out_dir / "agent" / "experience_recall.json", [])
     _write_json(out_dir / "artifacts" / "model_info.json", {
         "model_name": "demo",
         "model_type": "DiT",
@@ -416,6 +426,234 @@ def test_experience_search_relevance_prefers_model_match(tmp_path: Path):
         key=lambda entry: -module.score_entry(entry, terms, "DiT", "diffusers", query="AICPU RMSNorm"),
     )
     assert scored[0]["title"].startswith("DiT AICPU")
+
+
+def test_experience_search_task_mapping_filters_categories(tmp_path: Path):
+    store = tmp_path / "experience"
+    _write_json(store / "device-issues.json", [
+        {
+            "id": "dev-001",
+            "title": "训练基线抖动大",
+            "symptom": "3 次推理抖动超 10%",
+            "action": "检查抢卡与冷启动",
+            "tags": ["抖动", "基线"],
+            "confidence": "observed",
+        },
+    ])
+    _write_json(store / "optimization-methods.json", [
+        {
+            "id": "opt-001",
+            "title": "RMSNorm 融合",
+            "symptom": "AICPU 占比高",
+            "action": "npu_rms_norm",
+            "tags": ["AICPU"],
+            "confidence": "observed",
+        },
+    ])
+    output = tmp_path / "recall.json"
+    result = run_script("experience.py", "search", "--task", "baseline_benchmark",
+                        "--query", "抖动", "--store", str(store), "--json", str(output))
+    assert result.returncode == 0, result.stderr
+    entries = json.loads(output.read_text(encoding="utf-8"))
+    assert entries and all(entry["category"] == "device" for entry in entries)
+
+
+def _make_route_input_check(out_dir: Path, task: str = "baseline_benchmark") -> Path:
+    path = out_dir / "agent" / "input_check.json"
+    _write_json(path, {
+        "schema_version": 1,
+        "task": task,
+        "status": "ok",
+        "requirements": {"L1": ["task", "mode", "out_dir"], "L2": ["repo", "entry", "devices"], "L3": ["metric"], "L4": []},
+        "provided": {
+            "task": task,
+            "mode": "training",
+            "out_dir": str(out_dir),
+            "repo": "/repo/minimind",
+            "entry": "/repo/minimind/scripts/train.sh",
+            "devices": "1",
+            "metric": "s_per_step",
+        },
+        "missing": [],
+        "questions": [],
+        "defaults_applied": {},
+        "errors": [],
+        "generated_at": "2026-12-02T00:00:00+00:00",
+    })
+    return path
+
+
+def test_route_task_requires_input_check_and_writes_recall(tmp_path: Path):
+    out_dir = tmp_path / "out"
+    result = run_script("route_task.py", "--task", "baseline_benchmark", "--out-dir", str(out_dir))
+    assert result.returncode == 1
+    route = json.loads((out_dir / "agent" / "route.json").read_text(encoding="utf-8"))
+    assert route["status"] == "blocked"
+
+    _make_route_input_check(out_dir)
+    store = tmp_path / "experience"
+    _write_json(store / "device-issues.json", [
+        {
+            "id": "dev-002",
+            "title": "训练 20 step 基线抖动",
+            "symptom": "后 10 步耗时波动大",
+            "action": "确认卡空闲并固定输入",
+            "tags": ["训练", "抖动"],
+            "confidence": "observed",
+        },
+    ])
+    result = run_script("route_task.py", "--task", "baseline_benchmark",
+                        "--out-dir", str(out_dir), "--store", str(store), "--query", "抖动")
+    assert result.returncode == 0, result.stderr
+    route = json.loads((out_dir / "agent" / "route.json").read_text(encoding="utf-8"))
+    assert route["status"] == "ready"
+    assert route["target_skill"] == "npu-baseline-benchmark"
+    assert route["experience_recall"]["status"] == "matched"
+    assert route["experience_recall"]["count"] >= 1
+    assert json.loads((out_dir / "agent" / "experience_recall.json").read_text(encoding="utf-8"))
+
+    # 已有召回结果复用，不重复检索
+    reused = run_script("route_task.py", "--task", "baseline_benchmark",
+                        "--out-dir", str(out_dir), "--store", str(store))
+    assert reused.returncode == 0, reused.stderr
+    route = json.loads((out_dir / "agent" / "route.json").read_text(encoding="utf-8"))
+    assert route["experience_recall"]["status"] == "reused"
+
+
+def test_route_task_merges_categories_for_planned_skills(tmp_path: Path):
+    """局部组合必须按 planned_skills 合并经验类别（device + code）。"""
+    out_dir = tmp_path / "out"
+    _make_route_input_check(out_dir)
+    store = tmp_path / "experience"
+    _write_json(store / "code-reading.json", [
+        {
+            "id": "code-001",
+            "title": "Pipeline 入口定位",
+            "symptom": "找不到调用链",
+            "action": "从启动脚本逐层追踪",
+            "tags": ["调用链"],
+            "confidence": "observed",
+        },
+    ])
+    _write_json(store / "device-issues.json", [
+        {
+            "id": "dev-003",
+            "title": "训练基线卡抖动",
+            "symptom": "耗时波动",
+            "action": "固定卡并保持输入一致",
+            "tags": ["抖动"],
+            "confidence": "observed",
+        },
+    ])
+    result = run_script("route_task.py", "--task", "baseline_benchmark",
+                        "--out-dir", str(out_dir), "--store", str(store),
+                        "--planned-skill", "npu-pipeline-analysis",
+                        "--planned-skill", "npu-baseline-benchmark",
+                        "--query", "调用链 抖动")
+    assert result.returncode == 0, result.stderr
+    route = json.loads((out_dir / "agent" / "route.json").read_text(encoding="utf-8"))
+    assert route["planned_skills"] == ["npu-pipeline-analysis", "npu-baseline-benchmark"]
+    assert route["experience_recall"]["categories"] == ["device", "code"]
+    recalled = json.loads((out_dir / "agent" / "experience_recall.json").read_text(encoding="utf-8"))
+    assert {"dev-003", "code-001"} <= {entry["id"] for entry in recalled}
+
+
+# ---------------------------------------------------------------------------
+# harvest_experience.py / R5
+# ---------------------------------------------------------------------------
+
+def test_harvest_experience_no_candidates_records_no_update(tmp_path: Path):
+    out_dir = tmp_path / "out"
+    (out_dir / "agent").mkdir(parents=True)
+    (out_dir / "agent" / "experience_candidates.json").write_text("[]", encoding="utf-8")
+    result = run_script("harvest_experience.py", "--out-dir", str(out_dir),
+                        "--store", str(tmp_path / "store"))
+    assert result.returncode == 0, result.stderr
+    report = json.loads((out_dir / "agent" / "experience_harvest.json").read_text(encoding="utf-8"))
+    assert report["status"] == "no_update"
+    assert report["candidates_reviewed"] == 0
+    assert report["added"] == [] and report["updated"] == []
+
+
+def test_harvest_experience_adds_dedupes_and_updates(tmp_path: Path):
+    out_dir = tmp_path / "out"
+    (out_dir / "agent").mkdir(parents=True)
+    store = tmp_path / "store"
+    candidate = {
+        "category": "optimization",
+        "title": "RMSNorm 融合算子替换",
+        "symptom": "AICPU RMSNorm 占比高",
+        "action": "使用 npu_rms_norm 替换小算子链",
+        "confidence": "observed",
+        "tags": ["RMSNorm", "AICPU"],
+        "evidence": {"gain": "5.2%"},
+        "source_run": "perf_reports/20261202",
+    }
+    candidates_path = out_dir / "agent" / "experience_candidates.json"
+    candidates_path.write_text(json.dumps([candidate], ensure_ascii=False), encoding="utf-8")
+    result = run_script("harvest_experience.py", "--out-dir", str(out_dir), "--store", str(store))
+    assert result.returncode == 0, result.stderr
+    report = json.loads((out_dir / "agent" / "experience_harvest.json").read_text(encoding="utf-8"))
+    assert report["status"] == "updated"
+    assert len(report["added"]) == 1
+    entry_id = report["added"][0]["id"]
+
+    # 重复候选（未给 update_id）必须拒绝新增
+    candidates_path.write_text(json.dumps([candidate], ensure_ascii=False), encoding="utf-8")
+    duplicate = run_script("harvest_experience.py", "--out-dir", str(out_dir), "--store", str(store))
+    assert duplicate.returncode == 3
+    report = json.loads((out_dir / "agent" / "experience_harvest.json").read_text(encoding="utf-8"))
+    assert report["status"] == "rejected"
+    assert "update_id" in report["skipped"][0]["reason"]
+
+    # 指定 update_id 时记录使用结果，不新增
+    candidates_path.write_text(json.dumps([{
+        "update_id": entry_id,
+        "result": "success",
+        "note": "在 MiniMind 上复现",
+        "evidence": {"gain": "5.1%"},
+    }], ensure_ascii=False), encoding="utf-8")
+    updated = run_script("harvest_experience.py", "--out-dir", str(out_dir), "--store", str(store))
+    assert updated.returncode == 0, updated.stderr
+    report = json.loads((out_dir / "agent" / "experience_harvest.json").read_text(encoding="utf-8"))
+    assert report["status"] == "updated"
+    assert len(report["updated"]) == 1
+    entries = json.loads((store / "optimization-methods.json").read_text(encoding="utf-8"))
+    assert entries[0]["usage"] == {"applied": 1, "success": 1, "failed": 0}
+
+
+def test_harvest_experience_rejects_verified_without_evidence(tmp_path: Path):
+    out_dir = tmp_path / "out"
+    (out_dir / "agent").mkdir(parents=True)
+    (out_dir / "agent" / "experience_candidates.json").write_text(json.dumps([{
+        "category": "device",
+        "title": "HCCL 挂起",
+        "symptom": "多卡训练卡住",
+        "action": "检查网卡配置",
+        "confidence": "verified",
+    }], ensure_ascii=False), encoding="utf-8")
+    result = run_script("harvest_experience.py", "--out-dir", str(out_dir),
+                        "--store", str(tmp_path / "store"))
+    assert result.returncode == 3
+    report = json.loads((out_dir / "agent" / "experience_harvest.json").read_text(encoding="utf-8"))
+    assert report["status"] == "rejected"
+    assert "source_run" in report["skipped"][0]["reason"]
+
+
+def test_validate_artifacts_r5_requires_harvest_report(tmp_path: Path):
+    out_dir = tmp_path / "out"
+    (out_dir / "agent").mkdir(parents=True)
+    (out_dir / "agent" / "result_summary.md").write_text("# 结果摘要\n", encoding="utf-8")
+    (out_dir / "agent" / "experience_candidates.json").write_text("[]", encoding="utf-8")
+    missing = run_script("validate_artifacts.py", "--out-dir", str(out_dir), "--stage", "R5")
+    assert missing.returncode == 1
+    assert "experience_harvest.json" in missing.stdout
+
+    harvested = run_script("harvest_experience.py", "--out-dir", str(out_dir),
+                           "--store", str(tmp_path / "store"))
+    assert harvested.returncode == 0, harvested.stderr
+    passed = run_script("validate_artifacts.py", "--out-dir", str(out_dir), "--stage", "R5")
+    assert passed.returncode == 0, passed.stdout
 
 
 # ---------------------------------------------------------------------------

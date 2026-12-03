@@ -4,6 +4,7 @@
 用法:
     python validate_artifacts.py --out-dir perf_reports/20260101 --stage P0
     python validate_artifacts.py --out-dir perf_reports/20260101 --stage P7.5
+    python validate_artifacts.py --out-dir perf_reports/20260101 --stage R5
     python validate_artifacts.py --out-dir perf_reports/20260101 --stage all --json artifacts/validation.json
 
 退出码: 0=通过, 1=有错误。`--strict` 会把 warning 也视为失败。
@@ -26,6 +27,7 @@ PIPELINE_CHECK = os.path.join(
 )
 
 VERIFICATION_STATUSES = {"verified", "mechanism_verified", "time_only", "failed"}
+HARVEST_STATUSES = {"updated", "partial", "no_update"}
 BASELINE_MODES = {"inference", "training"}
 CANDIDATE_CATEGORIES = {"non_invasive", "invasive_pending_decision"}
 INTRUSION_LEVELS = {"none", "low", "medium", "high"}
@@ -183,6 +185,16 @@ def check_baseline(payload, errors, warnings):
                 "训练 baseline.json stage_breakdown 未包含 forward.* 组件子阶段"
                 "（forward.text_encode / forward.vae_encode 或 forward.vae_decode / "
                 "forward.dit / forward.loss），无法定位训练主要优化点"
+            )
+        deep = [
+            name
+            for name in names
+            if isinstance(name, str) and name.startswith("forward.") and name.count(".") > 1
+        ]
+        if deep:
+            warnings.append(
+                "训练 baseline.json stage_breakdown 超过模型组件粒度："
+                f"{', '.join(deep)}；组件内部（attention / FFN / block）请交给 profiling"
             )
 
 
@@ -343,13 +355,56 @@ def run_pipeline_check(out_dir, repo, errors, warnings):
 
 
 def check_stage(out_dir, stage, errors, warnings, repo=None):
+    if stage == "R5":
+        for relative in ("agent/result_summary.md", "agent/experience_candidates.json",
+                         "agent/experience_harvest.json"):
+            require_file(out_dir, relative, errors)
+        candidates = load_json(os.path.join(out_dir, "agent", "experience_candidates.json"),
+                               errors, warnings, "experience_candidates.json")
+        if candidates is not None and not isinstance(candidates, list):
+            errors.append("experience_candidates.json 顶层必须是数组（无经验写 []）")
+        harvest = load_json(os.path.join(out_dir, "agent", "experience_harvest.json"),
+                            errors, warnings, "experience_harvest.json")
+        if isinstance(harvest, dict):
+            require_keys(harvest, {"schema_version", "status", "candidates_reviewed",
+                                   "added", "updated", "skipped"},
+                         "experience_harvest.json", errors)
+            status = harvest.get("status")
+            if status not in HARVEST_STATUSES:
+                errors.append(f"experience_harvest.json status={status!r} 非法"
+                              f"（允许 {sorted(HARVEST_STATUSES)}；rejected 需修正候选后重跑）")
+            for key in ("added", "updated", "skipped"):
+                if key in harvest and not isinstance(harvest.get(key), list):
+                    errors.append(f"experience_harvest.json {key} 必须是数组")
+            if status in ("updated", "partial") and not (harvest.get("added") or harvest.get("updated")):
+                errors.append("experience_harvest.json 标记 updated/partial 但 added/updated 均为空")
+            reviewed = harvest.get("candidates_reviewed")
+            if not isinstance(reviewed, int) or isinstance(reviewed, bool):
+                errors.append("experience_harvest.json candidates_reviewed 必须是整数")
+            elif status == "no_update" and reviewed > 0:
+                errors.append("experience_harvest.json 标记 no_update 但 candidates_reviewed > 0")
+            if harvest.get("skipped"):
+                warnings.append(f"experience_harvest.json 有 {len(harvest['skipped'])} 条候选被跳过，请复核")
+        return
     if stage == "P0":
-        for relative in ("agent/plan.md", "agent/state.json", "artifacts/env_info.json",
+        for relative in ("agent/plan.md", "agent/state.json", "agent/route.json",
+                         "agent/experience_recall.json", "artifacts/env_info.json",
                          "artifacts/model_info.json", "env_intake_report.md"):
             require_file(out_dir, relative, errors)
         state = load_json(os.path.join(out_dir, "agent/state.json"), errors, warnings, "state.json")
         if isinstance(state, dict):
             errors.extend(validate_state(state))
+        route = load_json(os.path.join(out_dir, "agent", "route.json"), errors, warnings, "route.json")
+        if isinstance(route, dict):
+            require_keys(route, {"schema_version", "status", "task", "target_skill",
+                                 "planned_skills", "input_check", "experience_recall"},
+                         "route.json", errors)
+            if route.get("status") != "ready":
+                errors.append("route.json status != ready：任务路由/输入门禁未通过")
+        recall = load_json(os.path.join(out_dir, "agent", "experience_recall.json"),
+                           errors, warnings, "experience_recall.json")
+        if recall is not None and not isinstance(recall, list):
+            errors.append("experience_recall.json 顶层必须是数组（无命中写 []）")
         model = load_json(os.path.join(out_dir, "artifacts/model_info.json"), errors, warnings, "model_info.json")
         if isinstance(model, dict):
             require_keys(model, {"model_name", "model_type", "framework", "structure",
@@ -448,12 +503,12 @@ def check_stage(out_dir, stage, errors, warnings, repo=None):
 def main():
     parser = argparse.ArgumentParser(description="按阶段校验 SOP 产物")
     parser.add_argument("--out-dir", required=True)
-    parser.add_argument("--stage", choices=PHASES + ["all"], default="all")
+    parser.add_argument("--stage", choices=PHASES + ["R5", "all"], default="all")
     parser.add_argument("--json", default=None, help="结果写入 JSON")
     parser.add_argument("--strict", action="store_true", help="warning 也视为失败")
     args = parser.parse_args()
 
-    stages = PHASES if args.stage == "all" else [args.stage]
+    stages = (PHASES + ["R5"]) if args.stage == "all" else [args.stage]
     errors = []
     warnings = []
     repo = None
