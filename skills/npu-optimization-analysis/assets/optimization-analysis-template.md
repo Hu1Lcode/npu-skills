@@ -20,7 +20,7 @@
 | 1 | OA-01 | both | `<...>` | env/fusion/... | `<stage>` / `<component>` | `<a>% ~ <b>%` | profiling_share_x_elimination | high/medium/low | none/low/medium/high | low/medium/high |
 | 2 | OA-02 | code_logic | ... | ... | ... | 待测量 | pending_measurement | ... | ... | ... |
 
-> `来源` 只能写 `both` / `code_logic` / `profiling`；`待测量` 项必须排在所有已量化项之后。
+> `来源` 只能写 `both` / `code_logic` / `profiling`；`待测量` 项必须排在所有已量化项之后。环境变量组作为 P5 Warm-start 基础项时，在 JSON item 标 `warmstart=true`，P5 先成组测量、不参与后续 `priority_rank` 排队。
 
 ## 3. 逐项依据
 

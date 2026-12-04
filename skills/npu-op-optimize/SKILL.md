@@ -65,7 +65,7 @@ metadata:
 1. **执行前门禁（P3/P4 → P5 接口）**：读取 `<out_dir>/artifacts/slo_feasibility.json` 与 `<out_dir>/artifacts/optimization_analysis.json`；`verdict.state=infeasible` / `undetermined` 时停止并回告用户；`marginal` 时读取 `<out_dir>/agent/slo_decision.json`，仅 `status=approved` 才继续；`optimization_analysis.json` 的 `items[]` 作为实验队列与收益预期来源。`do_not_pursue[]` 一律不执行；`analysis_track=code_logic` 且 `gain_basis=pending_measurement` 的项同样进入 P5 实验队列（很多冗余操作仅靠代码审查即可发现），按 `measurement_plan` 验证，未验证前不得计入固化收益；代码逻辑类侵入性改动（改结构/并行范式/精度相关）只进入 P5b `invasive_candidates.md` 决策清单，不自动实施。
 2. **扫描本机融合算子能力**：运行 `scripts/scan_fusion_ops.py --detail --json <out_dir>/artifacts/fusion_ops.json`，严禁照抄文档而不校验当前 `torch_npu` 版本导出接口。
 3. **建立多 Agent 实验队列（一项实验 = 一个 Agent = 一个变量）**：
-   - 按 `optimization_analysis.json` 的 `priority_rank` 为每个 `items[]` 建立独立实验；Warm-start 接入与环境变量组作为一个优化点成组实验，融合算子逐个替换；
+   - 按 `optimization_analysis.json` 的 `priority_rank` 为每个 `items[]` 建立独立实验；`warmstart=true` 的环境变量组作为 P5 前置基础项先成组实验，不参与后续 `priority_rank` 排队，融合算子逐个替换；
    - 每个实验 Agent 使用独立 worktree/代码副本与独立日志目录，禁止多个优化点混在同一轮；实验必须从**当前固化基线**出发；
    - 为每个实验写入 `experiment_spec`：改动点 `file:line`、patch、命令、性能协议（推理 1 warmup + 3 次测量；训练 20 step 前 10 warmup 后 10 步）、重复次数、抖动阈值（默认 10%）、精度阈值（默认 `cosine >= 0.999`）、回退方式。
 4. **逐项执行实验并返回小报告**：
