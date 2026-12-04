@@ -1,0 +1,251 @@
+#!/usr/bin/env python3
+"""P4 实验复核：对照 optimization_analysis.json 逐项审阅 P5 experiment_reports.json。
+
+用法:
+    python review_experiment_reports.py --out-dir <out_dir> [--json <out>]
+
+输出:
+    <out_dir>/artifacts/experiment_review.json
+    <out_dir>/experiment_review.md
+
+退出码: 0=生成成功, 1=输入缺失或无法解析。
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+from datetime import datetime, timezone
+
+
+def load_json(path):
+    with open(path, "r", encoding="utf-8") as handle:
+        return json.load(handle)
+
+
+def number(value):
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def fmt_gain(value):
+    return "待测量" if value is None else f"{value}%"
+
+
+def fmt_expected(value):
+    if isinstance(value, list) and len(value) == 2:
+        return f"{value[0]}% ~ {value[1]}%"
+    return "待测量"
+
+
+def review_one(item, report):
+    item_id = item.get("id")
+    expected = item.get("expected_gain_pct")
+    review = {
+        "id": item_id,
+        "name": item.get("name"),
+        "report_status": None,
+        "expected_gain_pct": expected,
+        "actual_gain_pct": None,
+        "precision_passed": False,
+        "verdict": "retry",
+        "reason": "",
+        "next_action": "",
+    }
+    if not isinstance(report, dict):
+        review["reason"] = "未找到该优化点的实验报告，需返回 P5 补实验"
+        review["next_action"] = "retry"
+        return review
+
+    status = report.get("status")
+    review["report_status"] = status
+    if status == "blocked":
+        review["verdict"] = "replan"
+        review["reason"] = f"实验被阻塞：{report.get('failure_reason') or '未说明原因'}；原方案不可行或依赖不满足"
+        review["next_action"] = "replan"
+        return review
+    if status == "failed":
+        review["verdict"] = "retry"
+        review["reason"] = f"实验失败：{report.get('failure_reason') or '未说明原因'}；返回 P5 修正实现或换方案再测"
+        review["next_action"] = "retry"
+        return review
+
+    performance = report.get("performance") if isinstance(report.get("performance"), dict) else {}
+    precision = report.get("precision") if isinstance(report.get("precision"), dict) else {}
+    actual = performance.get("gain_pct")
+    review["actual_gain_pct"] = actual
+    review["precision_passed"] = precision.get("passed") is True
+
+    jitter = performance.get("jitter_pct")
+    jitter_threshold = performance.get("jitter_threshold_pct")
+    if number(jitter) and number(jitter_threshold) and jitter > jitter_threshold:
+        review["verdict"] = "retry"
+        review["reason"] = f"实验抖动 {jitter}% 超过阈值 {jitter_threshold}%，测量无效，需重测"
+        review["next_action"] = "retry"
+        return review
+    if precision.get("checked") is not True:
+        review["verdict"] = "retry"
+        review["reason"] = "实验未执行精度验证，不能判定通过"
+        review["next_action"] = "retry"
+        return review
+    if precision.get("passed") is not True:
+        review["verdict"] = "rollback"
+        review["reason"] = "精度未通过门禁，必须回滚"
+        review["next_action"] = "rollback"
+        return review
+    if not number(actual):
+        review["verdict"] = "retry"
+        review["reason"] = "报告缺少有效实际收益数值，需补测"
+        review["next_action"] = "retry"
+        return review
+    if actual < 0:
+        review["verdict"] = "rollback"
+        review["reason"] = f"实际收益 {actual}% 为负，回滚该改动"
+        review["next_action"] = "rollback"
+        return review
+    if performance.get("significant") is not True:
+        review["verdict"] = "retry"
+        review["reason"] = f"实际收益 {actual}% 未超过噪声/显著性门槛，需扩大样本重测"
+        review["next_action"] = "retry"
+        return review
+
+    if isinstance(expected, list) and len(expected) == 2 and number(expected[0]):
+        lower = expected[0]
+        if actual >= lower:
+            review["verdict"] = "accept"
+            review["reason"] = f"实际收益 {actual}% 达到预期下限 {lower}%，精度通过"
+            review["next_action"] = "accept"
+        else:
+            review["verdict"] = "retry"
+            review["reason"] = f"实际收益 {actual}% 低于预期下限 {lower}%，但为正收益，可调整方案再测"
+            review["next_action"] = "retry"
+    else:
+        review["verdict"] = "accept"
+        review["reason"] = f"待测量项实测收益 {actual}% 为正、显著且精度通过，可进入固化复核"
+        review["next_action"] = "accept"
+    return review
+
+
+def write_markdown(path, payload):
+    reviews = payload["reviews"]
+    summary = payload["summary"]
+    lines = [
+        "# P4 · 实验复核报告（`experiment_review.md`）",
+        "",
+        "> P4 消费 P5 的逐项实验小报告，对照 `optimization_analysis.json` 判断是否符合预期。",
+        "> P4 只复核，不重跑实验、不修改 P5 报告。机器可读结果见 `artifacts/experiment_review.json`。",
+        "",
+        "## 1. 复核口径与输入",
+        "",
+        f"- 运行模式：`{payload['mode']}`",
+        "- 优化点清单：`artifacts/optimization_analysis.json`",
+        f"- 实验报告：`artifacts/experiment_reports.json`（`{summary['total']}` 份）",
+        f"- 复核时间：`{payload['generated_at']}`",
+        "- 判定口径：实际收益 ≥ 预期下限且精度通过 → `accept`；0 ≤ 实际收益 < 预期下限 → `retry`；实际收益 < 0 或精度失败 → `rollback`；报告缺失/阻塞/方案不可行 → `replan`",
+        "",
+        "## 2. 逐项复核结论",
+        "",
+        "| 优化点 | 实验状态 | 预期收益 | 实际收益 | 精度 | 复核结论 | 理由 |",
+        "|---|---|---|---:|---:|---|---|---|",
+    ]
+    for item in reviews:
+        precision = "pass" if item["precision_passed"] else "fail/未验证"
+        lines.append(
+            "| `{id}` | {status} | {expected} | {actual} | {precision} | {verdict} | {reason} |".format(
+                id=item["id"],
+                status=item["report_status"] or "missing",
+                expected=fmt_expected(item["expected_gain_pct"]),
+                actual=fmt_gain(item["actual_gain_pct"]),
+                precision=precision,
+                verdict=item["verdict"],
+                reason=item["reason"].replace("|", "\\|"),
+            )
+        )
+    lines += [
+        "",
+        "## 3. 汇总",
+        "",
+        f"- `accept`：{summary['accept']} 项",
+        f"- `retry`：{summary['retry']} 项",
+        f"- `rollback`：{summary['rollback']} 项",
+        f"- `replan`：{summary['replan']} 项",
+        f"- 未产出报告 / 报告状态非 completed：{summary['non_completed']} 项",
+        "",
+        "## 4. 后续动作",
+        "",
+        "- `accept`：进入固化清单，交由 P7 复测/精度确认与 P7.5 复核；",
+        "- `retry`：按修改后的实验方案返回 P5 再测；",
+        "- `rollback`：恢复原实现，记录到 `optimization_ledger.md`；",
+        "- `replan`：回到 P4 优化点分析，修正或替换该优化点。",
+        "",
+    ]
+    with open(path, "w", encoding="utf-8") as handle:
+        handle.write("\n".join(lines))
+
+
+def main():
+    parser = argparse.ArgumentParser(description="P4 实验复核")
+    parser.add_argument("--out-dir", required=True)
+    parser.add_argument("--json", default=None)
+    args = parser.parse_args()
+
+    analysis_path = os.path.join(args.out_dir, "artifacts", "optimization_analysis.json")
+    reports_path = os.path.join(args.out_dir, "artifacts", "experiment_reports.json")
+    errors = []
+    for path in (analysis_path, reports_path):
+        if not os.path.exists(path):
+            errors.append(f"缺少文件: {path}")
+    if errors:
+        print(json.dumps({"out_dir": os.path.abspath(args.out_dir), "ok": False, "errors": errors},
+                         ensure_ascii=False, indent=2))
+        return 1
+    try:
+        analysis = load_json(analysis_path)
+        reports_payload = load_json(reports_path)
+    except (OSError, json.JSONDecodeError) as exc:
+        print(json.dumps({"out_dir": os.path.abspath(args.out_dir), "ok": False,
+                          "errors": [f"无法解析输入: {exc}"]}, ensure_ascii=False, indent=2))
+        return 1
+
+    items = analysis.get("items") if isinstance(analysis, dict) else []
+    reports = reports_payload.get("reports") if isinstance(reports_payload, dict) else []
+    if not isinstance(items, list):
+        items = []
+    if not isinstance(reports, list):
+        reports = []
+    report_by_id = {
+        report.get("id"): report for report in reports
+        if isinstance(report, dict) and isinstance(report.get("id"), str)
+    }
+
+    reviews = [review_one(item, report_by_id.get(item.get("id"))) for item in items if isinstance(item, dict)]
+    summary = {
+        "total": len(reviews),
+        "accept": sum(1 for item in reviews if item["verdict"] == "accept"),
+        "retry": sum(1 for item in reviews if item["verdict"] == "retry"),
+        "rollback": sum(1 for item in reviews if item["verdict"] == "rollback"),
+        "replan": sum(1 for item in reviews if item["verdict"] == "replan"),
+        "non_completed": sum(1 for item in reviews if item["report_status"] != "completed"),
+    }
+    payload = {
+        "schema_version": "1.0",
+        "mode": analysis.get("mode"),
+        "optimization_analysis_ref": "artifacts/optimization_analysis.json",
+        "experiment_reports_ref": "artifacts/experiment_reports.json",
+        "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "summary": summary,
+        "reviews": reviews,
+    }
+    out_json = args.json or os.path.join(args.out_dir, "artifacts", "experiment_review.json")
+    os.makedirs(os.path.dirname(os.path.abspath(out_json)), exist_ok=True)
+    with open(out_json, "w", encoding="utf-8") as handle:
+        json.dump(payload, handle, ensure_ascii=False, indent=2)
+        handle.write("\n")
+    write_markdown(os.path.join(args.out_dir, "experiment_review.md"), payload)
+    print(json.dumps({"out_dir": os.path.abspath(args.out_dir), "ok": True, "summary": summary,
+                      "json": os.path.abspath(out_json)}, ensure_ascii=False, indent=2))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

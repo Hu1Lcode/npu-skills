@@ -61,7 +61,7 @@ with profile(
 ```
 
 **关键**：
-- `profiler_level=Level1`、`aic_metrics=PipeUtilization` 不设时，`kernel_details.csv` 可能只有 9 列、`op_statistics.csv` 不生成。
+- `profiler_level=Level1`、`aic_metrics=PipeUtilization` 不设时，`kernel_details.csv` 可能只有 9 列、`op_statistic(s).csv` 不生成。
 - 枚举常量在不同 torch_npu 版本命名不同：先 `python -c "import torch_npu.profiler as p; print(dir(p))"` 确认，或直接传已知整数值。
 - `schedule` 的 `warmup`/`active` 按**循环 step** 计，不是自动按“轮”；推理用 warmup 1 轮、active 1–3 轮，训练用 warmup 20 steps 后在稳定段采集 3–5 steps（示例 `warmup=2, active=3` 需按实际循环替换）。
 - `with_stack=True` 默认关闭（会增加开销、放大算子时间）；需要确认调用链时再开，且只采 1 步。
@@ -73,8 +73,8 @@ perf_reports/<日期>/prof/
 ├── baseline/                     # P2 基线（供 P3 T_emp、P4 分析与 P7.5 对照）
 │   ├── <hostname>_<pid>_<ts>_ascend_pt/
 │   │   ├── ASCEND_PROFILER_OUTPUT/
-│   │   │   ├── kernel_details.csv      # 逐 kernel：Name / Task Type / Duration(us) / ...
-│   │   │   ├── op_statistics.csv      # 按算子聚合
+│   │   │   ├── kernel_details.csv      # 逐 kernel：Name / Task Type 或 Accelerator Core / Duration(us) / ...
+│   │   │   ├── op_statistic(s).csv    # 按算子聚合（不同版本单复数不同）
 │   │   │   └── ...
 │   │   └── ...
 │   └── manifest.json

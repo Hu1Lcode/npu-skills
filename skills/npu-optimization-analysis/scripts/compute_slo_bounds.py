@@ -200,6 +200,7 @@ def summarize_step_trace(profile_dir, mode, out_dir):
         detail = f"step_trace_time.csv: {len(rows)} 个 profile step 合计"
     return {
         "t_emp_ms": round(t_emp_ms, 6),
+        "profile_total_ms": round(sum(components.values()), 6),
         "method": "computing_plus_communication",
         "confidence": "high",
         "detail": detail,
@@ -376,6 +377,33 @@ def decide_verdict(target_ms, t_emp_ms, t_hw):
     return "undetermined", "T_hw 缺失且 target < T_emp：证据不足，需补充理论计算量/访存量或硬件峰值"
 
 
+def adjust_t_emp_for_profiler_overhead(t_emp, profile_total_ms, baseline_ms):
+    """按无打点基线归一 T_emp，避免 profiler 采集开销扭曲 speedup_ceiling。
+
+    当 profile 总耗时（Computing + Communication + Free）高于无打点 baseline 时，
+    直接用 profile 的 Computing + Communication 计算 `baseline / T_emp` 会小于 1，
+    物理意义错误。此时按 `baseline/profile_total` 同比例缩放 T_emp，原始值保留在
+    `raw_value_ms`，采集开销记录在 `profiler_overhead_pct`。
+    """
+    if not profile_total_ms or not baseline_ms or profile_total_ms <= baseline_ms:
+        return t_emp
+    scale = baseline_ms / profile_total_ms
+    overhead_pct = (profile_total_ms / baseline_ms - 1.0) * 100.0
+    raw_value = t_emp["value_ms"]
+    adjusted = dict(t_emp)
+    adjusted["raw_value_ms"] = raw_value
+    adjusted["profile_total_ms"] = round(profile_total_ms, 6)
+    adjusted["profiler_overhead_pct"] = round(overhead_pct, 2)
+    adjusted["normalization"] = "baseline/profile_total"
+    adjusted["value_ms"] = round(raw_value * scale, 6)
+    detail = t_emp.get("detail") or ""
+    adjusted["detail"] = (
+        f"{detail}；profile 总耗时 {profile_total_ms:.3f} ms 比 baseline 高 {overhead_pct:.2f}%，"
+        f"T_emp 已按 baseline/profile_total={scale:.6f} 归一"
+    ).lstrip("；")
+    return adjusted
+
+
 def build_payload(args):
     out_dir = os.path.dirname(os.path.dirname(os.path.abspath(args.out)))
     baseline_payload = load_json(args.baseline)
@@ -423,6 +451,9 @@ def build_payload(args):
             "free_ms": None,
         }
         source_files = [kernel["source_file"]]
+
+    profile_total_ms = step_result.get("profile_total_ms") if step_result is not None else None
+    t_emp = adjust_t_emp_for_profiler_overhead(t_emp, profile_total_ms, baseline["value_ms"])
 
     model_info = load_json(args.model_info) if args.model_info else None
     hardware_spec = load_json(args.hardware_spec) if args.hardware_spec else None
@@ -527,6 +558,7 @@ def build_payload(args):
         "assumptions": [
             "T_emp 仅统计 device 侧 Computing + Communication，不含 Host 侧预处理/后处理",
             "训练 T_emp 按有效 step 取平均，不跨 step 求和；推理按一次完整 profile 汇总",
+            "若 profile 总耗时高于无打点基线，T_emp 按 baseline/profile_total 归一以扣除采集开销；raw_value_ms 保留原始值",
             "SLO 为绝对时间目标，comparison 固定 <=；加速比由 baseline/target 派生",
         ],
         "unresolved": unresolved,

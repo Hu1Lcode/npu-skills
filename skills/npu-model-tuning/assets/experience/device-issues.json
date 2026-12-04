@@ -1149,5 +1149,48 @@
       "success": 0,
       "failed": 0
     }
+  },
+  {
+    "id": "dev-20261204-b69577",
+    "category": "device",
+    "title": "Ascend kernel_details.csv 按 Accelerator Core 聚合，不保证有 Task Type 列",
+    "symptom": "profile_summary.py 的 by_task 输出为空数组，无法按 task type 统计",
+    "action": "读取 kernel_details.csv 时先检查列名；新版 torch_npu 可能只有 Accelerator Core（AI_CORE/AI_VECTOR_CORE/MIX_AIC/MIX_AIV/AI_CPU），应按该列聚合",
+    "evidence": {
+      "detail": "kernel_details.csv 205,305 行；列含 Accelerator Core，无 Task Type；profile_summary.json 的 by_task=[]"
+    },
+    "confidence": "observed",
+    "tags": [
+      "profiler",
+      "kernel_details",
+      "torch_npu",
+      "by_task"
+    ],
+    "applies_to": {
+      "model_types": [
+        "any"
+      ],
+      "frameworks": [
+        "torch_npu"
+      ],
+      "hardware": [
+        "Ascend910"
+      ],
+      "software": {
+        "torch_npu": "2.13.0",
+        "cann": "9.2.0"
+      }
+    },
+    "caveats": [
+      "不同 torch_npu 版本列名可能不同，以实际 CSV 表头为准"
+    ],
+    "source_run": "/mnt/sfs_turbo/wjh/qwen-image-21-turbo/perf_reports/20261204",
+    "created_at": "2026-12-04",
+    "last_verified": "2026-12-04",
+    "usage": {
+      "applied": 0,
+      "success": 0,
+      "failed": 0
+    }
   }
 ]

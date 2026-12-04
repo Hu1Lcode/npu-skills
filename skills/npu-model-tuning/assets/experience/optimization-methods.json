@@ -166,12 +166,15 @@
     ],
     "source_run": "",
     "created_at": "2026-01-01",
-    "last_verified": "2026-01-01",
+    "last_verified": "2026-12-04",
     "usage": {
-      "applied": 0,
-      "success": 0,
+      "applied": 1,
+      "success": 1,
       "failed": 0
-    }
+    },
+    "notes": [
+      "Qwen-Image 2.1 Turbo P2 阶段拆分验证：DiT 82.70% / VAE 14.20% / text encoder 2.39%"
+    ]
   },
   {
     "id": "opt-20261125-000001",
@@ -225,12 +228,12 @@
   {
     "id": "opt-20261125-000002",
     "category": "optimization",
-    "title": "Host Bound 优先启用四组 TorchNPU 环境变量",
-    "symptom": "NPU 算力未跑满、AICore 利用率低，单步时间中 Host 下发/调度占比高，尤其常见于小算子多的检测、规控和世界模型训练。",
-    "action": "依次验证：`TASK_QUEUE_ENABLE=2`（算子任务合并下发）、`CPU_AFFINITY_CONF=1`（粗粒度绑核）、`PYTORCH_NPU_ALLOC_CONF=expandable_segments:True`（扩展内存段）、`COMBINED_ENABLE=1`（相邻非连续算子合并下发）。一次只改一个，记录单步时间与精度。",
+    "title": "Host 侧优先启用 TorchNPU 基础环境变量组",
+    "symptom": "NPU 算力未跑满、AICore 利用率低，单步时间中 Host 下发/调度占比高，或存在小算子多、显存碎片；常见于检测、规控和世界模型训练。",
+    "action": "默认先启用基础组：`TASK_QUEUE_ENABLE=2`（二级流水下发）、`CPU_AFFINITY_CONF=2`（细粒度绑核）、`PYTORCH_NPU_ALLOC_CONF=expandable_segments:True`（显存碎片）；再按需验证 `COMBINED_ENABLE=1`（相邻非连续算子合并下发）。成组应用、成组测量，记录单步/E2E 时间与精度；若某项明显无效或负收益，可在组内移除并说明。",
     "evidence": {
       "source": "DrivingSDK/docs/zh/migration_tuning/model_optimization.md",
-      "detail": "BEVDet 示例同时使用 TASK_QUEUE_ENABLE=2、CPU_AFFINITY_CONF=1、COMBINED_ENABLE=1；文档说明这些变量用于消除 Host 侧调度与分配开销。"
+      "detail": "DrivingSDK 文档示例使用 TASK_QUEUE_ENABLE=2、COMBINED_ENABLE=1；本经验按当前实践采用 CPU_AFFINITY_CONF=2（细粒度绑核），具体取值按版本实测。"
     },
     "confidence": "observed",
     "tags": [
@@ -238,7 +241,8 @@
       "env",
       "task-queue",
       "affinity",
-      "allocator"
+      "allocator",
+      "pipeline"
     ],
     "applies_to": {
       "model_types": [
@@ -261,7 +265,8 @@
     "caveats": [
       "不同 torch_npu 版本对变量支持不同；开启后需重测基线",
       "COMBINED_ENABLE 只对相邻非连续算子组合有效",
-      "先做单变量对比，避免多项叠加后无法归因"
+      "环境变量组作为整体成组测量；组内排查时一次只改一个",
+      "PYTORCH_NPU_ALLOC_CONF 与 PYTORCH_ALLOC_CONF 不能同时设置"
     ],
     "source_run": "DrivingSDK/docs/zh/migration_tuning/model_optimization.md",
     "created_at": "2026-11-25",
@@ -940,10 +945,13 @@
     "created_at": "2026-11-25",
     "last_verified": "2026-11-25",
     "usage": {
-      "applied": 0,
+      "applied": 1,
       "success": 0,
       "failed": 0
-    }
+    },
+    "notes": [
+      "R5 采用为 OA-04/OA-05 的 RMSNorm/RoPE 融合假设，P4 分析完成但 P5 未执行，待实测"
+    ]
   },
   {
     "id": "opt-20261125-000017",
@@ -1272,6 +1280,53 @@
     "source_run": "DrivingSDK/model_examples/PointTransformerV3/README.md",
     "created_at": "2026-11-25",
     "last_verified": "2026-11-25",
+    "usage": {
+      "applied": 0,
+      "success": 0,
+      "failed": 0
+    }
+  },
+  {
+    "id": "opt-20261204-42d33f",
+    "category": "optimization",
+    "title": "Profiler 采集开销会污染 SLO 经验加速上限",
+    "symptom": "用 profile 的 Computing+Communication 作为 T_emp，而 T_emp 高于无打点基线时，speedup_ceiling = baseline / T_emp 会小于 1，物理意义错误",
+    "action": "先比较 profile 总耗时与无打点 baseline；若 profile_total > baseline，按 baseline/profile_total 归一 T_emp，或在报告中把 speedup_ceiling 标为不可用，并显式记录采集开销",
+    "evidence": {
+      "detail": "Qwen-Image 2.1 Turbo: baseline 26643.219 ms, profile_total 30067.102 ms (+12.85%), T_emp 29121.932 ms, speedup_ceiling=0.9149；按 baseline/profile_total 归一后约 1.033",
+      "overhead_pct": 12.85
+    },
+    "confidence": "observed",
+    "tags": [
+      "profiling",
+      "slo",
+      "speedup-ceiling",
+      "overhead"
+    ],
+    "applies_to": {
+      "model_types": [
+        "diffusion",
+        "DiT",
+        "VAE"
+      ],
+      "frameworks": [
+        "torch_npu",
+        "diffusers"
+      ],
+      "hardware": [
+        "Ascend910"
+      ],
+      "software": {
+        "torch_npu": "2.13.0",
+        "cann": "9.2.0"
+      }
+    },
+    "caveats": [
+      "不同 profiler level 与 aic_metrics 的开销不同，需按任务重新测"
+    ],
+    "source_run": "/mnt/sfs_turbo/wjh/qwen-image-21-turbo/perf_reports/20261204",
+    "created_at": "2026-12-04",
+    "last_verified": "2026-12-04",
     "usage": {
       "applied": 0,
       "success": 0,

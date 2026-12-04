@@ -43,9 +43,11 @@
    - ✅ 有效且精度通过（`cosine ≥ 0.999`）→ **固化**；更新"当前基线"为该结果；git 仓库 `git commit`（`opt(N): <名称>`），非 git 仓库更新 `artifacts/backups/` 与 `changes.log`。
    - ❌ 无效 / 负收益 / 精度回归 / 在噪声范围内 → 否决，回滚。
    - [!] 冲突 / 需要多方案取舍 → 不自行决定，记"待决策"交用户（侵入性方案一律走 P5b 清单，不进入本实验循环）。
+6. **逐项实验小报告（强制）**：每项实验结束（无论成功、失败还是阻塞）都要写 `experiment_reports/<item_id>.md`，并在 `artifacts/experiment_reports.json` 追加结构化条目：性能、精度、抖动、是否达到 `expected_gain_pct` / `measurement_plan` 的预期、建议。P5 只产出报告，最终 `accept` / `retry` / `rollback` / `replan` 由 P4 `npu-optimization-analysis` 复核。
 
 ## 固化产物
 
+- `experiment_reports/<item_id>.md`：每项实验的小报告；`artifacts/experiment_reports.json`：全部实验的结构化汇总（P4 复核输入）。
 - git 仓库：每个已固化优化点一个 commit，消息格式：`opt(01): attention 改用 npu_fused_infer_attention_score`；非 git 仓库见下节"每点备份与回滚"。
 - `artifacts/applied.patch` 可作运行态备份，但正式交付以 P8 的 `patches/NNN-*.patch` + `all.patch` 为准。
 - `artifacts/env.applied.sh`：所有已固化环境变量（可 `source`）。

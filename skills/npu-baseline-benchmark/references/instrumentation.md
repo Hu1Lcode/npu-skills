@@ -135,16 +135,19 @@ jitter_pct = (max(e2e_ms) - min(e2e_ms)) / mean(e2e_ms) × 100%
     "run_count": 1,
     "source": "artifacts/stages.instrumented.json",
     "stages": [
-      {"name": "dataloader", "mean_ms": 120.0, "share_pct": 4.5},
-      {"name": "forward", "mean_ms": 1500.0, "share_pct": 56.8},
+      {"name": "dataloader", "mean_ms": 120.0, "share_pct": 4.3},
+      {"name": "preprocess", "mean_ms": 30.0, "share_pct": 1.1},
+      {"name": "forward", "mean_ms": 1500.0, "share_pct": 54.1},
       {"name": "forward.text_encode", "parent": "forward", "mean_ms": 60.0, "share_pct": 4.0},
       {"name": "forward.vae_encode", "parent": "forward", "mean_ms": 120.0, "share_pct": 8.0},
       {"name": "forward.dit", "parent": "forward", "mean_ms": 1200.0, "share_pct": 80.0},
       {"name": "forward.loss", "parent": "forward", "mean_ms": 60.0, "share_pct": 4.0},
-      {"name": "backward", "mean_ms": 900.0, "share_pct": 34.1},
-      {"name": "optimizer", "mean_ms": 100.0, "share_pct": 3.8},
-      {"name": "scheduler", "mean_ms": 15.0, "share_pct": 0.6},
-      {"name": "zero_grad", "mean_ms": 20.0, "share_pct": 0.8}
+      {"name": "backward", "mean_ms": 900.0, "share_pct": 32.4},
+      {"name": "optimizer", "mean_ms": 100.0, "share_pct": 3.6},
+      {"name": "scheduler", "mean_ms": 15.0, "share_pct": 0.5},
+      {"name": "zero_grad", "mean_ms": 20.0, "share_pct": 0.7},
+      {"name": "postprocess", "mean_ms": 40.0, "share_pct": 1.4},
+      {"name": "save_io", "mean_ms": 50.0, "share_pct": 1.8}
     ]
   }
 }
@@ -172,7 +175,7 @@ jitter_pct = (max(e2e_ms) - min(e2e_ms)) / mean(e2e_ms) × 100%
 
 训练阶段必须做**两级拆解**：
 
-- 一级（step 内）：`dataloader`（含数据加载/前处理/H2D，若前处理独立可单列 `preprocess`）、`forward`、`backward`、`optimizer`、`scheduler`、`zero_grad`；
+- 一级（step 内）：`dataloader`（含数据加载/前处理/H2D，若前处理独立可单列 `preprocess`）、`forward`、`backward`、`optimizer`、`scheduler`、`zero_grad`；若 `preprocess` / `postprocess` / `save_io` 在 step 内且被 `s_per_step` 计时覆盖，则作为可选一级阶段单列，否则不列且不得计入收益；
 - 二级（`forward` 内，必拆，模型组件级）：`forward.text_encode`（text encoder / tokenizer）、`forward.vae_encode`（VAE encoder，若 forward 内在线编码）、`forward.vae_decode`（VAE decoder，若训练 forward 含解码/重建）、`forward.dit`（DiT / transformer 主体）、`forward.loss`（若 loss 单独计算）。这些组件才是训练侧的主要优化点，**不能只报一个 `forward` 总数**；**模型组件即最小粒度，不再向组件内部（DiT 的 attention / FFN / block、VAE 内部层）继续拆**；若有独立的音频/视觉等条件编码器，按模型组件继续列出。
 
 | 训练子阶段 | 计时边界 |
@@ -288,7 +291,7 @@ python scripts/baseline_stats.py --values 1234.5 1240.2 1228.7 --label e2e_ms
    - 训练：20-step 协议说明，逐行列出 step 11–20 的 `time_ms`，并给出 `mean_s_per_step`、`min/max`、`jitter_pct`。
 2. **抖动结论**：明确写“有效，可作为基线”或“抖动超阈值，该性能不能作为基线”。
 3. **Pipeline 阶段拆解**：基于打点运行，列出阶段 `mean_ms` / `share_pct` / 数据来源；说明阶段总和与无打点 E2E 的差异原因。推理场景给出 `preprocess` / `prompt_encode` / `image_encode`（如有）/ `dit_denoise` / `vae_decode` / `postprocess` 的模型组件级表格。训练场景必须同时给出：
-   - 一级阶段表：`dataloader` / `forward` / `backward` / `optimizer` / `scheduler` / `zero_grad`；
+   - 一级阶段表：`dataloader` / `forward` / `backward` / `optimizer` / `scheduler` / `zero_grad`（以及被 `s_per_step` 覆盖的可选 `preprocess` / `postprocess` / `save_io`）；
    - **`forward` 组件子表（必填）**：`forward.text_encode` / `forward.vae_encode`（或 `forward.vae_decode`）/ `forward.dit` / `forward.loss` 等实际存在的模型组件，列出各自 `mean_ms` 与占 `forward` 的比例，并指出主要优化点；模型组件即最小粒度，不拆组件内部。
 4. **证据与限制**：命令、卡号、seed、dtype、denoise steps / total steps、是否包含模型加载与后处理、probe patch 路径。
 

@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
-"""汇总 torch_npu.profiler 产物：step_trace 分型、Task Type 占比、Top-N 热点 kernel/算子。
+"""汇总 torch_npu.profiler 产物：step_trace 分型、Task Type/核心类型占比、Top-N 热点 kernel/算子。
 
 用法:
     python profile_summary.py <prof_dir> [--top 20] [--rank 0] [--json out.json]
 
-会递归查找 step_trace_time.csv、kernel_details.csv 与 op_statistics.csv（缺失时回退
+会递归查找 step_trace_time.csv、kernel_details.csv 与 op_statistic(s).csv（缺失时回退
 op_summary.csv）。多 rank 产物默认分析找到的第一份；可用 --rank 指定 rank。
-不同 torch_npu 版本列名可能不同，脚本使用模糊匹配；找不到关键列时给出明确提示。
+不同 torch_npu 版本列名可能不同，脚本使用模糊匹配；kernel_details.csv 无
+`Task Type` 列时回退 `Accelerator Core` / `Core Type` 聚合；找不到关键列时给出明确提示。
 """
 import argparse
 import csv
@@ -142,7 +143,8 @@ def print_step_trace(result):
 def summarize_kernels(path, top):
     header, body = read_rows(path)
     duration_idx = pick(header, "duration(us)", "duration", "total time(us)", "time(us)")
-    task_idx = pick(header, "task type", "tasktype", "op type")
+    # 不同 torch_npu 版本列名不同：旧版有 Task Type，新版可能只有 Accelerator Core
+    task_idx = pick(header, "task type", "tasktype", "accelerator core", "core type", "op type")
     name_idx = pick(header, "kernel name", "op name", "name")
     if duration_idx is None:
         print(f"[profile_summary] {path}: 找不到 Duration 列，header={header}", file=sys.stderr)
@@ -162,6 +164,7 @@ def summarize_kernels(path, top):
         "file": path,
         "total_us": total,
         "kernel_count": len(body),
+        "task_column": header[task_idx] if task_idx is not None else None,
         "by_task": sorted(by_task.items(), key=lambda kv: -kv[1]),
         "top_kernels": sorted(by_kernel.items(), key=lambda kv: -kv[1])[:top],
     }
@@ -203,8 +206,9 @@ def summarize_ops(path, top):
 def print_kernels(result):
     print(f"kernel_details: {result['file']}")
     print(f"总 kernel 耗时: {result['total_us']:.1f} us\n")
-    print("== 按 Task Type ==")
-    print(f"{'Task Type':<28}{'time(us)':>16}{'%':>8}")
+    label = result.get("task_column") or "Task Type"
+    print(f"== 按 {label} ==")
+    print(f"{label:<28}{'time(us)':>16}{'%':>8}")
     total = result["total_us"]
     for task, duration in result["by_task"]:
         share = duration / total * 100 if total else 0
@@ -244,6 +248,9 @@ def main():
     kernel_path = find_file(args.prof_dir, "kernel_details.csv", args.rank)
     op_path = find_file(args.prof_dir, "op_statistics.csv", args.rank)
     op_kind = "op_statistics"
+    if not op_path:
+        # CANN 部分版本产物名为单数 op_statistic.csv
+        op_path = find_file(args.prof_dir, "op_statistic.csv", args.rank)
     if not op_path:
         op_path = find_file(args.prof_dir, "op_summary.csv", args.rank)
         op_kind = "op_summary"

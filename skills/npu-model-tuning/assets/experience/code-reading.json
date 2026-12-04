@@ -32,12 +32,15 @@
     ],
     "source_run": "",
     "created_at": "2026-01-01",
-    "last_verified": "2026-01-01",
+    "last_verified": "2026-12-04",
     "usage": {
-      "applied": 0,
-      "success": 0,
+      "applied": 1,
+      "success": 1,
       "failed": 0
-    }
+    },
+    "notes": [
+      "Qwen-Image 2.1 Turbo P1 调用链拆解验证：diffusers pipeline 的 text_encoder/transformer/vae 三段定位有效"
+    ]
   },
   {
     "id": "code-20260101-000002",
@@ -570,6 +573,89 @@
     "source_run": "20261202 MiniMind P1+P2 rerun",
     "created_at": "2026-12-03",
     "last_verified": "2026-12-03",
+    "usage": {
+      "applied": 0,
+      "success": 0,
+      "failed": 0
+    }
+  },
+  {
+    "id": "code-20261204-be00d2",
+    "category": "code",
+    "title": "Qwen-Image 2.1 DiT 的共享 modulation 在每个 block 重复 select/tanh",
+    "symptom": "DiT 每个 denoise step 对 32 个 block 重复做相同的 modulation 行选择和 gate tanh，SelectV2+Tanh 占 kernel 时间约 5.3%",
+    "action": "在 QwenImage21Transformer2DModel.forward 的 block 循环外预计算 _select_modulation_rows 结果和 tanh(gate)，block 内复用",
+    "evidence": {
+      "detail": "transformer_qwenimage21.py:965 只计算一次 modulation；631-647 每个 block 重复 4 次 _select_modulation_rows 与 2 次 tanh；profiling SelectV2 3.364% + Tanh 1.932%"
+    },
+    "confidence": "hypothesis",
+    "tags": [
+      "qwen-image",
+      "dit",
+      "modulation",
+      "select",
+      "tanh",
+      "fusion"
+    ],
+    "applies_to": {
+      "model_types": [
+        "DiT"
+      ],
+      "frameworks": [
+        "diffusers"
+      ],
+      "hardware": [
+        "Ascend910"
+      ],
+      "software": {}
+    },
+    "caveats": [
+      "尚未在 P5 实测，需验证 block 间 modulation 相同且精度 bit-exact"
+    ],
+    "source_run": "/mnt/sfs_turbo/wjh/qwen-image-21-turbo/perf_reports/20261204",
+    "created_at": "2026-12-04",
+    "last_verified": "2026-12-04",
+    "usage": {
+      "applied": 0,
+      "success": 0,
+      "failed": 0
+    }
+  },
+  {
+    "id": "code-20261204-c1ecc1",
+    "category": "code",
+    "title": "Qwen-Image 2.1 VAE tile blend 的 Python 逐行循环会产生数万次 aclnnMuls",
+    "symptom": "VAE tiled_decode 的 blend_v/blend_h 每个 tile 边界 64 次 Python 循环，host API 数量异常",
+    "action": "将 blend_v/blend_h 改为张量切片一次性权重斜坡 lerp；检查 aclnnMuls/aclnnAdd 调用数是否下降",
+    "evidence": {
+      "detail": "autoencoder_kl_qwenimage21.py:1363-1378；本次 profile aclnnMuls 33,536 次 / 780.935 ms，device Muls 33,273 kernel；约 229 次 blend 调用 × 64 次循环"
+    },
+    "confidence": "hypothesis",
+    "tags": [
+      "qwen-image",
+      "vae",
+      "tiled_decode",
+      "blend",
+      "host-overhead"
+    ],
+    "applies_to": {
+      "model_types": [
+        "VAE"
+      ],
+      "frameworks": [
+        "diffusers"
+      ],
+      "hardware": [
+        "Ascend910"
+      ],
+      "software": {}
+    },
+    "caveats": [
+      "尚未在 P5 实测，需验证输出 cosine >= 0.999 与边界权重一致"
+    ],
+    "source_run": "/mnt/sfs_turbo/wjh/qwen-image-21-turbo/perf_reports/20261204",
+    "created_at": "2026-12-04",
+    "last_verified": "2026-12-04",
     "usage": {
       "applied": 0,
       "success": 0,

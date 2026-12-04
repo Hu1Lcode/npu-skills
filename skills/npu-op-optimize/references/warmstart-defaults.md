@@ -18,20 +18,20 @@ from torch_npu.contrib import transfer_to_npu
 
 ## 3.2 环境变量候选集（O2，成组测量）
 
-`assets/env.default.sh` 是候选模板。**不要无脑全开**，按场景选择并逐项确认版本支持：
+`assets/env.default.sh` 是候选模板。默认先启用三项基础变量（`TASK_QUEUE_ENABLE=2`、`CPU_AFFINITY_CONF=2`、`PYTORCH_NPU_ALLOC_CONF=expandable_segments:True`），其余变量按场景选择并逐项确认版本支持：
 
 | 变量 | 参考值 | 适用场景 | 说明 / 风险 |
 |---|---|---|---|
 | `ASCEND_RT_VISIBLE_DEVICES` | 按需 | 所有多卡场景 | 指定可见的物理 chip logic id；torch_npu 逻辑序号按此列表重排 |
-| `TASK_QUEUE_ENABLE` | `1` 或 `2` | 下发/调度瓶颈 | 版本差异较大：有的环境用 1，有的用 2；必须实测是否支持、是否稳定 |
-| `CPU_AFFINITY_CONF` | `2` | CPU 绑核/调度 | 减少跨 NUMA 访问与线程抢占；单卡小模型收益可能不明显 |
-| `PYTORCH_NPU_ALLOC_CONF` | `expandable_segments:True` | 显存碎片/OOM 边缘 | 与 `PYTORCH_ALLOC_CONF` 同义，**不能同时设** |
+| `TASK_QUEUE_ENABLE` | `2` | 下发/调度瓶颈 | `2` 为二级流水下发，通常优先；部分旧版本仅支持 `1`，需实测是否稳定 |
+| `CPU_AFFINITY_CONF` | `2` | CPU 绑核/调度 | `2` 为细粒度绑核，减少跨 NUMA 访问与线程抢占；一般无劣化，单卡小模型收益可能不明显 |
+| `PYTORCH_NPU_ALLOC_CONF` | `expandable_segments:True` | 显存碎片/OOM 边缘 | 优化显存碎片，一般会加；与 `PYTORCH_ALLOC_CONF` 同义，**不能同时设** |
 | `MULTI_STREAM_MEMORY_REUSE` | `2` | 多流/流水线 | 版本支持需确认 |
 | `HCCL_BUFFSIZE` | `800` | 多卡训练/通信 | 仅对 HCCL 通信有意义；单卡推理不要开 |
 | `OMP_NUM_THREADS` / `MKL_NUM_THREADS` | 按 CPU 核数 | CPU 预处理重 | 避免线程过多互相抢占 |
 | `ASCEND_OPP_CACHE` | 可选 | 首次编译慢 | 指定算子编译缓存目录，跨运行复用 |
 
-**O2 作为一组测量**：在启动脚本前 `source` 或 `export`，跑同口径复测，报告里作为一个优化点记录总收益。若某个变量明显无效或负收益，可以在组内移除并说明。
+**O2 作为一组测量**：默认先启用三项基础变量（`TASK_QUEUE_ENABLE=2`、`CPU_AFFINITY_CONF=2`、`PYTORCH_NPU_ALLOC_CONF=expandable_segments:True`），在启动脚本前 `source` 或 `export`，跑同口径复测，报告里作为一个优化点记录总收益。若某个变量明显无效或负收益，可以在组内移除并说明。
 
 ### 扩散 / Wan 类框架专属变量（仅当目标代码已支持时）
 

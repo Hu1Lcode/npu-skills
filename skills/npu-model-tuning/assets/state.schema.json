@@ -47,7 +47,7 @@
         "run_commands": {"type": "array", "items": {"type": "string"}},
         "metric": {"type": "string"},
         "target": {"type": "string"},
-        "analysis_scope": {"enum": ["slo", "optimization_points", "both"]},
+        "analysis_scope": {"enum": ["slo", "optimization_points", "both", "experiment_review"]},
         "precision_threshold": {"type": "number"},
         "baseline_runs": {"type": "integer"},
         "jitter_threshold_pct": {"type": "number"},

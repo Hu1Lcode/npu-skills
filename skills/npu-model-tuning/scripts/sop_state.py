@@ -298,7 +298,7 @@ def main():
     init.add_argument("--mode", choices=("inference", "training"), default="inference")
     init.add_argument("--metric", default="e2e_ms")
     init.add_argument("--target", default="")
-    init.add_argument("--analysis-scope", choices=("slo", "optimization_points", "both"), default="both")
+    init.add_argument("--analysis-scope", choices=("slo", "optimization_points", "both", "experiment_review"), default="both")
     init.add_argument("--precision", default="cosine>=0.999")
     init.add_argument("--precision-threshold", type=float, default=0.999)
     init.add_argument("--baseline-runs", type=int, default=3)

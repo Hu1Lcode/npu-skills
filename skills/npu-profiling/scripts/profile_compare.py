@@ -33,6 +33,9 @@ def collect_profile(root, rank, top):
     op_path = find_file(root, "op_statistics.csv", rank)
     op_kind = "op_statistics"
     if not op_path:
+        # CANN 部分版本产物名为单数 op_statistic.csv
+        op_path = find_file(root, "op_statistic.csv", rank)
+    if not op_path:
         op_path = find_file(root, "op_summary.csv", rank)
         op_kind = "op_summary"
 

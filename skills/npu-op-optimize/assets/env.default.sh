@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
-# P3 · 环境变量候选模板（不是无脑全开的默认值）
+# P3 · 环境变量候选模板（默认先启用三项基础变量）
 #
 # 使用方法：
-#   1. 按目标场景（训练/推理、单卡/多卡）选择需要的变量；
+#   1. 默认先启用 TASK_QUEUE_ENABLE=2（二级流水下发）、CPU_AFFINITY_CONF=2（细粒度绑核）、
+#      PYTORCH_NPU_ALLOC_CONF=expandable_segments:True（显存碎片），其余按场景选择；
 #   2. 逐项确认当前 CANN / torch_npu 版本是否支持；
 #   3. 作为一个"优化点"成组应用、成组测量，并记录到 optimization_ledger.md。
 #
@@ -15,13 +16,13 @@
 # 设备可见性（按实际物理 chip logic id 填写）
 # export ASCEND_RT_VISIBLE_DEVICES=0,1,2,3
 
-# 下发 / 调度
+# 下发 / 调度（默认基础项：TASK_QUEUE_ENABLE=2 二级流水下发）
 # export TASK_QUEUE_ENABLE=2
 
-# CPU 绑核
+# CPU 绑核（默认基础项：CPU_AFFINITY_CONF=2 细粒度绑核）
 # export CPU_AFFINITY_CONF=2
 
-# 显存分配器（二选一，不能同时设置）
+# 显存分配器（默认基础项：expandable_segments:True 优化显存碎片；二选一，不能同时设置）
 # export PYTORCH_NPU_ALLOC_CONF=expandable_segments:True
 # export PYTORCH_ALLOC_CONF=expandable_segments:True
 

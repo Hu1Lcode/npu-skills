@@ -32,7 +32,7 @@
 | `pipeline_analysis` | 调用链拆解、模型结构拆解（结构图 + 映射表）、打点位规划 | “拆解调用链”“画模型结构图/调用流程图”“找算子 file:line” |
 | `baseline_benchmark` | 无打点基线与 Pipeline 分段拆解（训练 `forward` 内拆 text_encode / VAE / DiT 等组件） | “采基线”“无打点基线”“性能拆解” |
 | `profiling` | Profiling 采集或已有 trace 分析 | “采 profiling”“分析这份 trace”“定位瓶颈” |
-| `optimization_analysis` | SLO 可行性与两层性能下界、优化点分析（只分析不执行） | “SLO 可行吗”“理论上限多少”“分析优化点/预期收益” |
+| `optimization_analysis` | SLO 可行性与两层性能下界、优化点分析、P5 实验报告复核（只分析/复核不执行） | “SLO 可行吗”“理论上限多少”“分析优化点/预期收益”“复核实验报告” |
 | `op_optimize` | 融合算子/环境变量优化与候选清单 | “做融合算子优化”“列优化候选” |
 | `precision_compare` | 输出级精度对比与逐层排查 | “对比精度”“cosine 是否达标” |
 
@@ -69,9 +69,11 @@
 | `pipeline_analysis` | `repo`、`entry` |
 | `baseline_benchmark` | `repo`、`entry`、`devices` |
 | `profiling` | 二选一：`profile_dir`，或 `repo` + `entry` + `devices` |
-| `optimization_analysis` | 无额外字段；依赖 `<out_dir>` 内已有的 P2 `baseline.json` + `prof/baseline/`、P1 `pipeline_breakdown.md` 与 P4 `profiling_analysis.md` |
+| `optimization_analysis` | `analysis_scope` 含 `optimization_points`（即 `optimization_points` / `both`）时需 `repo`（代码逻辑审查与 `file:line` 回指）；只做 `slo` 时无额外字段；`experiment_review` 无额外字段，但依赖 `<out_dir>/artifacts/optimization_analysis.json` + `<out_dir>/artifacts/experiment_reports.json`。分析模式均依赖 `<out_dir>` 内已有的 P2 `baseline.json` + `prof/baseline/`、P1 `pipeline_breakdown.md` 与 P4 `profiling_analysis.md` |
 | `op_optimize` | `repo`、`entry`、`devices` |
 | `precision_compare` | 二选一：`reference` + `candidate`，或 `run_commands`（恰好 2 条） |
+
+> **为什么 `analysis_scope=both` 必须提供 `repo`**：`both` 的定义是“SLO 可行性分析 + 优化点分析”都要做。优化点分析包含强制的代码逻辑审查轨道，每条候选必须回指具体 `file:line`；没有 `repo` 就无法完成这条轨道，`both` 会退化为“SLO + 仅 profiling”，与声明不符，也违反“缺失输入不猜测”的契约。只做 `slo` 时不需要 `repo`；如果用户只想要“SLO + 仅基于 profiling 的优化点”，应使用新的、明确命名的 scope，而不是把 `both` 解释成该含义。
 
 ### L3 · 目标与验收（调优/测量类任务按需）
 
@@ -79,7 +81,7 @@
 |---|---|---|---|
 | `metric` | string | 无默认，必须询问 | 推理 `e2e_ms`，训练 `s_per_step` |
 | `target` | string | 无默认，必须询问 | **绝对时间目标**，如 `<= 800`（ms）、`<= 2.5`（s）；`>= 1.20x` 等相对加速比不是合法 SLO 输入 |
-| `analysis_scope` | string | `both` | 仅 `optimization_analysis` 使用：`slo` / `optimization_points` / `both` |
+| `analysis_scope` | string | `both` | 仅 `optimization_analysis` 使用：`slo` / `optimization_points` / `both` / `experiment_review` |
 | `precision_threshold` | number | `0.999` | 默认 cosine 红线；用户可覆盖 |
 | `baseline_runs` | integer | `3` | 基线独立轮数；默认值来自统一协议 |
 | `jitter_threshold_pct` | number | `10` | 基线抖动阈值（百分比）；默认值来自统一协议 |
@@ -90,7 +92,7 @@
 |---|---|
 | `end_to_end` | `metric`、`target` |
 | `baseline_benchmark` | `metric` |
-| `optimization_analysis` | 仅当 `analysis_scope` 含 `slo`（即 `slo` / `both`）时要求 `metric`、`target`；`optimization_points` 时不要求 |
+| `optimization_analysis` | 仅当 `analysis_scope` 含 `slo`（即 `slo` / `both`）时要求 `metric`、`target`；`optimization_points` 与 `experiment_review` 时不要求。`analysis_scope=both` 同时要求 L2 `repo` 与 L3 `metric`、`target` |
 | `op_optimize` | `metric`、`target` |
 | `pipeline_analysis` / `profiling` / `precision_compare` | 无（精度对比使用默认 `precision_threshold`） |
 
@@ -208,7 +210,7 @@ python skills/npu-model-tuning/scripts/sop_state.py init \
 | `pipeline_analysis` | `npu-pipeline-analysis` | 纯静态分析，不要求 NPU |
 | `baseline_benchmark` | `npu-baseline-benchmark` | 需要目标卡空闲 |
 | `profiling` | `npu-profiling` | 可采集或直接分析已有 trace |
-| `optimization_analysis` | `npu-optimization-analysis` | 复用 P2 `baseline.json` / `prof/baseline/` 与 P4 `profiling_analysis.md`；只分析不执行 |
+| `optimization_analysis` | `npu-optimization-analysis` | 复用 P2 `baseline.json` / `prof/baseline/` 与 P4 `profiling_analysis.md`；`experiment_review` 复用 P4 `optimization_analysis.json` + P5 `experiment_reports.json`；只分析/复核不执行 |
 | `op_optimize` | `npu-op-optimize` | 至少完成 `pipeline_analysis` + 基线后使用 |
 | `precision_compare` | `npu-precision-compare` | 不依赖 NPU 也可以做文件级对比 |
 

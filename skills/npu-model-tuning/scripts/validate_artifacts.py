@@ -477,14 +477,19 @@ def check_stage(out_dir, stage, errors, warnings, repo=None):
                 errors.append("缺少文件: artifacts/slo_feasibility.json")
         # P3 is analysis-only; env.applied.sh and fusion_ops.json belong to P5 execution.
     elif stage == "P4":
-        require_file(out_dir, "profiling_analysis.md", errors)
         _task, scope = state_analysis_scope(out_dir)
-        if scope in ("optimization_points", "both"):
-            require_file(out_dir, "optimization_analysis.md", errors)
-            if os.path.exists(os.path.join(out_dir, "artifacts", "optimization_analysis.json")):
-                run_dedicated_check(OPTIMIZATION_ANALYSIS_CHECK, out_dir, "optimization_analysis", errors)
-            else:
-                errors.append("缺少文件: artifacts/optimization_analysis.json")
+        if scope == "experiment_review":
+            require_file(out_dir, "experiment_review.md", errors)
+            if not os.path.exists(os.path.join(out_dir, "artifacts", "experiment_review.json")):
+                errors.append("缺少文件: artifacts/experiment_review.json")
+        else:
+            require_file(out_dir, "profiling_analysis.md", errors)
+            if scope in ("optimization_points", "both"):
+                require_file(out_dir, "optimization_analysis.md", errors)
+                if os.path.exists(os.path.join(out_dir, "artifacts", "optimization_analysis.json")):
+                    run_dedicated_check(OPTIMIZATION_ANALYSIS_CHECK, out_dir, "optimization_analysis", errors)
+                else:
+                    errors.append("缺少文件: artifacts/optimization_analysis.json")
     elif stage == "P5":
         _task, scope = state_analysis_scope(out_dir)
         if scope in ("slo", "both"):

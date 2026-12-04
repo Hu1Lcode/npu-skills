@@ -1,6 +1,6 @@
 # 诊断手册：从瓶颈证据到优化方向
 
-先用 `profile_summary.py` 的 Task Type 占比 + P2 分段耗时锁定瓶颈类型，再按本表找方向。每项都优先给**无侵入**手段（环境变量、融合算子）；其余改动只列清单，按预期收益从高到低交用户决策。
+先用 `profile_summary.py` 的 Task Type 占比 + P2 分段耗时锁定瓶颈类型，再按本表找方向。每项都标注可能手段与侵入性，但这里只做诊断参考：**不排收益序、不做执行承诺**；正式收益排序与执行边界由 `npu-optimization-analysis` 的 `optimization_analysis.md` 统一给出。
 
 ## 先做一步量化分型（step_trace_time.csv）
 
@@ -34,7 +34,7 @@
 
 ### C. Host-bound / 下发开销大（算子多、单步 time 碎片化、CPU 忙）
 - **证据**：host 侧 CPU 占用高；kernel 都很小但数量极多；profiler 显示大量小 task 间隙、`enqueue/dequeue` 多。
-- **修复**：`TASK_QUEUE_ENABLE`（1 或 2，按版本实测）、`CPU_AFFINITY_CONF=2`（环境变量，自动）；算子融合减少数量（融合算子，自动）；`torch.compile` / torchair / 图模式（有侵入，列清单）。
+- **修复**：`TASK_QUEUE_ENABLE=2`（二级流水下发；旧版本不支持时再试 1）、`CPU_AFFINITY_CONF=2`（细粒度绑核；环境变量，自动）；算子融合减少数量（融合算子，自动）；`torch.compile` / torchair / 图模式（有侵入，列清单）。
 - **注意**：图模式/编译属有侵入，先列清单验证收益与兼容性。
 
 ### D. 数据加载 / 预处理拖慢（训练 step 有空泡）
@@ -75,7 +75,7 @@
 
 | 瓶颈 | 优先尝试 |
 |---|---|
-| 下发 / host-bound | `TASK_QUEUE_ENABLE`（1/2 实测）、`CPU_AFFINITY_CONF=2` |
+| 下发 / host-bound | `TASK_QUEUE_ENABLE=2`（二级流水下发；旧版本再试 1）、`CPU_AFFINITY_CONF=2`（细粒度绑核） |
 | 通信 | `HCCL_BUFFSIZE`、并行策略 |
 | 内存 / 碎片 | `PYTORCH_NPU_ALLOC_CONF=expandable_segments:True`、`MULTI_STREAM_MEMORY_REUSE`（如支持） |
 | AICPU / 算子缺失 | 融合算子 + float32 化（非 env） |
@@ -91,4 +91,4 @@
 
 - 能靠 env 解决的（下发、绑核、通信缓冲、内存）→ 优先 env（无侵入）。
 - 环境无效、热点明确在算子级 → 融合算子替换（无侵入，但必须保留原实现与开关）。
-- 需要重写模块/算法/并行策略、图模式、量化、缓存/稀疏注意力、多流等 → 有侵入，仅列清单，按预期收益降序交用户决策。
+- 需要重写模块/算法/并行策略、图模式、量化、缓存/稀疏注意力、多流等 → 有侵入，只在候选方向中注明；由 `optimization_analysis.md` 统一评估收益并交 P5b 决策，不在 profiling 报告中排序。

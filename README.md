@@ -27,8 +27,9 @@ flowchart LR
     P2 -->|baseline.json + prof/baseline| P3["npu-optimization-analysis<br/>P3 SLO 可行性与两层下界"]
     P3 -->|slo_feasibility.md| P4["npu-profiling<br/>P4 Profiling 分析（复用 P2 快照）"]
     P4 -->|profiling_analysis.md| P4A["npu-optimization-analysis<br/>P4 优化点分析"]
-    P4A -->|optimization_analysis.md| P5["npu-op-optimize<br/>P5 Warm-start · 无侵入执行 · 侵入清单"]
-    P5 -->|候选改动| P7["npu-precision-compare<br/>精度对齐 · 逐层排查"]
+    P4A -->|optimization_analysis.md| P5["npu-op-optimize<br/>P5 逐项多 Agent 实验 · 每项小报告 · 侵入清单"]
+    P5 -->|experiment_reports.json| P4R["npu-optimization-analysis<br/>P4 实验复核 accept/retry/rollback/replan"]
+    P4R -->|已验收改动| P7["npu-precision-compare<br/>精度对齐 · 逐层排查"]
     P7 -->|precision_report.json| P75["SOP P7.5<br/>最终全栈 Profiling 复核"]
     P75 -->|optimization_verification.md| P8["SOP P7/P8<br/>栈集成验证 · 8节报告 · Patch"]
     R3 -->|单个子任务| SUB["对应子 Skill<br/>pipeline/baseline/profiling/op/precision"]
@@ -60,10 +61,10 @@ flowchart LR
 | --- | --- | --- | --- | --- | --- |
 | **SOP 总控** | [`npu-model-tuning`](./skills/npu-model-tuning/SKILL.md) | P0–P8 编排 | 代码目录 + 启动脚本 | `env_intake_report.md`、`stack_verification.md`、`final_profiling_analysis.md`、`optimization_verification.md`、`final_report.md`、`final_summary.json`、`patches/` | 端到端全流程调优（含 P0 建档与状态管理、P6 安全红线、P7 栈验、P7.5 最终 Profiling 复核、P8 报告与经验库） |
 | **子 Skill** | [`npu-pipeline-analysis`](./skills/npu-pipeline-analysis/SKILL.md) | P1 | 代码目录 + 启动脚本 | `pipeline_breakdown.md`（唯一交付物：调用链 + Pipeline 拆解 + 模型结构） | 纯静态分析调用链、定位模型与算子 `file:line`、画模型结构图与 Markdown 调用流程图并标打点位（无需 NPU） |
-| **子 Skill** | [`npu-baseline-benchmark`](./skills/npu-baseline-benchmark/SKILL.md) | P2 | 代码目录 + 启动脚本 | `baseline_report.md`、`baseline.json`（无打点基线 + 打点阶段拆解）、`artifacts/probes.patch`、`artifacts/baseline_stats.json` | 先测无打点基线（推理 1 warmup + 3 次取平均并校验抖动；训练 20 step 后 10 步取平均），再按 `pipeline_breakdown.md` 打点拆解 pipeline 阶段；阶段最小粒度为模型组件维度（推理含前处理/后处理，训练含 optimizer/scheduler，`forward` 内拆 text_encode / VAE / DiT / loss 等组件），不拆组件内部 |
+| **子 Skill** | [`npu-baseline-benchmark`](./skills/npu-baseline-benchmark/SKILL.md) | P2 | 代码目录 + 启动脚本 | `baseline_report.md`、`baseline.json`（无打点基线 + 打点阶段拆解）、`artifacts/probes.patch`、`artifacts/baseline_stats.json` | 先测无打点基线（推理 1 warmup + 3 次取平均并校验抖动；训练 20 step 后 10 步取平均），再按 `pipeline_breakdown.md` 打点拆解 pipeline 阶段；阶段最小粒度为模型组件维度（推理含前处理/后处理，训练含 optimizer/scheduler 及被 `s_per_step` 覆盖的可选 preprocess/postprocess/save_io，`forward` 内拆 text_encode / VAE / DiT / loss 等组件），不拆组件内部 |
 | **子 Skill** | [`npu-profiling`](./skills/npu-profiling/SKILL.md) | P4 / P7.5 | 已有 `prof/` **或** 代码+启动脚本 | `prof/`、`artifacts/npu_smi.csv`、`profiling_analysis.md`；P7.5：`final_profiling_analysis.md`、`artifacts/profile_compare.json` | 采集 `torch_npu.profiler` + `npu-smi`，直接分析已有 trace 定位 AICPU/HCCL/Hostbound，或做 baseline→final 最终复核；SOP P4 默认复用 P2 `prof/baseline/` |
-| **子 Skill** | [`npu-optimization-analysis`](./skills/npu-optimization-analysis/SKILL.md) | P3 + P4 | `baseline.json` + `prof/baseline/`（SLO）/ `profiling_analysis.md`（优化点） | `slo_feasibility.md`、`artifacts/slo_feasibility.json`、`optimization_analysis.md`、`artifacts/optimization_analysis.json` | 判定绝对时间 SLO 可行性（`T_emp` / `T_hw` 两层下界）并把 profiling/阶段/经验证据转成带收益区间的优化点清单；只分析不执行 |
-| **子 Skill** | [`npu-op-optimize`](./skills/npu-op-optimize/SKILL.md) | P5 | 代码目录 + 启动脚本 | `artifacts/fusion_ops.json`、`artifacts/optimization_candidates.json`、`optimization_ledger.md`、`invasive_candidates.md` | 按优化点分析优先级执行 Warm-start、环境变量组与单变量融合算子替换，按预期收益排序侵入性清单 |
+| **子 Skill** | [`npu-optimization-analysis`](./skills/npu-optimization-analysis/SKILL.md) | P3 + P4 | `baseline.json` + `prof/baseline/`（SLO）/ `repo` + `profiling_analysis.md`（优化点）/ `experiment_reports.json`（实验复核） | `slo_feasibility.md`、`artifacts/slo_feasibility.json`、`optimization_analysis.md`、`artifacts/optimization_analysis.json`、`experiment_review.md`、`artifacts/experiment_review.json` | 判定绝对时间 SLO 可行性（`T_emp` / `T_hw` 两层下界）；按**代码逻辑审查 + profiling 热点**双轨合并成一份排序优化点清单（代码-only 项标 `pending_measurement`）；P4 复核 P5 逐项实验报告；只分析/复核不执行 |
+| **子 Skill** | [`npu-op-optimize`](./skills/npu-op-optimize/SKILL.md) | P5 | 代码目录 + 启动脚本 | `experiment_reports/<id>.md`、`artifacts/experiment_reports.json`、`artifacts/fusion_ops.json`、`artifacts/optimization_candidates.json`、`optimization_ledger.md`、`invasive_candidates.md` | 把 P4 `items[]` 拆成逐项多 Agent 实验（一项实验 = 一个 Agent = 一个变量），执行 Warm-start、环境变量组、融合算子与代码逻辑改动，返回每项实验小报告；按预期收益排序侵入性清单 |
 | **子 Skill** | [`npu-precision-compare`](./skills/npu-precision-compare/SKILL.md) | P7 / 独立 | 参考 vs 候选输出（文件/目录） | `precision_report.md`、`artifacts/precision/precision_report.json` | 日常张量/图像/视频输出级精度对齐（`cosine >= 0.999` + PSNR/SSIM）与 forward hook 逐层定位 |
 
 > **适用范围**：DiT 视频/图像生成模型（`text_encoder` → `DiT` → `VAE`）与 cosmos 类 World Model 的推理和训练。当前不覆盖 VLA / 机器人策略模型、单个 AscendC 算子底层开发、或尚未在 NPU 上跑通模型的深度迁移适配。
@@ -163,16 +164,16 @@ npu-skills/
     │   ├── SKILL.md
     │   ├── references/                    # profiling-recipes.md, profiling-analysis.md, diagnosis-playbook.md
     │   └── scripts/                       # profile_summary.py, profile_compare.py, npu_monitor.py
-    ├── npu-optimization-analysis/         # [P3+P4] SLO 可行性与优化点分析
+    ├── npu-optimization-analysis/         # [P3+P4] SLO 可行性、优化点分析与实验复核
     │   ├── SKILL.md
-    │   ├── assets/                        # slo-feasibility/optimization-analysis 模板、hardware-spec 模板
-    │   ├── references/                    # analysis-method.md, optimization-points.md
-    │   └── scripts/                       # compute_slo_bounds.py, check_slo_feasibility.py, check_optimization_analysis.py
-    ├── npu-op-optimize/                   # [P5] 融合算子/环境变量优化执行与侵入清单
+    │   ├── assets/                        # slo-feasibility/optimization-analysis/experiment-review 模板、hardware-spec 模板
+    │   ├── references/                    # analysis-method.md, optimization-points.md, code-optimization-playbook.md
+    │   └── scripts/                       # compute_slo_bounds.py, check_slo_feasibility.py, check_optimization_analysis.py, review_experiment_reports.py
+    ├── npu-op-optimize/                   # [P5] 逐项多 Agent 实验与侵入清单
     │   ├── SKILL.md
-    │   ├── assets/                        # env.default.sh, invasive-candidates-template.md
+    │   ├── assets/                        # env.default.sh, invasive-candidates-template.md, experiment-report-template.md
     │   ├── references/                    # warmstart-defaults.md, fusion-op-catalog.md, optimization-loop.md, inference/training playbooks
-    │   └── scripts/                       # scan_fusion_ops.py
+    │   └── scripts/                       # scan_fusion_ops.py, check_experiment_reports.py
     └── npu-precision-compare/             # [P7/独立] 输出级精度对比与逐层排查
         ├── SKILL.md
         ├── references/                    # precision-validation.md

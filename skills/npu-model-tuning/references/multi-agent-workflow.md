@@ -27,7 +27,7 @@
 |---|---|---|---|---|
 | **架构师**（主 Agent） | 项目经理 + 验收人 | 定目标/指标/口径/验收标准；维护 `state.json` 和台账；给 A/B/C 派活；检查每个交付物；升级需要用户拍板的决策；汇总最终报告和 patch | 不深入算子分析、不亲自写优化代码 | `final_report.md`、`optimization_ledger.md`、`invasive_candidates.md`、`patches/`、`agent/state.json` |
 | **小弟 A** | 调用链与基线分析师 | P1 静态调用链拆解（输出单一 `pipeline_breakdown.md`）；P2 先跑无打点基线，再按调用链设计打点、生成 `probes.patch`、跑分段拆解；P2 末采集 `prof/baseline/` 并写 manifest | 不提优化建议、不改模型逻辑（打点除外） | `pipeline_breakdown.md`、`baseline.json`（无打点基线 + `stage_breakdown`）、`prof/baseline/`、`artifacts/probes.patch`、`agent/handoff_A.md` |
-| **小弟 B** | Profiling 分析与优化工程师 | P3 做 SLO 可行性与两层下界；P4 分析 profiling 并做优化点分析；P5 形成候选清单并**实施无侵入 patch（Warm-start/环境变量/融合算子）**；写实验 spec（含验收阈值）；P7.5 分析 final profile 并填生效矩阵 | 不自己宣布测试通过（以 C 的数据为准）；不实现侵入性方案（只列清单并按预期收益排序） | `slo_feasibility.md`、`artifacts/slo_feasibility.json`、`profiling_analysis.md`、`optimization_analysis.md`、`artifacts/optimization_analysis.json`、`artifacts/optimization_candidates.json`、`patches/NNN-*.patch`、`final_profiling_analysis.md`、`optimization_verification.md`、`agent/handoff_B.md` |
+| **小弟 B** | Profiling 分析与优化工程师 | P3 做 SLO 可行性与两层下界；P4 按代码逻辑 + profiling 双轨做优化点分析；P5 为每个 `items[]` 建立独立实验 Agent 并汇总逐项小报告；P4 复核 P5 报告（`accept`/`retry`/`rollback`/`replan`）；P7.5 分析 final profile 并填生效矩阵 | 不自己宣布测试通过（以 C 的数据为准）；不替 P5 实验 Agent 伪造结果；不实现侵入性方案（只列清单并按预期收益排序） | `slo_feasibility.md`、`artifacts/slo_feasibility.json`、`profiling_analysis.md`、`optimization_analysis.md`、`artifacts/optimization_analysis.json`、`artifacts/experiment_reports.json`、`experiment_reports/<id>.md`、`experiment_review.md`、`artifacts/experiment_review.json`、`artifacts/optimization_candidates.json`、`patches/NNN-*.patch`、`final_profiling_analysis.md`、`optimization_verification.md`、`agent/handoff_B.md` |
 | **小弟 C** | 独立测试工程师 | 按 B 的 experiment spec 做单点测试：同轮 control vs candidate、同卡同输入、warmup/重复次数、性能 + 精度；P7.5 在干净卡/干净工作区按 manifest 采集 `prof/final/`（含最终环境变量）；保存原始日志和结果 | 不修改优化代码、不调整验收阈值、不替 B 下“是否采纳”的结论 | `artifacts/tests/<opt_id>/result.json`、`run.log`、`precision/`、`prof/final/`、`agent/handoff_C.md`（结果文件同时供 B 判定和架构师验收） |
 
 > **关键**：如果 B 只做分析不做实现，必须增加“小弟 D · 优化实施工程师”，否则流程会断在“谁改代码”。本技能默认 B 兼任实施。
@@ -61,8 +61,8 @@ flowchart TD
 | P1 调用链拆解 | A | 输出 Markdown 模型结构图 + 调用流程图 + 打点位置表 |
 | P2 无打点基线 + 分段拆解 | A | 先跑无打点基线（推理 1 warmup + 3 次取平均；训练 20 step 后 10 步取平均），再生成 probes.patch 做 pipeline 阶段拆解；C 可提前准备测试输入和参考输出 |
 | P3 SLO 可行性 | B | 基于 P2 `baseline.json` 与 `prof/baseline/` 计算 `T_emp` / `T_hw`，输出 `slo_feasibility.md` / `artifacts/slo_feasibility.json`；`marginal` 交架构师请用户决策 |
-| P4 Profiling 与优化点分析 | B | 直接分析 P2 的 `prof/baseline/`（默认不重采），写 `profiling_analysis.md`；再产出 `optimization_analysis.md` / `artifacts/optimization_analysis.json` |
-| P5 优化执行 | B（C 测试） | B 先做 Warm-start/环境变量组，再按优化点分析优先级实现融合算子替换；C 独立测；B 判定；架构师记录；侵入性候选列清单交用户 |
+| P4 Profiling 与优化点分析 | B | 直接分析 P2 的 `prof/baseline/`（默认不重采），写 `profiling_analysis.md`；再按代码逻辑 + profiling 双轨产出 `optimization_analysis.md` / `artifacts/optimization_analysis.json` |
+| P5 逐项实验 | B（每项实验 Agent + C 独立测） | 每个 `items[]` 一项实验、一个 Agent、一个变量：B 建 experiment_spec，实验 Agent/C 实施与复测，B 汇总 `experiment_reports/<id>.md` / `artifacts/experiment_reports.json`；P4 复核由 B 对照预期逐项给 `accept`/`retry`/`rollback`/`replan`，架构师记录；侵入性候选列清单交用户 |
 | P6 安全实施 | B | 每步 py_compile/import 校验；保留开关 |
 | P7 复测/精度 | C（B 判定） | C 做最终 paired 复测；B 对照预先阈值判定 |
 | P7.5 最终 profiling 复核 | C 采集 + B 分析（架构师验收） | C 在干净工作区、加载最终环境变量后按 `prof/baseline/manifest.json` 同口径采集 `prof/final/`；B 写 `final_profiling_analysis.md` / `optimization_verification.md`；架构师按硬门禁验收 |
@@ -265,8 +265,8 @@ agent/
 1. 先读 `agent/experience_recall.json` 中的 `optimization-methods` 和 `device-issues` 条目，把匹配项作为候选假设，不要直接照搬。
 2. P3 SLO 可行性：复用 A 的 `baseline.json` 与 `prof/baseline/`，按 `npu-optimization-analysis/references/analysis-method.md` 计算 `T_emp` / `T_hw`，运行 `compute_slo_bounds.py` 并写 `slo_feasibility.md`；`marginal` 时草拟 `agent/slo_decision.json` 交架构师请用户确认。
 3. P4 profiling 分析：**默认直接分析 A 的 `prof/baseline/`，不重新采集**（数据缺口或疑似快慢卡/通信异常时补充采集需用户确认并记录 `profile_scope` / `supplement_reason`），按 `references/profiling-analysis.md` 做 step_trace 分型、算子透视、Roofline 与慢卡判断，写 `profiling_analysis.md`。
-4. P4 优化点分析：按 `npu-optimization-analysis/references/optimization-points.md`，把 profiling 热点、`stage_breakdown` 占比、`pipeline_breakdown.md` 的 `file:line` 与经验召回转成 `optimization_analysis.md` / `artifacts/optimization_analysis.json`（收益必须是区间并记录 `gain_basis` 与 `confidence`）。
-5. P5 形成候选清单 `artifacts/optimization_candidates.json`，按 `optimization_analysis.json` 的优先级执行（先 Warm-start/环境变量组，再融合算子），分两组（推理场景优先查 `references/inference-optimization-playbook.md` 的路线图与"症状 → 候选"表；训练场景查 `references/training-optimization-playbook.md`）：
+4. P4 优化点分析：按 `npu-optimization-analysis/references/optimization-points.md` 与 `code-optimization-playbook.md`，把逐阶段代码审查（`repo` 源码）、profiling 热点、`stage_breakdown` 占比、`pipeline_breakdown.md` 的 `file:line` 与经验召回合并成 `optimization_analysis.md` / `artifacts/optimization_analysis.json`（双证据项给收益区间；代码-only 项标 `pending_measurement` 并写 `measurement_plan`）。
+5. P5 按 `optimization_analysis.json` 的 `items[]` 建立逐项实验队列（一项实验 = 一个 Agent = 一个变量；先 Warm-start/环境变量组，再融合算子与代码逻辑项），每项产出 `experiment_reports/<id>.md` + `artifacts/experiment_reports.json`；同时形成候选清单 `artifacts/optimization_candidates.json`，分两组（推理场景优先查 `references/inference-optimization-playbook.md` 的路线图与"症状 → 候选"表；训练场景查 `references/training-optimization-playbook.md`）：
    - `non_invasive`：**只允许环境变量组与融合算子替换**。融合算子必须先跑 `python scripts/scan_fusion_ops.py --detail --json <repo>/perf_reports/<date>/artifacts/fusion_ops.json`，只列本机实际存在的接口，并从 A 的 `pipeline_breakdown.md` 模型结构与调用映射定位到具体 `file:line`，参考签名/说明确认参数，按 `fusion-op-catalog.md` 的收益/精度规则筛选；
    - `invasive_pending_decision`：其余全部改动，**按预期性能收益从高到低排序**（依据优先级：P4 热点占比 × 预计消除比例 > 经验库实测 > 理论估算）。
 
@@ -304,10 +304,11 @@ agent/
    ```
 
    `invasive` 组使用同一结构，`intrusion` 填 `medium` / `high`，按 `priority_rank` 从高到低排序；预期收益必须写清是 P4 证据估算、经验库实测还是理论估算（标"待验证"）。
-5. 对 `non_invasive` 候选：实现 patch，保留开关和原实现，`py_compile` 通过后交 C。非 git 仓库按 `SKILL.md` P6 执行：每点动手前把待改文件备份到 `artifacts/backups/<opt_id>/` 并登记 `sha256`，改完立即生成该点 `diff -uN` patch 与 `changes.log`，确保可单点回退。
-6. 对 `invasive_pending_decision`：只写清单，不实现、不排期，由架构师按优先级汇总成决策清单交用户。
-7. 收到 C 的结果后，**按事先写死的阈值**判定：`accepted` / `rejected` / `inconclusive`，并写清依据；不达标就回滚或提出下一个变体。
-8. **P7.5 最终 profiling 分析**：收到 C 采集的 `prof/final/` 后，与 `prof/baseline/` 按相同口径分析（`<skills_root>/npu-profiling/scripts/profile_compare.py` 或 `profile_summary.py`），写 `final_profiling_analysis.md`，并填 `optimization_verification.md` 的每个已采纳优化点：预期签名、baseline 证据、final 证据、逐点收益、状态。`failed` 项反馈架构师回查/回滚，`time_only` 需引用 C 的 P7 `result.json` 成对数据。
+6. 对 `non_invasive` 候选：实现 patch，保留开关和原实现，`py_compile` 通过后交 C。非 git 仓库按 `SKILL.md` P6 执行：每点动手前把待改文件备份到 `artifacts/backups/<opt_id>/` 并登记 `sha256`，改完立即生成该点 `diff -uN` patch 与 `changes.log`，确保可单点回退。
+7. 对 `invasive_pending_decision`：只写清单，不实现、不排期，由架构师按优先级汇总成决策清单交用户。
+8. 每个实验 Agent 收到 C 的结果后，按事先写死的阈值写该实验小报告：`experiment_reports/<item_id>.md` 与 `artifacts/experiment_reports.json` 条目，记录性能、精度、抖动、是否达到预期、建议；不得自行把“未验证”写成“固化收益”。
+9. **P4 实验复核**：B 以 `npu-optimization-analysis`（`analysis_scope=experiment_review`）逐项对照 `optimization_analysis.json` 的 `expected_gain_pct` / `confidence` / `measurement_plan`，给出 `accept` / `retry` / `rollback` / `replan`，写 `experiment_review.md` / `artifacts/experiment_review.json`；只有 `accept` 进入固化候选，`retry` 返回 P5 再测，`rollback` 回退，`replan` 回 P4 修正优化点。
+10. **P7.5 最终 profiling 分析**：收到 C 采集的 `prof/final/` 后，与 `prof/baseline/` 按相同口径分析（`<skills_root>/npu-profiling/scripts/profile_compare.py` 或 `profile_summary.py`），写 `final_profiling_analysis.md`，并填 `optimization_verification.md` 的每个已采纳优化点：预期签名、baseline 证据、final 证据、逐点收益、状态。`failed` 项反馈架构师回查/回滚，`time_only` 需引用 C 的 P7 `result.json` 成对数据。
 
 **不做**：不宣布自己实现的东西“通过”，必须等 C 的数据；不修改 C 的测试脚本或阈值；不自己采集 `prof/final/`（避免在开发工作区自证）。
 

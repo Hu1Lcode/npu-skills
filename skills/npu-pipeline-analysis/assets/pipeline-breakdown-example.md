@@ -10,7 +10,7 @@
 | 实际 Python 入口 | `examples/wan_demo/infer.py:42` |
 | 运行模式 | `inference`（用户确认） |
 | 关键参数 | `num_inference_steps=10`、`height=720`、`width=1280`、`batch=1` |
-| 环境变量 | `ASCEND_RT_VISIBLE_DEVICES=0`、`TASK_QUEUE_ENABLE=1` |
+| 环境变量 | `ASCEND_RT_VISIBLE_DEVICES=0`、`TASK_QUEUE_ENABLE=2` |
 | 模式判定证据 | `run_infer.sh:3` 的 `python infer.py --num_inference_steps 10`；`infer.py:55` 的 `for step in range(num_inference_steps)` |
 
 ## 2. 阶段切分表

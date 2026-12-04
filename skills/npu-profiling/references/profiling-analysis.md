@@ -19,8 +19,8 @@
 | 检查项 | 要求 | 缺失处理 |
 |---|---|---|
 | `step_trace_time.csv` | 存在且至少覆盖 1 个完整 step/推理 | 训练场景缺失则重采；推理无训练循环时可能不生成，改用 kernel_details/op_statistics + P2 分段统计 |
-| `kernel_details.csv` | 含 `Task Type`、`Duration(us)`；Level1 + PipeUtilization 下应有 pipe 比率列 | 检查 profiler 级别与 `aic_metrics` 配置后重采 |
-| `op_statistics.csv` / `op_summary.csv` | 至少一个存在，用于算子聚合 | 只靠 kernel_details 也可，但聚合口径要说明 |
+| `kernel_details.csv` | 含 `Duration(us)` 与 `Task Type`（新版 torch_npu 可能只有 `Accelerator Core`，如 AI_CORE/AI_VECTOR_CORE/MIX_AIC/MIX_AIV/AI_CPU）；Level1 + PipeUtilization 下应有 pipe 比率列 | 检查 profiler 级别与 `aic_metrics` 配置后重采；无 `Task Type` 时按 `Accelerator Core` 聚合并在报告中注明列名 |
+| `op_statistic.csv` / `op_statistics.csv` / `op_summary.csv` | 至少一个存在，用于算子聚合（不同 CANN 版本文件名有单复数差异） | 只靠 kernel_details 也可，但聚合口径要说明 |
 | 多卡场景 | 默认只采/只分析主 rank（如 rank 0）一份；全 rank 仅限用户确认的慢卡/通信专项 | 记录采集范围，避免把单卡结论套到集群；需要集群结论时先向用户申请补采全 rank |
 | 采集开销 | 记录 profiler 配置与 active 步数 | 写进 `manifest.json`，报告可复现 |
 
@@ -112,6 +112,8 @@ Free%          = Σ Free                          / Σ 总时间
 
 ## 4. Hostbound（Free > 20%）：找"谁在等"
 
+> **低 Free 不等于没有下发问题**：`Free > 20%` 只是全局 Hostbound 判据。即使分型为 Computing，也必须在报告中做一次“空泡与下发快速检查”：从 `step_trace_time.csv` 记录 Free/Bubble/Preparing，从 `api_statistic.csv` 统计 `launch` / `aclrtLaunchKernelWithHostArgs` 的次数与累计时间，从 `kernel_details.csv` 统计 `Duration < 10 us` kernel 的数量与 device 时间占比，并说明局部小算子压力对应哪个阶段/算子。host API 累计时间存在层级重叠和异步 overlap，不能直接与 E2E 相加。
+
 ### 4.1 设备侧证据
 
 - 小 kernel 数量极多、`Duration` 很短，但相邻 kernel 之间有空隙；
@@ -134,7 +136,7 @@ MindStudio Insight 采集的系统 trace 可分析：
 | 方向 | 手段 | 备注 |
 |---|---|---|
 | 减少算子数 | 融合算子（RMSNorm/RoPE/Add+Norm 等） | 见 `fusion-op-catalog.md` |
-| 下发优化 | `TASK_QUEUE_ENABLE=1/2`（按版本实测） | 环境变量，无侵入 |
+| 下发优化 | `TASK_QUEUE_ENABLE=2`（二级流水下发；旧版本不支持时再试 1） | 环境变量，无侵入 |
 | 绑核 | `CPU_AFFINITY_CONF=2` | 避免跨 NUMA |
 | 图模式 | torchair / npugraph_ex | 中侵入，列清单 |
 | 数据加载 | `num_workers`、`pin_memory`、预取、`/dev/shm` 缓存 | 训练场景优先 |
@@ -166,7 +168,7 @@ msprof-analyze cluster -d ./profiling_data -m slow_rank -o ./result
 | 个别 rank 常年等待 | 慢卡 / 负载不均 | 慢卡检测、数据分片、绑核 |
 | 小消息多、时延高 | 通信粒度太细 | 增大 batch、梯度累积、合并通信 |
 
-无侵入手段：`HCCL_BUFFSIZE` 调整（按版本与显存权衡）；有侵入：并行策略、通信组重构等，只列清单按预期收益降序交用户。
+无侵入手段：`HCCL_BUFFSIZE` 调整（按版本与显存权衡）；有侵入：并行策略、通信组重构等只作为诊断方向列出，正式收益排序与执行决策交给 `npu-optimization-analysis` 与 P5b。
 
 ### 5.3 多卡 DiT 专项
 
@@ -256,19 +258,22 @@ MFU = 模型每步理论 FLOPs / (step_time × NPU 峰值 FLOPS × 卡数)
 
 ## 证据
 - Top-N 高耗时算子（名称、耗时、占比、指令占比关键列）
+- 空泡与下发检查：Free/Bubble/Preparing、`launch`/`aclrtLaunchKernelWithHostArgs` 次数与累计时间、`Duration < 10 us` kernel 数量与 device 时间占比（即使 Free ≤ 20% 也要写）
 - Roofline 结果（如有）
 - 多卡均衡性 / 慢卡结论（如有）
 - 与 P2 分段耗时的对应关系
 
-## 候选优化方向（按优先级）
-| 方向 | 依据 | 预期收益 | 侵入性 | 风险 |
-|---|---|---|---|---|
+## 候选方向（诊断参考，未排序）
+| 方向 | 对应证据 | 可能机制 | 待验证项 |
+|---|---|---|---|
 
 ## 限制与置信度
 - 采集范围、样本量、profiler 开销、未覆盖模块
 ```
 
 候选方向必须能回指到本节的具体证据（哪个算子、哪个指标、哪张表），不能只写"感觉 attention 慢"。
+
+> 本表只作为 P4 优化点分析的输入线索：不做收益排序、不承诺收益、不区分执行批次。正式排序、收益区间与 P5 执行边界见 `optimization_analysis.md`；P5 不得从本报告直接执行。
 
 ## 9. P7.5 最终全栈 Profile 复核
 

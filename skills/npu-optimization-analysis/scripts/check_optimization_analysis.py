@@ -11,25 +11,29 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import sys
 
 CATEGORIES = {
     "env", "fusion", "attention_backend", "parallel", "graph",
-    "quantization", "memory", "dataloader", "other",
+    "quantization", "memory", "dataloader", "io", "other",
 }
-GAIN_BASES = {"profiling_share_x_elimination", "experience", "theoretical"}
+ANALYSIS_TRACKS = {"code_logic", "profiling", "both"}
+GAIN_BASES = {
+    "profiling_share_x_elimination", "experience", "theoretical", "pending_measurement",
+}
 CONFIDENCES = {"high", "medium", "low"}
 INTRUSIONS = {"none", "low", "medium", "high"}
 EFFORTS = {"low", "medium", "high"}
-EVIDENCE_TYPES = {"profiling", "stage", "experience"}
+EVIDENCE_TYPES = {"profiling", "stage", "experience", "code"}
 REQUIRED = {
     "schema_version", "mode", "baseline_ref", "profile_ref", "pipeline_ref",
     "profiling_analysis_ref", "summary", "items", "do_not_pursue",
     "assumptions", "unresolved",
 }
 REQUIRED_ITEM = {
-    "id", "priority_rank", "name", "category", "stage", "component", "file_line",
-    "evidence", "expected_gain_pct", "gain_basis", "confidence", "intrusion",
+    "id", "priority_rank", "name", "analysis_track", "category", "stage", "component",
+    "file_line", "evidence", "expected_gain_pct", "gain_basis", "confidence", "intrusion",
     "effort", "risk", "dependencies", "rollback",
 }
 
@@ -43,9 +47,13 @@ def number(value):
     return isinstance(value, (int, float)) and not isinstance(value, bool)
 
 
-def check_gain(value, label, errors):
+def check_gain(value, label, errors, allow_none=False):
+    if value is None:
+        if not allow_none:
+            errors.append(f"{label} 不能为空；无量化收益时必须写 null + gain_basis=pending_measurement")
+        return
     if not isinstance(value, list) or len(value) != 2:
-        errors.append(f"{label} 必须是 [下限, 上限] 两项数组")
+        errors.append(f"{label} 必须是 [下限, 上限] 两项数组，或 null（待测量）")
         return
     low, high = value
     if not number(low) or not number(high):
@@ -108,6 +116,8 @@ def check_payload(payload):
         elif rank in ranks:
             errors.append(f"items 重复 priority_rank: {rank}")
         ranks.add(rank)
+        if item.get("analysis_track") not in ANALYSIS_TRACKS:
+            errors.append(f"items[{index}].analysis_track 非法: {item.get('analysis_track')!r}")
         if item.get("category") not in CATEGORIES:
             errors.append(f"items[{index}].category 非法: {item.get('category')!r}")
         if not isinstance(item.get("name"), str) or not item.get("name").strip():
@@ -116,9 +126,19 @@ def check_payload(payload):
             errors.append(f"items[{index}].stage 不能为空")
         if not isinstance(item.get("component"), str) or not item.get("component").strip():
             errors.append(f"items[{index}].component 不能为空")
-        if not isinstance(item.get("file_line"), str) or not item.get("file_line").strip():
-            errors.append(f"items[{index}].file_line 不能为空（无法回指时写 unknown 并进 do_not_pursue）")
+        file_line = item.get("file_line")
+        if (
+            not isinstance(file_line, str)
+            or not file_line.strip()
+            or file_line.strip().lower() == "unknown"
+            or not re.search(r":\d+", file_line)
+        ):
+            errors.append(
+                f"items[{index}].file_line 必须是具体 `file:line`（如 model/norm.py:42）；"
+                "无法定位代码时进 do_not_pursue"
+            )
         evidence = item.get("evidence")
+        evidence_types = set()
         if not isinstance(evidence, list) or not evidence:
             errors.append(f"items[{index}].evidence 必须是非空数组")
         else:
@@ -128,13 +148,38 @@ def check_payload(payload):
                     continue
                 if ev.get("type") not in EVIDENCE_TYPES:
                     errors.append(f"items[{index}].evidence[{ev_index}].type 非法: {ev.get('type')!r}")
+                evidence_types.add(ev.get("type"))
                 if not isinstance(ev.get("ref"), str) or not ev.get("ref").strip():
                     errors.append(f"items[{index}].evidence[{ev_index}].ref 不能为空")
                 if not isinstance(ev.get("detail"), str) or not ev.get("detail").strip():
                     errors.append(f"items[{index}].evidence[{ev_index}].detail 不能为空")
-        check_gain(item.get("expected_gain_pct"), f"items[{index}].expected_gain_pct", errors)
-        if item.get("gain_basis") not in GAIN_BASES:
-            errors.append(f"items[{index}].gain_basis 非法: {item.get('gain_basis')!r}")
+        track = item.get("analysis_track")
+        if track == "code_logic" and "code" not in evidence_types:
+            errors.append(f"items[{index}].analysis_track=code_logic 时必须包含 code 证据")
+        if track == "profiling" and "profiling" not in evidence_types:
+            errors.append(f"items[{index}].analysis_track=profiling 时必须包含 profiling 证据")
+        if track == "both" and not {"code", "profiling"} <= evidence_types:
+            errors.append(f"items[{index}].analysis_track=both 时必须同时包含 code 与 profiling 证据")
+        gain_basis = item.get("gain_basis")
+        if gain_basis not in GAIN_BASES:
+            errors.append(f"items[{index}].gain_basis 非法: {gain_basis!r}")
+        check_gain(
+            item.get("expected_gain_pct"),
+            f"items[{index}].expected_gain_pct",
+            errors,
+            allow_none=gain_basis == "pending_measurement",
+        )
+        if gain_basis == "pending_measurement":
+            plan = item.get("measurement_plan")
+            if not isinstance(plan, str) or not plan.strip():
+                errors.append(f"items[{index}].gain_basis=pending_measurement 时必须写 measurement_plan")
+            if item.get("confidence") == "low":
+                errors.append(
+                    f"items[{index}].gain_basis=pending_measurement 时 confidence 至少为 medium；"
+                    "没有把握的代码猜测应进 do_not_pursue"
+                )
+        elif "measurement_plan" in item and not isinstance(item.get("measurement_plan"), str):
+            errors.append(f"items[{index}].measurement_plan 必须是字符串")
         if item.get("confidence") not in CONFIDENCES:
             errors.append(f"items[{index}].confidence 非法: {item.get('confidence')!r}")
         if item.get("intrusion") not in INTRUSIONS:
@@ -171,7 +216,28 @@ def check_payload(payload):
         )
         if ranked and top_priority != ranked[0].get("id"):
             errors.append("summary.top_priority 必须等于 priority_rank=1 的 id")
-    check_gain(summary.get("expected_total_gain_pct"), "summary.expected_total_gain_pct", errors)
+        quantified = [
+            item for item in items
+            if isinstance(item, dict) and isinstance(item.get("expected_gain_pct"), list)
+        ]
+        pending = [
+            item for item in items
+            if isinstance(item, dict) and item.get("gain_basis") == "pending_measurement"
+        ]
+        if quantified and pending:
+            max_quantified = max(item.get("priority_rank", 0) for item in quantified)
+            min_pending = min(item.get("priority_rank", 0) for item in pending)
+            if min_pending < max_quantified:
+                errors.append("pending_measurement 项必须排在所有已量化项之后")
+        allow_null_total = not quantified
+    else:
+        allow_null_total = True
+    check_gain(
+        summary.get("expected_total_gain_pct"),
+        "summary.expected_total_gain_pct",
+        errors,
+        allow_none=allow_null_total,
+    )
     if summary.get("confidence") not in CONFIDENCES:
         errors.append(f"summary.confidence 非法: {summary.get('confidence')!r}")
     return errors
@@ -182,7 +248,7 @@ def check_report(path):
     if not os.path.exists(path):
         return [f"缺少文件: {path}"]
     text = open(path, "r", encoding="utf-8").read()
-    required = ("## 1.", "## 2.", "## 3.", "## 4.", "## 5.", "预期收益", "do_not_pursue")
+    required = ("## 1.", "## 2.", "## 3.", "## 4.", "## 5.", "分析轨道", "来源", "预期收益", "do_not_pursue")
     for item in required:
         if item not in text:
             errors.append(f"optimization_analysis.md 缺少关键内容: {item}")

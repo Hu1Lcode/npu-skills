@@ -17,7 +17,7 @@ metadata:
 
 ## Purpose
 
-对 Ascend NPU 上的训练或推理任务进行 torch_npu.profiler 采集与 `npu-smi` 遥测采样，或直接分析已有的 profiling 产物目录，完成 Computing / Communication / Free 瓶颈分型、Task Type（AICore / AIV / AICPU / HCCL）占比统计、Top-N 热点算子定位，并输出可执行的候选优化方向。同时支持 P7.5 最终全栈复核：对 `prof/baseline/` 与 `prof/final/` 做同口径对比，验证优化机制真实生效与瓶颈迁移。
+对 Ascend NPU 上的训练或推理任务进行 torch_npu.profiler 采集与 `npu-smi` 遥测采样，或直接分析已有的 profiling 产物目录，完成 Computing / Communication / Free 瓶颈分型、Task Type（AICore / AIV / AICPU / HCCL）占比统计、Top-N 热点算子定位，并输出诊断结论与待验证的候选方向。正式优化点排序、收益区间与执行边界由 `npu-optimization-analysis` 负责。同时支持 P7.5 最终全栈复核：对 `prof/baseline/` 与 `prof/final/` 做同口径对比，验证优化机制真实生效与瓶颈迁移。
 
 本技能可**独立运行**（支持仅传入已有 `<out_dir>/prof/` 目录直接做分析，无需重新上卡采集），也可作为 `npu-model-tuning` SOP 的 P4 阶段与 P7.5 最终 Profiling 复核的执行方。**SOP P4 的默认行为是直接分析 P2 已采集的 `<out_dir>/prof/baseline/`，不重新采集**；只有数据缺口或单卡 profile 出现明显快慢卡/通信异常时才允许补充采集，且必须经用户确认并在报告中记录 `profile_scope` / `supplement_reason`。
 
@@ -27,7 +27,7 @@ metadata:
 
 ### Required Inputs（二选一）
 - **L1**：`task=profiling`、`mode`、`out_dir`（需用户确认）；
-- **分析模式（L2）**：已采集的 `<out_dir>/prof/` 产物目录（含 step_trace_time / kernel_details / op_statistics CSV 文件 等）；
+- **分析模式（L2）**：已采集的 `<out_dir>/prof/` 产物目录（含 step_trace_time / kernel_details / op_statistic(s) CSV 文件 等）；
 - **采集+分析模式（L2）**：目标模型代码目录 + 启动脚本/命令 + 目标 NPU 卡号。
 
 ### Optional Inputs
@@ -39,7 +39,7 @@ metadata:
 ### Standardized Outputs
 - `<out_dir>/prof/` 与 `<out_dir>/prof/manifest.json`（采集模式下持久化原始产物及配置元数据）；
 - `<out_dir>/artifacts/npu_smi.csv`（采集期间的 HBM / AICore% / 功耗 / 温度遥测）；
-- `<out_dir>/profiling_analysis.md`：包含瓶颈分型、Task Type 占比、Top-N 热点、根因分析以及按「无侵入 / 有侵入（按预期收益降序）」分组的候选优化方向；
+- `<out_dir>/profiling_analysis.md`：包含瓶颈分型、Task Type 占比、Top-N 热点、根因分析以及「候选方向（诊断参考，未排序、未定量）」；正式排序与收益区间不在本报告；
 - P7.5 模式额外产出：`<out_dir>/final_profiling_analysis.md` 与 `<out_dir>/artifacts/profile_compare.json`（baseline vs final 的 step_trace、Task Type、Top-N kernel/算子对比）；
 - `<out_dir>/agent/result_summary.md`：R4 统一结果摘要（模板见 `<skills_root>/npu-model-tuning/assets/result-summary-template.md`）；
 - `<out_dir>/agent/experience_candidates.json`、`<out_dir>/agent/experience_harvest.json`：R5 经验回收候选与沉淀结果（无经验时候选为 `[]`）。
@@ -56,11 +56,11 @@ metadata:
    - **独立分析模式**：直接使用用户提供的已有 `<out_dir>/prof/`（或 `--profile-dir`），不要求上卡；
    - **独立采集模式或补充采集**：使用 `torch_npu.profiler` 包住目标流水线，推理默认仅采主 rank 且 denoise steps 降为 **5 步**；训练采 **3–5 个 step**（避免产生 GB 级 trace）；开启 `ProfilerActivity.CPU + NPU` 与 `_ExperimentalConfig(profiler_level=Level1, aic_metrics=PipeUtilization)`；同步运行 `scripts/npu_monitor.py` 记录 `npu-smi`，并在 `<out_dir>/prof/manifest.json` 记录命令、步数与版本；
    - **补充采集门禁**：仅当 `step_trace_time.csv` / `kernel_details.csv` 缺失、数据明显不完整，或单卡 profile 显示 `Communication(Not Overlapped) > 10%`、step 抖动 > 10% 且无法解释、多卡扩展明显非线性/疑似慢卡时启用；默认单 rank，全 rank 采集必须经用户确认，并在 `profiling_analysis.md` 记录 `profile_scope` 与 `supplement_reason`。
-2. **Analyze key metrics（汇总核心指标）**：运行 `scripts/profile_summary.py` 解析 step_trace_time / kernel_details / op_statistics CSV 文件（缺失回退 op_summary CSV），多 rank 场景用 `--rank N` 指定目标 rank。
+2. **Analyze key metrics（汇总核心指标）**：运行 `scripts/profile_summary.py` 解析 step_trace_time / kernel_details / op_statistic(s) CSV 文件（缺失回退 op_summary CSV；kernel_details 无 Task Type 时按 Accelerator Core 聚合），多 rank 场景用 `--rank N` 指定目标 rank。
 3. **Classify bottlenecks（瓶颈分型与下钻）**：
    - 依据 Computing / Communication / Free 占比判定计算受限、通信受限或调度/Hostbound；
-   - 检查 AICPU 回退、小算子下发瓶颈、内存搬运（memcpy/format_cast）、快慢卡不均与 Roofline/MFU。
-4. **Generate diagnosis report（生成诊断与优化方向）**：对照 `references/diagnosis-playbook.md`，将每条瓶颈证据映射为「无侵入（环境变量 / 融合算子）」与「有侵入（按预期收益降序）」两组方向，写入 `<out_dir>/profiling_analysis.md`。
+   - 检查 AICPU 回退、小算子下发瓶颈（即使 Free ≤ 20%，也要做 launch 次数/累计时间与 `Duration < 10 us` kernel 占比的快速检查）、内存搬运（memcpy/format_cast）、快慢卡不均与 Roofline/MFU。
+4. **Generate diagnosis report（生成诊断与候选方向）**：对照 `references/diagnosis-playbook.md`，把每条瓶颈证据映射为可能机制与待验证项，写入 `<out_dir>/profiling_analysis.md` 的「候选方向（诊断参考，未排序）」；不在本报告做收益排序或执行承诺，正式排序/gain/执行边界由 `npu-optimization-analysis` 的 `optimization_analysis.md` 负责。
 5. **P7.5 final profiling comparison（最终全栈复核，可选/被总控调用时执行）**：核对 `prof/baseline/manifest.json` 与 `prof/final/manifest.json` 的 profiler 配置、rank、warmup、active/denoise steps、输入规格一致；运行 `scripts/profile_compare.py --baseline <out_dir>/prof/baseline --final <out_dir>/prof/final --json <out_dir>/artifacts/profile_compare.json`，生成 `<out_dir>/final_profiling_analysis.md`（详见 `references/profiling-analysis.md` 的 P7.5 章节）。
 6. **Summarize（R4 结果摘要）**：写 `<out_dir>/agent/result_summary.md`（模板见 `<skills_root>/npu-model-tuning/assets/result-summary-template.md`），汇总瓶颈分型、Top 热点、经验使用情况与输出件路径。
 7. **Harvest experience（R5 经验回收）**：复盘本次执行，把可复用的瓶颈诊断、AICPU/HCCL/Free 判定与 trace 分析经验写入 `<out_dir>/agent/experience_candidates.json`；无经验时写 `[]`。运行 `python <skills_root>/npu-model-tuning/scripts/harvest_experience.py --out-dir <out_dir>`，生成 `<out_dir>/agent/experience_harvest.json`（`updated` / `partial` / `no_update`；`rejected` 必须修正后重跑），并把结果补进 `agent/result_summary.md` 第 6 节，不得跳过。

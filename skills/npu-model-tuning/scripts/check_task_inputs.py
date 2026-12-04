@@ -30,7 +30,7 @@ TASKS = (
     "precision_compare",
 )
 MODES = ("inference", "training")
-ANALYSIS_SCOPES = ("slo", "optimization_points", "both")
+ANALYSIS_SCOPES = ("slo", "optimization_points", "both", "experiment_review")
 DEFAULTS = {
     "precision_threshold": 0.999,
     "baseline_runs": 3,
@@ -143,7 +143,9 @@ def requirement_for(task, values):
         requirements["L2"] = ["profile_dir"]
     if task == "optimization_analysis":
         scope = values.get("analysis_scope") or "both"
-        if scope == "optimization_points":
+        # 优化点分析必须逐阶段审查源码并回指 file:line；SLO-only 与实验复核不要求代码目录。
+        requirements["L2"] = ["repo"] if scope in ("optimization_points", "both") else []
+        if scope in ("optimization_points", "experiment_review"):
             requirements["L3"] = []
         else:
             requirements["L3"] = ["metric", "target"]
@@ -196,13 +198,18 @@ def question_for(field, values, suggestion=None):
     if field == "target":
         return "请提供绝对时间目标（如推理 `<= 800`，单位 ms；训练 `<= 2.5`，单位 s），不要使用 `>= 1.20x` 这类相对加速比。"
     if field == "analysis_scope":
-        return "请确认分析范围：`slo`（仅 SLO 可行性）、`optimization_points`（仅优化点）还是 `both`（两者都做）？"
+        return (
+            "请确认分析范围：`slo`（仅 SLO 可行性）、`optimization_points`（仅优化点分析）、"
+            "`both`（SLO + 优化点）还是 `experiment_review`（复核 P5 逐项实验报告）？"
+        )
     if field == "devices":
         return "请提供目标 NPU 卡号（如 `0` 或 `0,1`），用于空闲校验与执行。"
     if field == "run_commands":
         return "请提供恰好两组运行命令：参考输出命令和候选输出命令；或直接提供 `reference` 与 `candidate` 输出路径。"
     if field == "profile_dir":
         return "请提供已有 profiling 目录（含 profiler trace），或改为提供 `repo` + `entry` + `devices` 进行采集。"
+    if field == "repo" and values.get("task") == "optimization_analysis":
+        return "请提供目标代码目录（`repo`），用于按调用链逐阶段做代码逻辑审查并回指 `file:line`。"
     return f"请提供{label}（`{field}`）的准确值。"
 
 

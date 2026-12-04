@@ -41,12 +41,31 @@ T_emp_ms = mean_over_valid_steps((computing_us + communication_us) per step) / 1
 ```json
 {
   "value_ms": 0.0,
+  "raw_value_ms": 0.0,
+  "profile_total_ms": 0.0,
+  "profiler_overhead_pct": 0.0,
+  "normalization": "baseline/profile_total",
   "method": "computing_plus_communication | kernel_total",
   "confidence": "high | medium | low"
 }
 ```
 
-同时在 `components` 中保留 `computing_ms`、`communication_ms`、`free_ms`，并记录 `profile.source_files`。
+同时在 `components` 中保留 `computing_ms`、`communication_ms`、`free_ms`，并记录 `profile.source_files`。`raw_value_ms` / `profile_total_ms` / `profiler_overhead_pct` / `normalization` 仅在触发 2.4 的归一化时出现。
+
+### 2.4 Profiler 采集开销归一
+
+若 `profile_total_ms`（该次 profile 的 Computing + Communication + Free）高于无打点 `baseline.value_ms`，说明 profiler 本身让运行变慢，此时不能直接用 profile 的 Computing + Communication 与 baseline 比较：
+
+```text
+scale = baseline_ms / profile_total_ms
+T_emp_ms = raw_T_emp_ms × scale
+profiler_overhead_pct = (profile_total_ms / baseline_ms - 1) × 100
+```
+
+- `raw_value_ms` 保留归一前的 T_emp，`profile_total_ms` 记录 profile 总耗时；
+- `T_emp.value_ms` 使用归一后的值，SLO 判定与 `speedup_ceiling` 都基于该值；
+- 报告必须同时写出原始 profile 总耗时、profiler 开销百分比与归一后的 T_emp；
+- 归一只能修正采集开销的量级偏差，不能修正采集期间的调度扰动；占比与排序仍以原始 profile 为准。
 
 ## 3. `T_hw`：硬件 Roofline 理论下界
 
@@ -110,7 +129,7 @@ required_speedup = baseline_ms / target_ms
 speedup_ceiling  = baseline_ms / T_emp_ms
 ```
 
-- `speedup_ceiling` 是“消除全部 Free / 调度空泡”后的经验加速上限，不代表可全部实现；
+- `speedup_ceiling` 是“消除全部 Free / 调度空泡”后的经验加速上限，不代表可全部实现；若触发 2.4 的 profiler 开销归一，此处使用归一后的 `T_emp_ms`，`raw_value_ms` 仅用于追溯；
 - `limiting_stage` 取 `baseline.stage_breakdown.stages` 中 `mean_ms` 最大的阶段；阶段分析只做归因，不构造阶段级理论下界。
 
 ### 4.3 置信度
@@ -134,12 +153,13 @@ expected_gain_pct = evidence_hotspot_share_pct × estimated_elimination_ratio
   - `profiling_share_x_elimination`：有当前任务 profiling 热点占比；
   - `experience`：来自经验库且注明经验 ID/适用条件；
   - `theoretical`：只有理论推导，必须标“待验证”；
+  - `pending_measurement`：只有代码逻辑证据、当前没有可量化 hotspot；`expected_gain_pct=null`，必须写 `measurement_plan`，不能编造区间；
 - `confidence`：
   - `high`：热点占比 ≥ 10% 且消除比例有实测/强经验依据；
   - `medium`：热点占比可见但消除比例来自经验或类比；
-  - `low`：只有理论或弱证据。
+  - `low`：只有理论、代码假设或弱证据。
 
-**禁止**把多个优化点的收益直接相加作为总收益；`summary.expected_total_gain_pct` 只是区间提示，执行后必须按单点增量实测更新。
+**禁止**把多个优化点的收益直接相加作为总收益；`summary.expected_total_gain_pct` 只是已量化项的区间提示，全部为 `pending_measurement` 时写 `null`；执行后必须按单点增量实测更新。
 
 ## 6. 输出自检
 

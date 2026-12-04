@@ -14,7 +14,7 @@
 
 | 下界 | 数值 | 方法 | 状态 | 置信度 | 说明 |
 |---|---:|---|---|---|---|
-| `T_emp`（实测经验下界） | `<... ms>` | `computing_plus_communication` / `kernel_total` | measured | high/medium/low | Computing `<...>` + Communication `<...>`；训练按有效 step 平均，推理按一次完整 pipeline 汇总 |
+| `T_emp`（实测经验下界） | `<... ms>` | `computing_plus_communication` / `kernel_total` | measured | high/medium/low | Computing `<...>` + Communication `<...>`；训练按有效 step 平均，推理按一次完整 pipeline 汇总；若 profile 总耗时高于 baseline，写归一后数值并注明 `raw_value_ms` 与 `profiler_overhead_pct` |
 | `T_hw`（硬件 Roofline 下界） | `<... ms / null>` | `roofline` / `utilization_normalized` / `null` | measured / estimated / undetermined | high/medium/low | `<FLOPs / peak TFLOPS 与 bytes / peak GB/s 的计算过程，或缺失原因>` |
 
 ## 3. SLO 判定

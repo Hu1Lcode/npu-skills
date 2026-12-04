@@ -141,25 +141,28 @@ vae_decode  [T9/T10]  VAE decoder
 | # | 阶段 | 说明 |
 |---|---|---|
 | 1 | dataloader / batch fetch | 含数据加载、预处理、H2D 拷贝（常是空泡来源）；若前处理独立于 dataloader，可单列 `preprocess` |
+| 1.1 | preprocess（可选） | 独立的 CPU/GPU 前处理；只有计入 `s_per_step` 时才单列并计时 |
 | 2 | forward | 前向总时间（含 loss） |
 | 2.1 | forward.text_encode | text encoder / tokenizer 文本编码 |
 | 2.2 | forward.vae_encode | VAE encoder（forward 内在线编码图像/视频时） |
 | 2.3 | forward.dit | DiT / transformer 主体前向 |
 | 2.4 | forward.vae_decode | VAE decoder（训练 forward 含重建/解码时） |
 | 2.5 | forward.loss | loss 计算（如与 DiT 分开） |
-| 3 | backward | 反向 |
+| 3 | backward | 反向（含梯度计算与反向传播；DDP all-reduce 在这里） |
 | 4 | optimizer.step() | 更新权重（含梯度累积 / DDP/HCCL 通信） |
 | 5 | scheduler.step() | 学习率调度等（如框架在 step 内执行） |
 | 6 | zero_grad() | 清零 |
+| 7 | postprocess（可选） | 独立的 CPU 后处理；只有计入 `s_per_step` 时才单列并计时 |
+| 8 | save_io（可选） | 视频/图像落盘、编码与同步写；只有计入 `s_per_step` 时才单列并计时 |
 
-`forward` 必须拆到模型组件级，不能只留一个总数；`forward.text_encode` / `forward.vae_encode`（或 `forward.vae_decode`）/ `forward.dit` / `forward.loss` 是训练侧主要优化点，也是 P2 打点 `Tn` 的规划依据。**模型组件就是最小粒度，不再向组件内部（DiT 的 attention / FFN / block、VAE 内部层）继续拆**；若还有独立的音频/视觉等条件编码器，按模型组件继续列出。更细粒度的组件内热点交给 `npu-profiling`。
+`forward` 必须拆到模型组件级，不能只留一个总数；`forward.text_encode` / `forward.vae_encode`（或 `forward.vae_decode`）/ `forward.dit` / `forward.loss` 是训练侧主要优化点，也是 P2 打点 `Tn` 的规划依据。**模型组件就是最小粒度，不再向组件内部（DiT 的 attention / FFN / block、VAE 内部层）继续拆**；若还有独立的音频/视觉等条件编码器，按模型组件继续列出。更细粒度的组件内热点交给 `npu-profiling`。`preprocess` / `postprocess` / `save_io` 是可选阶段：只有在训练 step 内实际执行且被 `s_per_step` 计时覆盖时才列出，否则不得计入阶段表，也不能把它们的优化收益算进 step 收益。
 
 多卡/多进程：标注哪些阶段含通信（DDP all-reduce、HCCL）；把 `torchrun` 启动方式、rank 数、并行策略写进 P0 记录。
 
 ## 注意事项
 
 - 模型定义必须落到类/函数和 `file:line`；只记录 pipeline 阶段或脚本参数不够，P5 的融合算子替换需要这些位置。
-- 拆解要到“可观测的边界”：最小粒度就是模型组件维度（text_encoder / DiT / VAE / 前处理 / 后处理；训练再加 optimizer / scheduler 等），不再拆组件内部子层或单个算子（那是 profiling 的事），但要能回答“时间花在哪一段、这段用哪个模型”。
+- 拆解要到“可观测的边界”：最小粒度就是模型组件维度（text_encoder / DiT / VAE / 前处理 / 后处理；训练再加 optimizer / scheduler / zero_grad 以及可选的 preprocess / postprocess / save_io），不再拆组件内部子层或单个算子（那是 profiling 的事），但要能回答“时间花在哪一段、这段用哪个模型”。
 - 自研框架（如 cosmos-framework）没有标准 pipeline 类时，从启动脚本的 `main()` 和配置构建处开始追，找到实际执行循环；不要按框架名字猜。
 - 静态分析看不清的地方，用 `torch_npu.profiler` 的 `with_stack=True` 抓一次调用栈来校正；具体步骤见 `runtime-fallback.md`。
 - 记录 batch / seq / dtype / 并行配置，报告和复现都要用。
