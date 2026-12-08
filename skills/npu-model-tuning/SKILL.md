@@ -26,7 +26,7 @@ metadata:
 - `npu-baseline-benchmark`（P2 无打点基线与 Pipeline 分段拆解）
 - `npu-profiling`（P4 Profiling 瓶颈诊断；默认复用 P2 的 `prof/baseline/`）
 - `npu-optimization-analysis`（P3 SLO 可行性与两层性能下界、P4 优化点分析、P4 实验复核；只分析/复核不执行）
-- `npu-op-optimize`（P5 逐项多 Agent 实验：Warm-start 接入、环境变量组、融合算子、逐项实验小报告与侵入性候选清单）
+- `npu-op-optimize`（P5 两阶段优化：P5a 并行单点筛选（每项一个 Agent、一张独占空闲卡、同一冻结基线）、P6 安全红线、P4 实验复核、P5b 串行叠加；含 Warm-start 环境变量组、融合算子、逐项实验小报告与侵入性候选清单）
 - `npu-precision-compare`（P7 输出级精度对比与逐层对齐排查）
 
 既支持**端到端全流程调优（P0 → P8）**，也支持用户指定**局部子流程**（例如仅运行 P1 + P2 做调用链分析与性能拆解，不进入 profiling 与调优）。
@@ -133,9 +133,17 @@ metadata:
    - **P3**：委派 `npu-optimization-analysis` 计算 `T_emp`（`step_trace_time.csv` 的 Computing + Communication）与 `T_hw`（Roofline 或 profiler 利用率回退），产出 `<out_dir>/slo_feasibility.md` 与 `<out_dir>/artifacts/slo_feasibility.json`；`infeasible` / `undetermined` 阻断 P5，`marginal` 必须写 `<out_dir>/agent/slo_decision.json` 并经用户批准；
    - **P4 profiling**：委派 `npu-profiling` 直接分析 P2 的 `<out_dir>/prof/baseline/`（默认不得重采），产出 `<out_dir>/profiling_analysis.md`；
    - **P4 优化点**：委派 `npu-optimization-analysis` 结合 `repo` 源码、`profiling_analysis.md`、`pipeline_breakdown.md`、`baseline.json` 与 `experience_recall.json`，按代码逻辑 + profiling 双轨合并输出 `<out_dir>/optimization_analysis.md` 与 `<out_dir>/artifacts/optimization_analysis.json`（逐项代码证据/Profiling 证据、收益依据、置信度与回退方式；代码-only 项标 `pending_measurement`）。
-5. **P5 逐项多 Agent 实验（P4 确定点，P5 做实验，P4 复核）** → 委派 `npu-op-optimize`：把 `artifacts/optimization_analysis.json` 的 `items[]` 拆成逐项实验队列，每个优化点一个独立 Agent、一个变量；先完成 Warm-start 接入与环境变量组，再按优先级单变量实施融合算子/后端替换与代码逻辑改动，并输出 `<out_dir>/experiment_reports/<id>.md` 与 `<out_dir>/artifacts/experiment_reports.json`（性能、精度、抖动、预期符合性、建议）；每个优化点均由 `npu-baseline-benchmark` 同口径测性能、由 `npu-precision-compare` 做精度门禁（`cosine >= 0.999`）；穷尽无侵入后输出 `<out_dir>/invasive_candidates.md` 交用户决策。P5 返回报告后，委派 `npu-optimization-analysis`（`analysis_scope=experiment_review`）逐项复核并输出 `<out_dir>/experiment_review.md` 与 `<out_dir>/artifacts/experiment_review.json`（`accept` / `retry` / `rollback` / `replan`）。
-6. **P6 安全实施红线（贯穿全程）**
-   - git 仓库每个固化点单次 commit（前缀 `opt(N):`），失败使用 `git revert` 或在隔离分支恢复，不污染主分支；
+5. **P5 两阶段优化执行（P4 确定点，P5 做实验，P4 复核）** → 委派 `npu-op-optimize`：
+   - **P5a 并行单点筛选**：先完成 Warm-start 接入与环境变量组；再把 `artifacts/optimization_analysis.json` 的 `items[]` 拆成逐项实验队列，每个优化点一个独立 Agent、一个变量、**一张独立空闲 NPU 卡**；开工前用 `scripts/check_cards.py` 确认该卡无其他任务，同一实验的 control/candidate 必须同卡同输入，全部从 Warm-start 后的同一冻结基线出发；
+   - 每项输出 `<out_dir>/experiment_reports/<id>.md` 与 `<out_dir>/artifacts/experiment_reports.json`（性能、精度、抖动、`standalone_gain`、P6 安全门、预期符合性、建议）；每个优化点由 `npu-baseline-benchmark` 同口径测性能、由 `npu-precision-compare` 做精度门禁（`cosine >= 0.999`）；
+   - 单点完成后立即执行 **P6 安全红线**（精度、显存/OOM、AICPU fallback、编译、运行时错误、依赖与回退），结果写入 `p6_gate`；P6 不通过的项不得进入 P4 `accept`；
+   - P5a 报告交 `npu-optimization-analysis`（`analysis_scope=experiment_review`）逐项复核，输出 `<out_dir>/experiment_review.md` 与 `<out_dir>/artifacts/experiment_review.json`（`accept` / `retry` / `rollback` / `replan`）；
+   - **P5b 串行叠加**：只有 `accept` 项才允许进入干净集成分支/worktree，按顺序逐个叠加；每叠加一个点复测 P2 性能并重跑 P6，记录 `stacked_gain` 与累计收益；失败则回退最后一个 patch，必要时二分定位；最终性能以全栈复测为准；
+   - 穷尽无侵入后输出 `<out_dir>/invasive_candidates.md` 交用户决策。
+6. **P6 安全实施红线（贯穿 P5a/P5b 全程）**
+   - 每个单点 P5a 实验完成后、进入 P4 复核前必须通过 P6：精度 `cosine >= 0.999`、显存峰值/OOM、AICPU fallback、编译/重编译、运行时错误/日志、依赖与回退可用性；结果写入实验报告 `p6_gate`；
+   - P5b 每叠加一个 `accept` patch，都必须重新跑 P6；任何一步失败立即回退最后一个 patch，并记录到 `optimization_ledger.md`；
+   - git 仓库每个最终固化点单次 commit（前缀 `opt(N):`），失败使用 `git revert` 或在隔离分支恢复，不污染主分支；
    - 非 git 仓库每点动手前备份至 `<out_dir>/artifacts/backups/<opt_id>/` 并追加 `<out_dir>/artifacts/changes.log`；
    - 最终交付代码与 patch 严禁残留打点代码（`StageTimer` / `NPU_TUNE_PROBE`）。
 7. **P7 全栈集成复测、精度验收与 P7.5 最终 Profiling 复核**

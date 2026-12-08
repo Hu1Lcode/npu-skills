@@ -137,7 +137,7 @@ vae_decode  [T7/T8]  VAE decoder
 
 ## 6. 优化点逐一说明
 
-> 每个优化点一小节。性能收益是**单点增量**（基于上一个固化状态）；精度影响必须写实测方法与结果。优化点来源为 P4 `optimization_analysis.md`（含收益区间与置信度），SLO 判定见 P3 `slo_feasibility.md`；实际收益以本节 P5 实测为准。
+> 每个优化点一小节。性能收益必须区分 **`standalone_gain`（P5a 单点筛选值，基于同一冻结基线）** 与 **`stacked_gain`（P5b 串行叠加增量，基于上一个已集成栈）**；最终收益以全栈复测为准，不能用 `standalone_gain` 代替。精度影响必须写实测方法与结果。优化点来源为 P4 `optimization_analysis.md`（含收益区间与置信度），SLO 判定见 P3 `slo_feasibility.md`；实际收益以本节 P5 实测与 P4 复核结论为准。
 
 ### 优化点 1：<名称>
 

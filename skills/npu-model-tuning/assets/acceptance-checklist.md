@@ -41,6 +41,11 @@
 - [ ] 每个无侵入候选有单变量 patch、开关与回退方式。
 - [ ] 侵入性候选只列不改，等待用户决策。
 - [ ] 工作区无未提交打点代码；最终 patch 无 `StageTimer` / `NPU_TUNE_PROBE`。
+- [ ] **P5a 并行筛选**：`experiment_reports.json` 每个 `completed` 报告有 `execution`（`phase` 为 `screening` / `stacking`、`device.npu_id`、`ascend_rt_visible_devices`、`exclusive=true`、`worktree`、`cards_before`、`cards_after`）；每项实验一个 Agent、一个变量、一张独占空闲卡，`cards_before.json` / `cards_after.json` 的 `process_count == 0`，不同实验才分卡并行，同一实验 control/candidate 同卡同输入。
+- [ ] **P5a 冻结基线**：所有单点实验从 Warm-start 后的同一冻结基线出发，报告写明 `standalone_gain`。
+- [ ] **P6 安全门**：每个 `completed` 报告有 `p6_gate`（`passed`、`precision_passed`、非空 `other_impacts[]`、`notes`），且 `p6_gate.passed` 等于精度与全部其他影响通过；`p6_gate.passed != true` 不得进入 P4 `accept`。
+- [ ] **P4 实验复核**：`experiment_review.json` 逐项给出 `accept` / `retry` / `rollback` / `replan`，含 `p6_passed`；只有 `accept` 项进入 P5b 叠加候选。
+- [ ] **P5b 串行叠加**：严格按 `stack_order` 串行，每叠加一步复测 P2 并重跑 P6，台账记录 `stacked_gain`、`cumulative_gain`、`p6_gate`；失败回退最后一个 patch，必要时二分定位；最终性能以全栈复测为准，不用 `standalone_gain` 代替。
 
 ## P7
 

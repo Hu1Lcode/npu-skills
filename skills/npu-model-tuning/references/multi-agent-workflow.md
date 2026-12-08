@@ -27,8 +27,8 @@
 |---|---|---|---|---|
 | **架构师**（主 Agent） | 项目经理 + 验收人 | 定目标/指标/口径/验收标准；维护 `state.json` 和台账；给 A/B/C 派活；检查每个交付物；升级需要用户拍板的决策；汇总最终报告和 patch | 不深入算子分析、不亲自写优化代码 | `final_report.md`、`optimization_ledger.md`、`invasive_candidates.md`、`patches/`、`agent/state.json` |
 | **小弟 A** | 调用链与基线分析师 | P1 静态调用链拆解（输出单一 `pipeline_breakdown.md`）；P2 先跑无打点基线，再按调用链设计打点、生成 `probes.patch`、跑分段拆解；P2 末采集 `prof/baseline/` 并写 manifest | 不提优化建议、不改模型逻辑（打点除外） | `pipeline_breakdown.md`、`baseline.json`（无打点基线 + `stage_breakdown`）、`prof/baseline/`、`artifacts/probes.patch`、`agent/handoff_A.md` |
-| **小弟 B** | Profiling 分析与优化工程师 | P3 做 SLO 可行性与两层下界；P4 按代码逻辑 + profiling 双轨做优化点分析；P5 为每个 `items[]` 建立独立实验 Agent 并汇总逐项小报告；P4 复核 P5 报告（`accept`/`retry`/`rollback`/`replan`）；P7.5 分析 final profile 并填生效矩阵 | 不自己宣布测试通过（以 C 的数据为准）；不替 P5 实验 Agent 伪造结果；不实现侵入性方案（只列清单并按预期收益排序） | `slo_feasibility.md`、`artifacts/slo_feasibility.json`、`profiling_analysis.md`、`optimization_analysis.md`、`artifacts/optimization_analysis.json`、`artifacts/experiment_reports.json`、`experiment_reports/<id>.md`、`experiment_review.md`、`artifacts/experiment_review.json`、`artifacts/optimization_candidates.json`、`patches/NNN-*.patch`、`final_profiling_analysis.md`、`optimization_verification.md`、`agent/handoff_B.md` |
-| **小弟 C** | 独立测试工程师 | 按 B 的 experiment spec 做单点测试：同轮 control vs candidate、同卡同输入、warmup/重复次数、性能 + 精度；P7.5 在干净卡/干净工作区按 manifest 采集 `prof/final/`（含最终环境变量）；保存原始日志和结果 | 不修改优化代码、不调整验收阈值、不替 B 下“是否采纳”的结论 | `artifacts/tests/<opt_id>/result.json`、`run.log`、`precision/`、`prof/final/`、`agent/handoff_C.md`（结果文件同时供 B 判定和架构师验收） |
+| **小弟 B** | Profiling 分析与优化工程师 | P3 做 SLO 可行性与两层下界；P4 按代码逻辑 + profiling 双轨做优化点分析；P5a 为每个 `items[]` 建立独立实验 Agent（独立卡、独立 worktree、同一冻结基线）并汇总逐项小报告；P4 复核 P5a 报告（`accept`/`retry`/`rollback`/`replan`）；P5b 按 P4 `accept` 顺序串行叠加 patch，并在每步复测 P2 + P6；P7.5 分析 final profile 并填生效矩阵 | 不自己宣布测试通过（以 C 的数据为准）；不替 P5 实验 Agent 伪造结果；不实现侵入性方案（只列清单并按预期收益排序） | `slo_feasibility.md`、`artifacts/slo_feasibility.json`、`profiling_analysis.md`、`optimization_analysis.md`、`artifacts/optimization_analysis.json`、`artifacts/experiment_reports.json`、`experiment_reports/<id>.md`、`experiment_review.md`、`artifacts/experiment_review.json`、`artifacts/optimization_candidates.json`、`patches/NNN-*.patch`、`final_profiling_analysis.md`、`optimization_verification.md`、`agent/handoff_B.md` |
+| **小弟 C** | 独立测试工程师 | 按 B 的 experiment spec 做单点测试：同轮 control vs candidate、同卡同输入、warmup/重复次数、性能 + 精度，并执行 P6 安全红线（显存/OOM、AICPU fallback、编译、运行时错误、依赖/回退）；P7.5 在干净卡/干净工作区按 manifest 采集 `prof/final/`（含最终环境变量）；保存原始日志和结果 | 不修改优化代码、不调整验收阈值、不替 B 下“是否采纳”的结论 | `artifacts/tests/<opt_id>/result.json`、`run.log`、`precision/`、`prof/final/`、`agent/handoff_C.md`（结果文件同时供 B 判定和架构师验收） |
 
 > **关键**：如果 B 只做分析不做实现，必须增加“小弟 D · 优化实施工程师”，否则流程会断在“谁改代码”。本技能默认 B 兼任实施。
 
@@ -41,11 +41,12 @@ flowchart TD
     U[用户：目标 / 约束] --> ARCH[架构师（主 Agent）]
     ARCH -->|P0 计划 + 验收标准 + 启动脚本| A[A · 调用链 + 分段基线]
     A -->|pipeline_breakdown.md / baseline.json / probes.patch| ARCH
-    ARCH -->|带 A 的产物和摘要| B[B · Profiling + 优化点 + 无侵入实现]
-    B -->|candidates.json / patches / experiment spec| ARCH
-    ARCH -->|experiment spec + patch + 基线输入| C[C · 单点独立测试]
-    C -->|result.json：性能 + 精度 + 原始日志| B
-    B -->|B 判定：达标/不达标 + 依据| ARCH
+    ARCH -->|带 A 的产物和摘要| B[B · Profiling + 优化点 + P5a/P5b]
+    B -->|P5a：每项 experiment spec + patch + 冻结基线| C[C · 单点独立测试 + P6]
+    C -->|result.json：性能 + 精度 + p6_gate + 原始日志| B
+    B -->|P5a experiment_reports（含 p6_gate）→ P4 实验复核| ARCH
+    ARCH -->|P5b：只叠加 accept 项，逐步 P2 + P6| B
+    B -->|stacked_gain / 台账 / 最终栈| ARCH
     ARCH -->|P7.5：干净工作区 + 同口径 manifest| C
     C -->|prof/final/ 原始数据| B
     B -->|final_profiling_analysis.md / optimization_verification.md| ARCH
@@ -62,8 +63,8 @@ flowchart TD
 | P2 无打点基线 + 分段拆解 | A | 先跑无打点基线（推理 1 warmup + 3 次取平均；训练 20 step 后 10 步取平均），再生成 probes.patch 做 pipeline 阶段拆解；C 可提前准备测试输入和参考输出 |
 | P3 SLO 可行性 | B | 基于 P2 `baseline.json` 与 `prof/baseline/` 计算 `T_emp` / `T_hw`，输出 `slo_feasibility.md` / `artifacts/slo_feasibility.json`；`marginal` 交架构师请用户决策 |
 | P4 Profiling 与优化点分析 | B | 直接分析 P2 的 `prof/baseline/`（默认不重采），写 `profiling_analysis.md`；再按代码逻辑 + profiling 双轨产出 `optimization_analysis.md` / `artifacts/optimization_analysis.json` |
-| P5 逐项实验 | B（每项实验 Agent + C 独立测） | 每个 `items[]` 一项实验、一个 Agent、一个变量：B 建 experiment_spec，实验 Agent/C 实施与复测，B 汇总 `experiment_reports/<id>.md` / `artifacts/experiment_reports.json`；P4 复核由 B 对照预期逐项给 `accept`/`retry`/`rollback`/`replan`，架构师记录；侵入性候选列清单交用户 |
-| P6 安全实施 | B | 每步 py_compile/import 校验；保留开关 |
+| P5 两阶段实验（P5a/P5b） | B（每项实验 Agent + C 独立测） | **P5a**：每个 `items[]` 一项实验、一个 Agent、一个变量、一张独占空闲卡；B 建 experiment_spec，C 实施/复测并跑 P6；B 汇总 `experiment_reports/<id>.md` / `artifacts/experiment_reports.json`（含 `p6_gate`）。**P4 复核**：B 对照预期逐项给 `accept`/`retry`/`rollback`/`replan`，架构师记录。**P5b**：只有 `accept` 项由 B 按顺序串行叠加，每步复测 P2 + P6 并记录 `stacked_gain`；侵入性候选列清单交用户 |
+| P6 安全实施 | C 执行 + B 判定 | 每个 P5a 单点完成后、进入 P4 复核前执行；P5b 每叠加一步重跑。检查精度、显存峰值/OOM、AICPU fallback/编译、运行时错误/日志、依赖与回退可用性，结果写入 `p6_gate`；失败不得进入 `accept` 或叠加。 |
 | P7 复测/精度 | C（B 判定） | C 做最终 paired 复测；B 对照预先阈值判定 |
 | P7.5 最终 profiling 复核 | C 采集 + B 分析（架构师验收） | C 在干净工作区、加载最终环境变量后按 `prof/baseline/manifest.json` 同口径采集 `prof/final/`；B 写 `final_profiling_analysis.md` / `optimization_verification.md`；架构师按硬门禁验收 |
 | P8 报告/Patch | 架构师 | 架构师汇总；git 仓库运行 `make_patches.py`，非 git 仓库收集逐点 diff，写报告 |
@@ -266,7 +267,7 @@ agent/
 2. P3 SLO 可行性：复用 A 的 `baseline.json` 与 `prof/baseline/`，按 `npu-optimization-analysis/references/analysis-method.md` 计算 `T_emp` / `T_hw`，运行 `compute_slo_bounds.py` 并写 `slo_feasibility.md`；`marginal` 时草拟 `agent/slo_decision.json` 交架构师请用户确认。
 3. P4 profiling 分析：**默认直接分析 A 的 `prof/baseline/`，不重新采集**（数据缺口或疑似快慢卡/通信异常时补充采集需用户确认并记录 `profile_scope` / `supplement_reason`），按 `references/profiling-analysis.md` 做 step_trace 分型、算子透视、Roofline 与慢卡判断，写 `profiling_analysis.md`。
 4. P4 优化点分析：按 `npu-optimization-analysis/references/optimization-points.md` 与 `code-optimization-playbook.md`，把逐阶段代码审查（`repo` 源码）、profiling 热点、`stage_breakdown` 占比、`pipeline_breakdown.md` 的 `file:line` 与经验召回合并成 `optimization_analysis.md` / `artifacts/optimization_analysis.json`（双证据项给收益区间；代码-only 项标 `pending_measurement` 并写 `measurement_plan`）。
-5. P5 按 `optimization_analysis.json` 的 `items[]` 建立逐项实验队列（一项实验 = 一个 Agent = 一个变量；先 Warm-start/环境变量组，再融合算子与代码逻辑项），每项产出 `experiment_reports/<id>.md` + `artifacts/experiment_reports.json`；同时形成候选清单 `artifacts/optimization_candidates.json`，分两组（推理场景优先查 `references/inference-optimization-playbook.md` 的路线图与"症状 → 候选"表；训练场景查 `references/training-optimization-playbook.md`）：
+5. **P5a 并行单点筛选**：按 `optimization_analysis.json` 的 `items[]` 建立逐项实验队列（一项实验 = 一个 Agent = 一个变量 = 一张独占空闲卡；先 Warm-start/环境变量组，再融合算子与代码逻辑项），所有实验从 Warm-start 后的同一冻结基线出发，并行筛选但每项独立 worktree/日志/卡；每个实验 Agent 开工前必须持有 `check_cards.py` 的 `cards_before.json`（`process_count == 0`）。每项产出 `experiment_reports/<id>.md` + `artifacts/experiment_reports.json`（含 `execution`、`standalone_gain` 与 `p6_gate`）。同时形成候选清单 `artifacts/optimization_candidates.json`，分两组（推理场景优先查 `references/inference-optimization-playbook.md` 的路线图与"症状 → 候选"表；训练场景查 `references/training-optimization-playbook.md`）：
    - `non_invasive`：**只允许环境变量组与融合算子替换**。融合算子必须先跑 `python scripts/scan_fusion_ops.py --detail --json <repo>/perf_reports/<date>/artifacts/fusion_ops.json`，只列本机实际存在的接口，并从 A 的 `pipeline_breakdown.md` 模型结构与调用映射定位到具体 `file:line`，参考签名/说明确认参数，按 `fusion-op-catalog.md` 的收益/精度规则筛选；
    - `invasive_pending_decision`：其余全部改动，**按预期性能收益从高到低排序**（依据优先级：P4 热点占比 × 预计消除比例 > 经验库实测 > 理论估算）。
 
@@ -306,9 +307,10 @@ agent/
    `invasive` 组使用同一结构，`intrusion` 填 `medium` / `high`，按 `priority_rank` 从高到低排序；预期收益必须写清是 P4 证据估算、经验库实测还是理论估算（标"待验证"）。
 6. 对 `non_invasive` 候选：实现 patch，保留开关和原实现，`py_compile` 通过后交 C。非 git 仓库按 `SKILL.md` P6 执行：每点动手前把待改文件备份到 `artifacts/backups/<opt_id>/` 并登记 `sha256`，改完立即生成该点 `diff -uN` patch 与 `changes.log`，确保可单点回退。
 7. 对 `invasive_pending_decision`：只写清单，不实现、不排期，由架构师按优先级汇总成决策清单交用户。
-8. 每个实验 Agent 收到 C 的结果后，按事先写死的阈值写该实验小报告：`experiment_reports/<item_id>.md` 与 `artifacts/experiment_reports.json` 条目，记录性能、精度、抖动、是否达到预期、建议；不得自行把“未验证”写成“固化收益”。
-9. **P4 实验复核**：B 以 `npu-optimization-analysis`（`analysis_scope=experiment_review`）逐项对照 `optimization_analysis.json` 的 `expected_gain_pct` / `confidence` / `measurement_plan`，给出 `accept` / `retry` / `rollback` / `replan`，写 `experiment_review.md` / `artifacts/experiment_review.json`；只有 `accept` 进入固化候选，`retry` 返回 P5 再测，`rollback` 回退，`replan` 回 P4 修正优化点。
-10. **P7.5 最终 profiling 分析**：收到 C 采集的 `prof/final/` 后，与 `prof/baseline/` 按相同口径分析（`<skills_root>/npu-profiling/scripts/profile_compare.py` 或 `profile_summary.py`），写 `final_profiling_analysis.md`，并填 `optimization_verification.md` 的每个已采纳优化点：预期签名、baseline 证据、final 证据、逐点收益、状态。`failed` 项反馈架构师回查/回滚，`time_only` 需引用 C 的 P7 `result.json` 成对数据。
+8. 每个实验 Agent 收到 C 的结果后，按事先写死的阈值写该实验小报告：`experiment_reports/<item_id>.md` 与 `artifacts/experiment_reports.json` 条目，记录 `standalone_gain`、性能、精度、抖动、`p6_gate`（精度 + 显存/OOM、AICPU fallback、编译、运行时错误、依赖/回退）、是否达到预期、建议；`p6_gate.passed != true` 的实验不得建议 accept；不得自行把“未验证”写成“固化收益”。
+9. **P4 实验复核（P5a → P5b 接口）**：B 以 `npu-optimization-analysis`（`analysis_scope=experiment_review`）逐项对照 `optimization_analysis.json` 的 `expected_gain_pct` / `confidence` / `measurement_plan` 与实验报告中的 `p6_gate`，给出 `accept` / `retry` / `rollback` / `replan`，写 `experiment_review.md` / `artifacts/experiment_review.json`；只有 `accept` 进入 P5b 串行叠加候选，`retry` 返回 P5a 再测，`rollback` 回退，`replan` 回 P4 修正优化点。`accept` 不等于最终固化，最终以 P5b 全栈复测为准。
+10. **P5b 串行叠加**：只把 P4 `accept` 的项按 `stack_order` 逐项叠加到从 `baseline_commit` 新建的干净集成分支/工作区；每叠加一个点，按 P2 口径复测性能并重跑 P6 安全红线，记录 `stacked_gain`（相对上一个集成栈）与 `cumulative_gain`。叠加后性能低于基线或明显不及单点收益时，回退最后一个 patch，必要时二分定位冲突点；任一步 P6 不通过立即回退该 patch。P5b 的所有 patch 都必须来自 P5a 已验证版本并重新 `git apply --check`。
+11. **P7.5 最终 profiling 分析**：收到 C 采集的 `prof/final/` 后，与 `prof/baseline/` 按相同口径分析（`<skills_root>/npu-profiling/scripts/profile_compare.py` 或 `profile_summary.py`），写 `final_profiling_analysis.md`，并填 `optimization_verification.md` 的每个已采纳优化点：预期签名、baseline 证据、final 证据、逐点收益、状态。`failed` 项反馈架构师回查/回滚，`time_only` 需引用 C 的 P7 `result.json` 成对数据。
 
 **不做**：不宣布自己实现的东西“通过”，必须等 C 的数据；不修改 C 的测试脚本或阈值；不自己采集 `prof/final/`（避免在开发工作区自证）。
 
@@ -317,15 +319,16 @@ agent/
 **输入**：B 的 `experiment_spec`（patch、命令、`protocol`、重复次数、精度阈值）、基线参考输出、`baseline.json`。
 
 **任务**
-0. **卡空闲门禁**：先运行 `scripts/check_cards.py --devices <分配卡号> --json artifacts/tests/<opt_id>/cards_before.json`；退出码非 0 就停下并报告架构师，不要 `kill` 别人的进程，也不要自行换卡。
-1. 测试前确认：同一张卡（记录 NPU id）、同一输入/seed、同一 batch/分辨率、同一环境变量、同一 commit；记录 `ASCEND_RT_VISIBLE_DEVICES` 映射。
+0. **卡空闲门禁**：先运行 `scripts/check_cards.py --devices <分配卡号> --json artifacts/tests/<opt_id>/cards_before.json`；退出码非 0 就停下并报告架构师，不要 `kill` 别人的进程，也不要自行换卡。测试结束后再跑一次，写 `cards_after.json`，确认没有残留进程。
+1. 测试前确认：同一张卡（记录 NPU id）、同一输入/seed、同一 batch/分辨率、同一环境变量、同一 commit；记录 `ASCEND_RT_VISIBLE_DEVICES` 映射。P5a 各实验可用不同卡并行，但同一实验的 control/candidate 必须同卡同输入顺序执行。
 2. 每个候选测试都做**同轮 paired 对照**：
-   - control：当前已固化基线（不含本候选）
-   - candidate：应用本候选 patch
+   - control：P5a 为 Warm-start 后冻结基线（不含本候选）；P5b 为当前已集成栈（不含本点）
+   - candidate：control + 本候选 patch
    - 顺序可交替（AB/BA）以避免热漂移。
 3. 性能：按 `references/instrumentation.md` 口径——先测无打点基线：推理 1 次 warmup + 3 次完整测量，报 3 次原始值、平均值与抖动（要求 ≤ 10%）；训练 20 step（前 10 warmup）后 10 步逐 step 值、平均值与抖动。打点拆解只用于阶段占比，不得替代无打点基线；定稿复测必须与基线同协议（相同 denoise steps / 20-step 训练口径）。可用 `scripts/baseline_stats.py` 校验平均值与抖动并留档。
 4. 精度：保存候选输出，用 `compare_outputs.py` 与参考输出对比；主判据统一 `cosine ≥ 0.999`；训练也用固定 batch 前向输出的 cosine 作主判据，loss/grad norm 作为辅助监控。
-5. 产出 `result.json`：
+5. **P6 安全红线**（每个单点测试完成后立即执行，结果写入 `result.json` 的 `p6_gate`）：检查精度是否受影响；检查显存峰值/OOM、AICPU fallback/编译、运行时错误/日志、依赖/回退可用性。任一项失败必须如实记录，不得建议 accept；失败细节与建议一并交 B 和架构师。P5b 每叠加一个点同样重跑这组检查。
+6. 产出 `result.json`：
    ```json
    {
      "opt_id": "O2",
@@ -353,14 +356,25 @@ agent/
      },
      "delta_pct": -4.1,
      "precision": {"cosine": 0.99992, "max_abs_diff": 0.003, "mean_abs_diff": 0.0002},
+     "p6_gate": {
+       "passed": true,
+       "precision_passed": true,
+       "other_impacts": [
+         {"name": "显存峰值/OOM", "detail": "峰值 61.2GB → 61.5GB，无 OOM", "passed": true},
+         {"name": "AICPU fallback/编译", "detail": "无新增 fallback，无异常重编译", "passed": true},
+         {"name": "运行时错误/日志", "detail": "无报错、无异常日志", "passed": true},
+         {"name": "依赖/回退可用性", "detail": "版本兼容，关闭开关可恢复原实现", "passed": true}
+       ],
+       "notes": "P6 安全红线通过"
+     },
      "thresholds": {"cosine": 0.999, "jitter_pct": 10},
      "pass": true,
      "notes": "3 次测量抖动均 ≤ 1%，同卡同输入"
    }
    ```
    训练场景：去掉 `e2e_ms_*`，改为 20-step 基线（前 10 步 warmup）后 10 步逐 step `time_ms`、平均值 `mean_s_per_step` 与 `jitter_pct`；`stages` 使用单步内一级 `dataloader / forward / backward / optimizer / scheduler / zero_grad` 的平均值与占比，并必须包含 `forward` 下的 `forward.text_encode / forward.vae_encode（或 forward.vae_decode）/ forward.dit / forward.loss` 模型组件子阶段（带 `parent: "forward"`，组件内部不再拆）；精度主判据仍为固定 batch 前向输出的 `cosine ≥ 0.999`，loss/grad norm 辅助记录。训练没有 E2E 时间指标。
-6. **P7.5 最终 profile 采集**：在 P7 的干净集成分支/工作区（`baseline_commit` + 全部已采纳 patch，内容与最终 `all.patch` 等价）、加载最终环境变量（`artifacts/env.applied.sh`）、空闲卡上，按 `prof/baseline/manifest.json` 的 profiler 配置、rank、warmup、active/denoise steps、输入规格采集 `prof/final/`；`NPU_TUNE_PROBE=0`。该 run 只用于机制证据，不作为最终性能数字。写 `prof/final/manifest.json`，并在 handoff 中给出 baseline/final 同口径核对结果。
-7. 写 `agent/handoff_C.md`：测了什么、原始日志路径、异常、是否达标、final profile 路径与同口径核对。
+7. **P7.5 最终 profile 采集**：在 P7 的干净集成分支/工作区（`baseline_commit` + 全部已采纳 patch，内容与最终 `all.patch` 等价）、加载最终环境变量（`artifacts/env.applied.sh`）、空闲卡上，按 `prof/baseline/manifest.json` 的 profiler 配置、rank、warmup、active/denoise steps、输入规格采集 `prof/final/`；`NPU_TUNE_PROBE=0`。该 run 只用于机制证据，不作为最终性能数字。写 `prof/final/manifest.json`，并在 handoff 中给出 baseline/final 同口径核对结果。
+8. 写 `agent/handoff_C.md`：测了什么、原始日志路径、异常、是否达标、P6 安全门结论、final profile 路径与同口径核对。
 
 **不做**：不改优化代码、不调整阈值、不替 B 判断“是否采纳”；patch 应用失败只报告，不自行修；P7.5 不在带未提交改动的开发工作区采集。
 
@@ -413,41 +427,48 @@ python scripts/check_cards.py --devices 0,1,2,3 --json artifacts/tests/<opt_id>/
 
 **卡间差异**：并行前可用同一小 benchmark 在各卡上各跑一次做 calibration；如果卡间差异 > 2–3%，跨卡绝对数字不可直接比较，但同卡 paired delta 仍有效。最终数字回到指定的一张安静卡/一组卡上串行复测。
 
-### 5.3 并行测试的定位：只做筛选
+### 5.3 并行测试的定位：只做 P5a 筛选
 
-并行测试是**候选筛选（screening）**：每个候选都从同一个基线 commit 出发、在各自卡上独立测试，得到的是“单点增益”。
+并行测试是**P5a 单点筛选（screening）**：每个候选都从 Warm-start 后的同一个冻结基线 commit 出发、在各自独占空闲卡上独立测试，得到的是 `standalone_gain`。
 
-它不能替代**堆叠验证**：候选之间的相互作用（收益叠加、抵消、精度累积）只有按顺序叠加后才能看出来。
+它不能替代**P5b 堆叠验证**：候选之间的相互作用（收益叠加、抵消、精度累积）只有按顺序叠加后才能看出来。
 
-所以流程是：
+所以完整流程是：
 
 ```text
-并行筛选（多候选、各自独立卡） → 选出值得集成的候选
+P5a 并行筛选（多候选、各自独立卡、同一冻结基线） → 每项立即 P6 安全红线
         ↓
-串行集成（按顺序叠加） → 每加一个点，复测一次（control=上一个栈，candidate=栈+本点）
+P4 实验复核（对照 expected_gain_pct / confidence / measurement_plan + p6_gate）
+        ↓ 只有 accept 项
+P5b 串行叠加（按 stack_order 叠加；每加一个点，复测 P2 + P6，record stacked_gain）
         ↓
 最终全栈复测 → 报告里的权威数字
 ```
 
-### 5.4 集成验证（必须做）
+- `standalone_gain` 用于筛选和归因，不作为最终收益；
+- `p6_gate.passed != true` 或 P4 未 `accept` 的项不得进入 P5b；
+- 每步叠加后必须重新跑 P6，失败立即回退最后一个 patch。
 
-一批并行候选测试完成后，架构师执行：
+### 5.4 P5b 集成验证（必须做）
 
-1. **确定集成顺序**：按依赖关系/预期收益/风险排序；把候选 patch 依次应用到从 `baseline_commit` 新建的集成分支或 worktree。可用 `scripts/verify_stack.py --repo <repo> --base <commit> --patches <patch_dir>` 自动在临时 worktree 验证；非 git 仓库则在 `backup_src/` 的临时副本上按顺序 `patch -p1` 验证，结果写入 `stack_verify.json`。
+一批 P5a 实验完成、P6 与 P4 复核通过后，架构师执行：
+
+1. **确定叠加顺序**：只取 `experiment_review.json` 中 `verdict=accept` 且 `p6_passed=true` 的项，按依赖关系/预期收益/风险确定 `stack_order`；把候选 patch 依次应用到从 `baseline_commit` 新建的集成分支或 worktree。可用 `scripts/verify_stack.py --repo <repo> --base <commit> --patches <patch_dir>` 自动在临时 worktree 验证；非 git 仓库则在 `backup_src/` 的临时副本上按顺序 `patch -p1` 验证，结果写入 `stack_verify.json`。
 2. **检查 patch 可应用性**：git 仓库每个 patch 先 `git apply --check`；非 git 仓库在临时副本上 `patch -p1 --dry-run`。有冲突退回 B，让 B 基于当前栈重做 patch，C 不修改 patch。
-3. **逐点集成复测**：
-   - control = 当前已集成栈（第一次为原始基线）
+3. **逐点叠加复测 + P6**：
+   - control = 当前已集成栈（第一次为 Warm-start 后的冻结基线）
    - candidate = 当前栈 + 本优化点
    - 同卡、同输入、同 warmup/重复次数、打点关闭
-   - 记录**单点增量**（相对当前栈）和**累计值**
-4. **交互检查**：如果叠加后收益明显小于各单点收益之和，属于正常（优化可能重叠）；但如果叠加后性能低于基线或低于最佳单点，需回退/二分定位冲突点。
+   - 记录 `stacked_gain`（相对当前栈）与 `cumulative_gain`（相对冻结基线）
+   - 每个叠加步骤都重跑 P6 安全红线（精度、显存/OOM、fallback、编译、运行时错误、依赖/回退），写入该步的 `p6_gate` 与台账；失败立即回退最后一个 patch。
+4. **交互检查**：如果叠加后收益明显小于各单点收益之和，属于正常（优化可能重叠）；但如果叠加后性能低于基线或低于最佳单点，需回退最后一个 patch，必要时二分定位冲突点。
 5. **最终全栈验证**：
    - 从 `baseline_commit` 新建集成分支/worktree 并按顺序应用全部已采纳 patch（内容须与最终 `all.patch` 等价）
    - 完整 smoke + full benchmark + 精度校验（打点关闭）
    - 再跑一遍打点开启的阶段耗时，用于报告中的阶段对比
    - 确认集成分支与最终交付 patch 不含任何 `StageTimer` / `NPU_TUNE_PROBE` / 打点代码
 6. **P7.5 最终 profile 复核**：在**同一个干净集成工作区**、加载最终环境变量、空闲卡上，由 C 按 `prof/baseline/manifest.json` 同口径采集 `prof/final/`（probe 关闭）；B 用 `<skills_root>/npu-profiling/scripts/profile_compare.py` 对比并写 `final_profiling_analysis.md` / `optimization_verification.md`；架构师验收。`failed` 项必须回查/回滚并重新采 `prof/final/`，不能带病进入 P8。
-7. **更新台账**：`optimization_ledger.md` 至少记录两列——`standalone_gain`（并行筛选值）和 `stacked_gain`（集成后增量）；最终报告以 `stacked_gain` 为准。另加 `profiling_status`（`verified` / `mechanism_verified` / `time_only` / `failed`）。
+7. **更新台账**：`optimization_ledger.md` 记录 `stage`（P5a/P5b）、`device`、`stack_order`、`standalone_gain`（P5a 并行筛选值）、`stacked_gain`（P5b 集成后增量）、`cumulative_gain`、`p6_gate`、`p4_verdict`；最终报告以 `stacked_gain` 与全栈复测为准。另加 `profiling_status`（`verified` / `mechanism_verified` / `time_only` / `failed`）。
 
 ## 6. 质量控制（防止自证与移动球门）
 
@@ -468,6 +489,9 @@ python scripts/check_cards.py --devices 0,1,2,3 --json artifacts/tests/<opt_id>/
 | B 的 patch 无法应用 | C 报告给 B 和架构师；B 重做 patch，C 不自行改 |
 | C 测试波动大（> 5%） | 增加重复次数、AB/BA 交替；仍大则判 `inconclusive`，不算通过 |
 | 精度超阈值 | B 回滚或提出改进变体；架构师记录，不写入最终 patch |
+| P6 非精度项失败（显存/OOM、fallback、编译、运行时、依赖回退） | B 修复影响后交 C 按 P5a 重测；无法修复则回滚该 patch，不得进入 P4 `accept` 或 P5b |
+| P4 复核 `retry` / `rollback` / `replan` | `retry` 回 P5a 按修改方案重测；`rollback` 恢复原实现并记台账；`replan` 回 P4 修正优化点，均不得进入 P5b |
+| P5b 某步 P6 失败或叠加后性能不达标 | 立即回退最后一个 patch，记录 `stacked_gain` 与原因；必要时按 `stack_order` 二分定位 |
 | P7.5 优化点 `failed` | B 回查 patch 命中/环境变量/fallback；确认无效则回滚，C 重新采 `prof/final/`，不得带病出报告 |
 | baseline/final profile 口径不一致 | 作废，重采；检查 manifest 的配置、rank、warmup、active steps、输入规格 |
 | 侵入性候选 | B 只列清单并按预期收益降序；架构师汇总给用户决策 |

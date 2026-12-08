@@ -1,12 +1,67 @@
-# P5 · 优化迭代：先无侵入 · 单变量 · 固化
+# P5 · 优化迭代：并行单点筛选 + 串行叠加 · 单变量 · 固化
 
-这是优化的核心循环。每轮：**读证据 → 只改一个变量 → 复测性能和精度 → 判三态 → 固化进基线 → 回到 P4**。
+P5 分为两个阶段：
+
+- **P5a · 并行单点筛选**：每个优化点一个独立 Agent、一个变量、一张独占空闲 NPU 卡，全部从同一冻结基线出发，产出 `standalone_gain`；单点完成后立即做 **P6 安全红线**，再交 **P4 实验复核**。
+- **P5b · 串行叠加**：只有 P4 `accept` 的补丁才允许按顺序叠加到干净集成分支/工作区；每叠加一个都复测 P2 性能与 P6 安全红线，记录 `stacked_gain`。最终性能和最终交付以串行叠加后的全栈复测为准。
+
+一句话：**单点实验并行做，叠加验证串行做；P5 负责实验与叠加，P6 负责红线，P4 负责复核。**
 
 ## 为什么一次只改一个变量
 
-多个改动一起上，无法归因是哪个起了作用、哪个其实有害；也无法在某项导致精度回归时定位。单变量 + 每次复测，才能把"有效"沉淀为可复用的确定收益。
+多个改动一起上，无法归因是哪个起了作用、哪个其实有害；也无法在某项导致精度回归时定位。单变量 + 每次复测，才能把“有效”沉淀为可复用的确定收益。
 
 例外：P5 Warm-start 的**环境变量组**作为一个优化点成组测量（用户已确认）；融合算子必须逐个替换、逐个测量。
+
+## 两阶段执行模型
+
+| 阶段 | 并行度 | 起点 | 主要产出 | 用途 |
+|---|---|---|---|---|
+| **P5a 单点筛选** | 多 Agent / 多卡并行；并行度 = 可用空闲卡数 | Warm-start 后的同一冻结基线 | `standalone_gain`、`p6_gate`、`experiment_reports/<id>.md` | 判断每个优化点自身是否有效、是否安全 |
+| **P4 实验复核** | 可按完成顺序流式复核 | P5a 逐项报告 | `experiment_review.json`（`accept` / `retry` / `rollback` / `replan`） | 只放行 `accept` 项进入叠加 |
+| **P5b 串行叠加** | 严格串行，一次只加一个 patch | 当前已集成栈（第一次为冻结基线） | `stacked_gain`、累计收益、逐步 P6 结果 | 发现交互影响，形成最终固化栈 |
+
+### P5a · 并行单点筛选（硬约束）
+
+1. 每个优化点一个独立实验 Agent，使用独立 worktree/代码副本、独立日志目录与独立 `ASCEND_OPP_CACHE`。
+2. 每个 Agent 使用**一张单独的 NPU 卡**，该卡必须没有其他任务在跑；开工前运行 `npu-model-tuning/scripts/check_cards.py --devices <卡号> --json <out_dir>/artifacts/tests/<item_id>/cards_before.json`，退出码必须为 0，确认 `process_count == 0` 且 AICore 利用率低；测试结束后采 `cards_after.json`。
+3. 同一实验的 control 与 candidate 必须使用**同一张卡**、同一输入/seed、同一 batch/分辨率、同一环境变量、同一 commit，顺序执行（可 AB/BA 交替）；不同实验才允许并行。
+4. P5a 的所有实验都从 **Warm-start / 环境变量组完成后的同一冻结基线** 出发，不从前一个实验的临时结果出发。
+5. 每项记录 `standalone_gain`，即“该单点相对同一冻结基线的收益”；并行结果只用于筛选，不能直接当作最终固化收益。
+
+### P6 · 单点安全红线（每项 P5a 完成后立即执行）
+
+每个优化点实验完成、进入 P4 复核之前，必须做 P6 安全检查，结果写入实验报告的 `p6_gate`：
+
+- **精度**：`cosine >= 0.999`；检查 NaN/Inf、输出 shape/dtype、图像/视频辅助指标；
+- **显存**：峰值显存变化、是否 OOM；
+- **运行时**：是否出现 AICPU fallback、额外编译/重编译、运行时报错、日志异常；
+- **依赖与回退**：CANN/torch_npu 版本兼容性、开关是否可关闭、补丁是否可独立回滚。
+
+`p6_gate.passed` 必须等于“精度通过且其他影响检查全部通过”。`p6_gate.passed=false` 的项不得进入 P4 `accept`，也不能进入 P5b 叠加。
+
+### P4 实验复核（P5a → P5b 接口）
+
+P5 只产出实验报告，不做采纳裁决。P4 `npu-optimization-analysis`（`analysis_scope=experiment_review`）逐项对照 `expected_gain_pct` / `confidence` / `measurement_plan` 与 `p6_gate`：
+
+- `accept`：实际收益达到预期下限、显著、精度与 P6 全部通过 → **进入 P5b 叠加候选**；
+- `retry`：收益为正但低于预期下限、测量无效、P6 非精度项未通过、报告缺失 → 返回 P5a 重测或修正；
+- `rollback`：收益为负或精度失败 → 回退；P6 非精度项未通过先 `retry` 修复后重测，确认不可修复才人工回滚；
+- `replan`：方案不可行、报告阻塞或需要修正优化点 → 回 P4 重做分析。
+
+**`accept` 只代表“可进入叠加”，不代表最终固化。** 最终是否固化由 P5b 每步的 P2 + P6 结果决定。
+
+### P5b · 串行叠加（硬约束）
+
+1. 从 `baseline_commit` / Warm-start 后冻结基线新建干净集成分支或 worktree。
+2. 只按 P4 复核后的顺序，逐个应用 `accept` 项的 patch；每次先 `git apply --check` 或 `patch --dry-run`。
+3. 每叠加一个优化点，按 P2 同口径复测性能，并重新跑 P6 安全红线：
+   - control = 当前已集成栈；
+   - candidate = 当前栈 + 本优化点；
+   - 同卡、同输入、同 warmup/重复次数、打点关闭；
+   - 记录 `stacked_gain`（相对上一个集成栈的增量）与累计收益。
+4. 若某一步 P6 失败，或叠加后性能低于基线、低于最佳单点，立即回退最后一个 patch；仍无法解释时按叠加顺序二分定位。
+5. 最终性能与最终交付以全部 `accept` 项串行叠加后的全栈复测为准。
 
 ## 两阶段优化与侵入性分级（用户已确认）
 
@@ -29,29 +84,34 @@
 **侵入性清单排序规则（从高到低，推理折算为 E2E 时延、训练折算为 `s/step`/吞吐的百分比）**：
 1. 优先用 P4 直接证据估算：`热点算子/阶段耗时占比 × 预计可消除比例`（如 attention 占 `dit_denoise` 60%、换后端预计省 20% → 推理 E2E 约 8–10%；训练按 `s/step` 同法折算）；
 2. 其次用经验库/同类模型实测收益（注明来源与适用条件）；
-3. 最后是理论估算（Roofline、FLOPs、通信量），必须标"待验证"。
+3. 最后是理论估算（Roofline、FLOPs、通信量），必须标“待验证”。
 
 收益接近时，侵入程度低、工作量小、依赖少的排前面。清单每项必须写：优先级、优化点、证据、预期收益及依据、侵入程度、改动位置 `file:line`、工作量、风险、依赖、回退方式。
 
 ## 实验协议
 
-1. 从**当前固化基线**出发（不是从开箱出发，否则会丢已得收益）。
-2. 只应用一个改动（一个环境变量组 / 一个融合算子替换）。
-3. 用 P2/P7 同口径复测：**先测无打点基线**——推理 warmup 1 次 + 3 次测量取 E2E 平均值（抖动 > 10% 无效重采）；训练 20 step（前 10 步 warmup）后 10 步取 `s/step` 平均值。阶段耗时只来自单独的打点拆解，不能替代无打点数字。
-4. **增益判定**：相对当前基线提升要显著大于运行间抖动（经验：> 3%–5% 且重复可复现才算数）；同时通过精度校验。
-5. 三态处理：
-   - ✅ 有效且精度通过（`cosine ≥ 0.999`）→ **固化**；更新"当前基线"为该结果；git 仓库 `git commit`（`opt(N): <名称>`），非 git 仓库更新 `artifacts/backups/` 与 `changes.log`。
-   - ❌ 无效 / 负收益 / 精度回归 / 在噪声范围内 → 否决，回滚。
-   - [!] 冲突 / 需要多方案取舍 → 不自行决定，记"待决策"交用户（侵入性方案一律走 P5b 清单，不进入本实验循环）。
-6. **逐项实验小报告（强制）**：每项实验结束（无论成功、失败还是阻塞）都要写 `experiment_reports/<item_id>.md`，并在 `artifacts/experiment_reports.json` 追加结构化条目：性能、精度、抖动、是否达到 `expected_gain_pct` / `measurement_plan` 的预期、建议。P5 只产出报告，最终 `accept` / `retry` / `rollback` / `replan` 由 P4 `npu-optimization-analysis` 复核。
+1. **P5a 起点**：Warm-start / 环境变量组完成后的同一冻结基线（不是开箱，也不是其他候选的临时结果）。
+2. **P5a 单点**：只应用一个改动（一个环境变量组 / 一个融合算子替换 / 一个代码逻辑点），独立 worktree、独立日志、独占空闲卡。
+3. **P5b 叠加**：从冻结基线新建干净集成分支，只按顺序叠加 P4 `accept` 的 patch；一次只加一个。
+4. 用 P2/P7 同口径复测：**先测无打点基线**——推理 warmup 1 次 + 3 次测量取 E2E 平均值（抖动 > 10% 无效重采）；训练 20 step（前 10 步 warmup）后 10 步取 `s/step` 平均值。阶段耗时只来自单独的打点拆解，不能替代无打点数字。
+5. **增益判定**：相对当前基线提升要显著大于运行间抖动（经验：> 3%–5% 且重复可复现才算数）；同时通过 P6 安全检查。
+6. **两阶段结论**：
+   - P5a 通过（P6 通过）→ 写实验报告并交 P4 复核；`accept` 才进入 P5b；
+   - P5b 每步通过（性能 + P6）→ 固化到当前集成栈，更新“当前集成基线”；
+   - 任一步失败 → 回退最后一个 patch，记录 `stacked_gain` 与失败原因；必要时二分定位。
+7. **逐项实验小报告（强制）**：每项 P5a 实验结束（无论成功、失败还是阻塞）都要写 `experiment_reports/<item_id>.md`，并在 `artifacts/experiment_reports.json` 追加结构化条目：独占卡与卡空闲证据、性能、精度、抖动、`p6_gate`、是否达到 `expected_gain_pct` / `measurement_plan` 的预期、建议。P5 只产出报告，`accept` / `retry` / `rollback` / `replan` 由 P4 `npu-optimization-analysis` 复核。
 
 ## 固化产物
 
-- `experiment_reports/<item_id>.md`：每项实验的小报告；`artifacts/experiment_reports.json`：全部实验的结构化汇总（P4 复核输入）。
-- git 仓库：每个已固化优化点一个 commit，消息格式：`opt(01): attention 改用 npu_fused_infer_attention_score`；非 git 仓库见下节"每点备份与回滚"。
+- `experiment_reports/<item_id>.md`：每项 P5a 实验的小报告；`artifacts/experiment_reports.json`：全部实验的结构化汇总（P4 复核输入，含 `p6_gate`）。
+- git 仓库：每个最终固化优化点一个 commit，消息格式：`opt(01): attention 改用 npu_fused_infer_attention_score`；非 git 仓库见下节“每点备份与回滚”。
 - `artifacts/applied.patch` 可作运行态备份，但正式交付以 P8 的 `patches/NNN-*.patch` + `all.patch` 为准。
 - `artifacts/env.applied.sh`：所有已固化环境变量（可 `source`）。
-- `optimization_ledger.md`：每次实验一行，含 before→after 的**推理 E2E 平均值 + 各阶段耗时（打点拆解，均值/占比）+ DiT 单步（打点拆解）**，或训练**后 10 步 `s/step` 平均值 + 单步内阶段耗时（打点拆解）**、`standalone_gain`（分卡并行筛选的单点增益）、`stacked_gain`（串行集成后的增量）、`experience_id`（若候选来自经验库）、`experience_result`（该经验在本次是否有效）、原因/证据、精度结论（统一 cosine ≥ 0.999）、状态。最终报告以 `stacked_gain` 为准。
+- `optimization_ledger.md`：每次实验/叠加一行，至少包含：
+  - `id`、`stage`（P5a / P5b）、`device`（独占卡号与卡空闲证据路径）、`stack_order`；
+  - `standalone_gain`（P5a 单点增益）、`stacked_gain`（P5b 相对上一个集成栈的增量）、`cumulative_gain`；
+  - `p6_gate.passed` 与关键检查项（精度、显存/OOM、fallback、编译、运行时）；
+  - `p4_verdict`（`accept` / `retry` / `rollback` / `replan`）、`experience_id`（若候选来自经验库）、`experience_result`、原因/证据、精度结论（统一 `cosine ≥ 0.999`）、状态。最终报告以 `stacked_gain` 为准。
 - `invasive_candidates.md`：所有未实施的侵入性候选，按预期收益降序；每项含优先级、证据、预期收益及依据、侵入程度、改动位置、工作量、风险、依赖、回退方式（模板见 `assets/invasive-candidates-template.md`）。表头：
 
   | 优先级 | 优化点 | P4 证据 | 预期收益（依据） | 侵入程度 | 改动位置 | 工作量 | 风险/副作用 | 依赖 | 回退方式 |
@@ -69,18 +129,21 @@
 
 ## 候选看板（多候选并行筛选时）
 
-单候选循环直接用上面的三态即可。当 B 一次给出多个候选、或开启分卡并行筛选时，为每个候选建一行看板，状态用：
+单候选循环直接用上面的两阶段模型即可。当 B 一次给出多个候选、或开启分卡并行筛选时，为每个候选建一行看板，状态用：
 
-| 状态 | 含义 | 与本技能三态的对应 |
+| 状态 | 含义 | 与本技能阶段对应 |
 |---|---|---|
-| `待决策` | 有侵入（环境变量/融合算子以外）或存在冲突，等用户拍板 | [!] 待决策 |
-| `待实现` | 用户已批准（或属无侵入项），尚未实施验证 | —（进入实验） |
-| `通过` | 已实施、性能收益明确、精度与回退均验证通过 | ✅ 有效并固化 |
-| `淘汰` | 无效/负收益/精度回归/实现失败/被更优方案替代 | ❌ 否决 |
+| `待决策` | 有侵入（环境变量/融合算子以外）或存在冲突，等用户拍板 | 不进入实验 |
+| `待实现` | 用户已批准（或属无侵入项），尚未实施验证 | 准备进入 P5a |
+| `P5a中` | 已分配独占空闲卡与独立 worktree，正在单点实验 | P5a 并行筛选 |
+| `P6通过` | P5a 完成且 P6 安全红线通过，等待 P4 复核 | P5a → P4 接口 |
+| `P4接受` | P4 复核 `accept`，允许进入 P5b | P5b 叠加候选 |
+| `已叠加` | 已串行叠加并通过该步 P2 + P6，`stacked_gain` 已记录 | P5b 完成 |
+| `淘汰` | 无效/负收益/精度或 P6 失败/实现失败/被更优方案替代 | 回退并记录 |
 
-看板每行至少记录：`plan_id`、来源（profiling 证据 / 经验库）、方案描述、预期收益、风险、侵入性、互斥组、可叠加性、状态、证据链接。
+看板每行至少记录：`plan_id`、来源（profiling 证据 / 经验库）、方案描述、预期收益、风险、侵入性、互斥组、可叠加性、`standalone_gain`、`stacked_gain`、`p6_gate`、`p4_verdict`、状态、证据链接。
 
-- **互斥组**：同一段代码或同一机制的两种改法互斥（例如"融合算子改写 attention"与"多流切分 attention"、"图模式"与"多流"）。同组最终只能留一个 `通过`。
+- **互斥组**：同一段代码或同一机制的两种改法互斥（例如“融合算子改写 attention”与“多流切分 attention”、“图模式”与“多流”）。同组最终只能留一个 `已叠加`。
 - **可叠加**：必须逐个应用并记录 `stacked_gain`，最终验收前实测组合效果；组合退化时追加组合验证轮，必要时淘汰较差一方。
 - **派生**：实施/复核中发现新路径，追加新的 `plan_id`，不覆盖旧候选。
 
@@ -116,14 +179,18 @@
 
 ## 最终验收清单（P8 前）
 
-- [ ] 看板无 `待实现`/`待决策` 遗留（待决策项必须明确"本次不实施"并写进报告）；
-- [ ] 所有 `通过` 项已在最终代码路径真实生效；
+- [ ] P5a 每项都有独占空闲卡记录（`cards_before.json` / `cards_after.json`），无多任务共用卡；
+- [ ] P5a 每项都有 `standalone_gain`、`p6_gate` 与 `experiment_reports/<id>.md`；
+- [ ] 只有 P4 `accept` 项进入 P5b；`retry` / `rollback` / `replan` 均有处置记录；
+- [ ] P5b 每个叠加步骤都有 `stacked_gain`、累计收益、P2 同口径复测与 P6 重检记录；
+- [ ] 看板无 `待实现`/`待决策`/`P5a中` 遗留（待决策项必须明确“本次不实施”并写进报告）；
+- [ ] 所有 `已叠加` 项已在最终代码路径真实生效；
 - [ ] 所有 `淘汰` 项已回退或开关已关闭；
 - [ ] 互斥组状态自洽；
 - [ ] 可叠加组合已实测；
 - [ ] 基线为无打点基线：推理 1 warmup + 3 次平均且 E2E 抖动 ≤ 10%，训练 20 step 后 10 步平均，且 `baseline_stats.json` 有记录；
 - [ ] 精度/功能满足初始口径；
-- [ ] 最终性能与 baseline 同场景、同口径对比（打点关闭）；
+- [ ] 最终性能与 baseline 同场景、同口径对比（打点关闭），且来自串行叠加后的全栈复测；
 - [ ] `prof/baseline/` 与 `prof/final/` 均存在，manifest 同口径（配置、rank、warmup、active/denoise steps）；
 - [ ] `final_profiling_analysis.md` 与 `optimization_verification.md` 已完成，所有已采纳项无 `failed`，`time_only` 有 P7 成对性能证据；
 - [ ] 确认无法再派生出仍有潜在收益的新候选。
@@ -145,23 +212,37 @@
 ## 一轮的伪代码
 
 ```text
-while not reached_target:
-    prof = collect_and_analyze(current_state, steps=3)   # P4
-    cand = pick_non_invasive_candidate(prof)             # 只从 env / 融合算子中选
-    if not cand:
-        write_invasive_decision_list(prof)               # 按预期收益降序，交用户
-        break
-    apply_one(cand)
-    before, after = remeasure()                          # 同口径：推理 1 warmup+3 次平均；训练 20 step 后 10 步平均；抖动≤10%
-    if significant(after) and precision_ok():
-        freeze(cand); commit_opt(cand); update_baseline(after)
-    else:
-        rollback(cand)
-    if conflicting(cand):
-        record_decision_item(cand)                       # 交人工
+# P5a：并行单点筛选
+freeze baseline_after_warmstart
+for each candidate in optimization_analysis.items (warmstart first, then priority_rank):
+    spawn one Agent with one dedicated idle card and isolated worktree
+    assert check_cards(device).process_count == 0
+    control, candidate = paired_run(same card, same input, baseline_after_warmstart)
+    standalone_gain = measure_gain(control, candidate)
+    p6_gate = p6_checks(precision, memory, fallback, compile, runtime, rollback)
+    write experiment_reports/<id>.md + artifacts/experiment_reports.json (含 p6_gate)
+    assert check_cards_after(device) has no residual process
 
-# P7.5：最终全栈复核（P8 前）
+# P4 实验复核（可流式）
+for each report:
+    verdict = P4_review(report, expected_gain_pct, measurement_plan, p6_gate)
+    # accept / retry / rollback / replan
+
+# P5b：串行叠加
+integration = clean_worktree(baseline_commit + warmstart)
+for each accepted in p4_order:
+    apply_patch(integration, accepted.patch)
+    stacked_gain = paired_run(control=integration_before, candidate=integration_after)
+    p6_gate = p6_checks(...)
+    if stacked_gain > noise and p6_gate.passed:
+        record ledger(standalone_gain, stacked_gain, p6_gate)
+        integration = integration_after
+    else:
+        revert_last_patch()
+        record failure and bisect if needed
+
+# P7/P7.5：最终全栈复测与机制复核
 final_profile = collect_and_compare("prof/baseline", "prof/final")  # 同配置、probe 关闭
 write_final_profiling_analysis(final_profile)
-write_optimization_verification_matrix(final_profile)               # failed 项回滚/回查
+write_optimization_verification_matrix(final_profile)
 ```

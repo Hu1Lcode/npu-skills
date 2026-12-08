@@ -48,6 +48,7 @@ def review_one(item, report):
         "expected_gain_pct": expected,
         "actual_gain_pct": None,
         "precision_passed": False,
+        "p6_passed": False,
         "verdict": "retry",
         "reason": "",
         "next_action": "",
@@ -72,9 +73,11 @@ def review_one(item, report):
 
     performance = report.get("performance") if isinstance(report.get("performance"), dict) else {}
     precision = report.get("precision") if isinstance(report.get("precision"), dict) else {}
+    p6_gate = report.get("p6_gate") if isinstance(report.get("p6_gate"), dict) else {}
     actual = performance.get("gain_pct")
     review["actual_gain_pct"] = actual
     review["precision_passed"] = precision.get("passed") is True
+    review["p6_passed"] = p6_gate.get("passed") is True
 
     jitter = performance.get("jitter_pct")
     jitter_threshold = performance.get("jitter_threshold_pct")
@@ -92,6 +95,16 @@ def review_one(item, report):
         review["verdict"] = "rollback"
         review["reason"] = "精度未通过门禁，必须回滚"
         review["next_action"] = "rollback"
+        return review
+    if not p6_gate:
+        review["verdict"] = "retry"
+        review["reason"] = "缺少 P6 安全门结果，不能进入 P4 accept；需补做 P6 检查"
+        review["next_action"] = "retry"
+        return review
+    if p6_gate.get("passed") is not True:
+        review["verdict"] = "retry"
+        review["reason"] = "P6 安全红线未通过（非精度项），修复影响后重测；无法修复则回滚"
+        review["next_action"] = "retry"
         return review
     if not number(actual):
         review["verdict"] = "retry"
@@ -113,7 +126,7 @@ def review_one(item, report):
         lower = expected[0]
         if actual >= lower:
             review["verdict"] = "accept"
-            review["reason"] = f"实际收益 {actual}% 达到预期下限 {lower}%，精度通过"
+            review["reason"] = f"实际收益 {actual}% 达到预期下限 {lower}%，精度与 P6 安全门通过"
             review["next_action"] = "accept"
         else:
             review["verdict"] = "retry"
@@ -121,7 +134,7 @@ def review_one(item, report):
             review["next_action"] = "retry"
     else:
         review["verdict"] = "accept"
-        review["reason"] = f"待测量项实测收益 {actual}% 为正、显著且精度通过，可进入固化复核"
+        review["reason"] = f"待测量项实测收益 {actual}% 为正、显著，且精度与 P6 安全门通过"
         review["next_action"] = "accept"
     return review
 
@@ -141,19 +154,21 @@ def write_markdown(path, payload):
         "- 优化点清单：`artifacts/optimization_analysis.json`",
         f"- 实验报告：`artifacts/experiment_reports.json`（`{summary['total']}` 份）",
         f"- 复核时间：`{payload['generated_at']}`",
-        "- 判定口径：实际收益 ≥ 预期下限且精度通过 → `accept`；0 ≤ 实际收益 < 预期下限 → `retry`；实际收益 < 0 或精度失败 → `rollback`；报告缺失/阻塞/方案不可行 → `replan`",
+        "- 判定口径：实际收益 ≥ 预期下限且精度与 P6 安全门通过 → `accept`；0 ≤ 实际收益 < 预期下限或 P6 非精度项未通过 → `retry`；实际收益 < 0 或精度失败 → `rollback`；报告缺失/阻塞/方案不可行 → `replan`",
         "",
         "## 2. 逐项复核结论",
         "",
-        "| 优化点 | 实验状态 | 预期收益 | 实际收益 | 精度 | 复核结论 | 理由 |",
+        "| 优化点 | 实验状态 | P6 安全门 | 预期收益 | 实际收益 | 精度 | 复核结论 | 理由 |",
         "|---|---|---|---:|---:|---|---|---|",
     ]
     for item in reviews:
         precision = "pass" if item["precision_passed"] else "fail/未验证"
+        p6 = "pass" if item["p6_passed"] else "fail/未验证"
         lines.append(
-            "| `{id}` | {status} | {expected} | {actual} | {precision} | {verdict} | {reason} |".format(
+            "| `{id}` | {status} | {p6} | {expected} | {actual} | {precision} | {verdict} | {reason} |".format(
                 id=item["id"],
                 status=item["report_status"] or "missing",
+                p6=p6,
                 expected=fmt_expected(item["expected_gain_pct"]),
                 actual=fmt_gain(item["actual_gain_pct"]),
                 precision=precision,
@@ -169,12 +184,13 @@ def write_markdown(path, payload):
         f"- `retry`：{summary['retry']} 项",
         f"- `rollback`：{summary['rollback']} 项",
         f"- `replan`：{summary['replan']} 项",
+        f"- P6 安全门未通过：{summary['p6_failed']} 项",
         f"- 未产出报告 / 报告状态非 completed：{summary['non_completed']} 项",
         "",
         "## 4. 后续动作",
         "",
-        "- `accept`：进入固化清单，交由 P7 复测/精度确认与 P7.5 复核；",
-        "- `retry`：按修改后的实验方案返回 P5 再测；",
+        "- `accept`：进入 P5b 串行叠加候选；每叠加一个点都要重新跑 P2 性能与 P6 安全门，最终以全栈复测为准；",
+        "- `retry`：按修改后的实验方案返回 P5a 再测；P6 非精度项失败的先修复影响；",
         "- `rollback`：恢复原实现，记录到 `optimization_ledger.md`；",
         "- `replan`：回到 P4 优化点分析，修正或替换该优化点。",
         "",
@@ -225,6 +241,7 @@ def main():
         "retry": sum(1 for item in reviews if item["verdict"] == "retry"),
         "rollback": sum(1 for item in reviews if item["verdict"] == "rollback"),
         "replan": sum(1 for item in reviews if item["verdict"] == "replan"),
+        "p6_failed": sum(1 for item in reviews if item["report_status"] == "completed" and item["p6_passed"] is not True),
         "non_completed": sum(1 for item in reviews if item["report_status"] != "completed"),
     }
     payload = {

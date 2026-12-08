@@ -51,4 +51,4 @@
 - 最高优先级：`<OA-01>`
 - 预期总收益区间：`<a>% ~ <b>%`（只汇总已量化项，不可简单相加；全部待测量时写“待测量”）
 - 建议执行顺序：`<OA-01 → OA-02 → ...>`；每项由 P5 `npu-op-optimize` 建立独立实验（一项实验 = 一个 Agent = 一个变量），待测量项也进入 P5 实验队列
-- 交接说明：P5 只能从本清单 `items[]` 中选择优化点；`do_not_pursue[]` 不得执行；P5 返回 `experiment_reports.json` 后，由 P4 按 `experiment_review.md` 复核并给出 `accept` / `retry` / `rollback` / `replan`；代码逻辑类侵入性改动先进入 P5b 决策清单，不自动实施。
+- 交接说明：P5 只能从本清单 `items[]` 中选择优化点；`do_not_pursue[]` 不得执行；P5a 并行单点实验后先做 P6 安全红线，再由 P4 按 `experiment_review.md` 复核并给出 `accept` / `retry` / `rollback` / `replan`；只有 `accept` 项进入 P5b 串行叠加，每叠加一步重新跑 P2 + P6；代码逻辑类侵入性改动先进入 P5b 决策清单，不自动实施。

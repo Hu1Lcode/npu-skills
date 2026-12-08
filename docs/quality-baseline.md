@@ -2,7 +2,7 @@
 
 记录时间：2026-12-03。本文件是后续逐 Skill 优化的回归基线：任何改动后，七个 Skill 的 Tier 1 状态不得低于本基线，pytest 必须全部通过。
 
-本轮新增 `npu-optimization-analysis`（P3 SLO 可行性、P4 优化点分析与 P4 实验复核，只分析/复核不执行）：SLO 只接受绝对时间目标（推理 `e2e_ms`、训练 `s_per_step`），P3 计算 `T_emp`（step_trace_time.csv 的 Computing + Communication，训练按有效 step 取平均）与 `T_hw`（Roofline，缺失时 profiler 利用率回退），输出 `feasible` / `marginal` / `infeasible` / `undetermined` 并作为 P5 门禁；P4 复用 P2 的 `prof/baseline/`，不重采，按**代码逻辑审查 + profiling 热点审查双轨**合并输出一份排序优化点清单：`analysis_track=both` 给收益区间，代码-only 项 `gain_basis=pending_measurement` + `measurement_plan`，并区分 `do_not_pursue`。P2 的 `prof/baseline/` 被明确为唯一标准采集点，同时供 P3、P4 与 P7.5 使用。P5 改为逐项多 Agent 实验（一项实验 = 一个 Agent = 一个变量），每项输出 `experiment_reports/<id>.md` 与 `artifacts/experiment_reports.json`；P4 用 `analysis_scope=experiment_review` 复核并给出 `accept` / `retry` / `rollback` / `replan`。
+本轮新增 `npu-optimization-analysis`（P3 SLO 可行性、P4 优化点分析与 P4 实验复核，只分析/复核不执行）：SLO 只接受绝对时间目标（推理 `e2e_ms`、训练 `s_per_step`），P3 计算 `T_emp`（step_trace_time.csv 的 Computing + Communication，训练按有效 step 取平均）与 `T_hw`（Roofline，缺失时 profiler 利用率回退），输出 `feasible` / `marginal` / `infeasible` / `undetermined` 并作为 P5 门禁；P4 复用 P2 的 `prof/baseline/`，不重采，按**代码逻辑审查 + profiling 热点审查双轨**合并输出一份排序优化点清单：`analysis_track=both` 给收益区间，代码-only 项 `gain_basis=pending_measurement` + `measurement_plan`，并区分 `do_not_pursue`。P2 的 `prof/baseline/` 被明确为唯一标准采集点，同时供 P3、P4 与 P7.5 使用。P5 采用 **P5a 并行单点筛选 + P5b 串行叠加**：P5a 每项实验一个 Agent、一个变量、一张独占空闲卡，从同一冻结基线出发，输出 `experiment_reports/<id>.md` 与 `artifacts/experiment_reports.json`（含 `standalone_gain`、`execution`、`p6_gate`）；每项单点完成后立即跑 P6 安全红线，再由 P4 用 `analysis_scope=experiment_review` 复核并给出 `accept` / `retry` / `rollback` / `replan`；只有 `accept` 项进入 P5b，按顺序串行叠加，每步复测 P2 + P6 并记录 `stacked_gain`，最终以全栈复测为准。
 
 此前已完成：统一 L1–L4 任务输入契约、静态扫描器、五节报告校验器与 P1 门禁委托；基线协议为“先无打点测量（推理 1 warmup + 3 次取平均；训练 20 step 后 10 步取平均）→ 再按调用链打点拆解”，且训练 `stage_breakdown` 必须在 `forward` 内拆出 text_encode / VAE / DiT / loss 等组件子阶段。阶段拆解的最小粒度明确为模型组件维度：推理 preprocess / text_encoder / DiT / VAE / postprocess，训练 dataloader / forward / backward / optimizer / scheduler / zero_grad，forward 内仅拆到 text_encode / VAE / DiT / loss 等组件，不再向组件内部继续拆。
 
@@ -51,7 +51,7 @@ done
 uv run --no-project --with pytest --with numpy pytest -q
 ```
 
-结果：`151 passed`。
+结果：`156 passed`。
 
 覆盖范围：
 
@@ -61,6 +61,6 @@ uv run --no-project --with pytest --with numpy pytest -q
 - `tests/test_pipeline_analysis.py`：`scan_pipeline.py` 推理/训练模式建议与 `--suggest-only`、`pipeline_breakdown.md` 五节结构/`file:line`/`pipeline_map.json` 校验、统一输入契约的缺失阻断与任务矩阵、`sop_state.py` 输入块、P1 校验委托；
 - `tests/test_optimization_analysis.py`：30 项 —— `optimization_analysis` 输入契约（`analysis_scope` / SLO 绝对时间校验 / 优化点范围要求 `repo`）、`compute_slo_bounds.py` 的 T_emp/T_hw 计算（含 profiler 利用率回退、profiler 采集开销归一与目标单位换算）与 feasible/marginal/infeasible/undetermined 判定、P3/P4 报告与 JSON 校验（含代码逻辑 `pending_measurement` 与 `measurement_plan`）、P5 SLO 门禁。
 - `tests/test_profiling.py`：3 项 —— `profile_summary.py` 在 `kernel_details.csv` 无 `Task Type` 时按 `Accelerator Core` 聚合、同时存在时优先 `Task Type`，并兼容单数 `op_statistic.csv` 文件名。
-- `tests/test_experiment_reports.py`：8 项 —— `analysis_scope=experiment_review` 输入契约、`check_experiment_reports.py` 对逐项实验报告完整性/精度门禁的校验、`review_experiment_reports.py` 的 `accept` / `retry` / `rollback` / `replan` 复核判定。
+- `tests/test_experiment_reports.py`：13 项 —— `analysis_scope=experiment_review` 输入契约、`check_experiment_reports.py` 对逐项实验报告完整性/`execution` 独占卡证据/精度门禁/`p6_gate` 一致性校验、`review_experiment_reports.py` 的 `accept` / `retry` / `rollback` / `replan` 复核判定（含 P6 缺失与其他影响失败）。
 
 依赖清单见仓库根目录 `requirements-dev.txt`。

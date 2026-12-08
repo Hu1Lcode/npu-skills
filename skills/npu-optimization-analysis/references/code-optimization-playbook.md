@@ -237,8 +237,8 @@
 ## 7. P4 / P5 职责边界
 
 - **P4 `npu-optimization-analysis` 负责“想清楚做什么”**：代码审查 + profiling 交叉验证，确定优化点、优先级、预期收益（可空）、测量方案与回退方式，输出 `optimization_analysis.json`。P4 不执行实验、不改代码。
-- **P5 `npu-op-optimize` 完全就是多 Agent 实验**：按 `items[]` 逐项并行实验，每一项返回独立的小报告，写清改了什么、性能变化、精度结果、抖动、是否达到预期。P5 不自行判定“固化收益”，也不替 P4 做取舍。
-- **P4 复核 P5 报告**：对照该 item 的 `expected_gain_pct` / `confidence` / `measurement_plan`，判断是否符合预期，给出 `accept` / `retry` / `rollback` / `replan`；`accept` 的项才进入固化清单，`retry` / `replan` 回到待实验队列，`rollback` 恢复原实现。
+- **P5 `npu-op-optimize` 负责实验与叠加**：P5a 按 `items[]` 逐项并行单点实验（一项实验 = 一个 Agent = 一个变量 = 一张独占空闲卡，同一冻结基线），每项返回独立小报告，写清 `standalone_gain`、性能、精度、抖动、`p6_gate` 与是否达到预期；P5b 只把 P4 `accept` 的项按顺序串行叠加，每步复测 P2 + P6 并记录 `stacked_gain`。P5 不自行判定“固化收益”，也不替 P4 做取舍。
+- **P4 复核 P5 报告**：对照该 item 的 `expected_gain_pct` / `confidence` / `measurement_plan` 与 `p6_gate`，判断是否符合预期，给出 `accept` / `retry` / `rollback` / `replan`；只有 `accept` 项进入 P5b 叠加候选（不等于最终固化），`retry` / `replan` 回到待实验队列，`rollback` 恢复原实现。
 
 ## 8. 外部参考
 

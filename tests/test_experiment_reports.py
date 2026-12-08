@@ -46,7 +46,15 @@ def make_analysis(out_dir: Path, expected=(5.0, 9.0)) -> Path:
     return path
 
 
-def make_report(status="completed", gain=7.0, precision_passed=True, significant=True) -> dict:
+def make_report(
+    status="completed",
+    gain=7.0,
+    precision_passed=True,
+    significant=True,
+    include_execution=True,
+    include_p6=True,
+    other_impacts_passed=True,
+) -> dict:
     report = {
         "id": "OA-01",
         "status": status,
@@ -77,6 +85,31 @@ def make_report(status="completed", gain=7.0, precision_passed=True, significant
             "reason": f"actual gain {gain}%",
         },
     }
+    if status == "completed" and include_execution:
+        report["execution"] = {
+            "phase": "screening",
+            "device": {
+                "npu_id": 3,
+                "ascend_rt_visible_devices": "3",
+                "exclusive": True,
+            },
+            "worktree": "/tmp/worktrees/OA-01",
+            "cards_before": "artifacts/tests/OA-01/cards_before.json",
+            "cards_after": "artifacts/tests/OA-01/cards_after.json",
+        }
+    if status == "completed" and include_p6:
+        other_impacts = [
+            {"name": "显存峰值/OOM", "detail": "无 OOM", "passed": True},
+            {"name": "AICPU fallback/编译", "detail": "无新增 fallback", "passed": other_impacts_passed},
+            {"name": "运行时错误/日志", "detail": "无异常", "passed": True},
+            {"name": "依赖/回退可用性", "detail": "开关可回退", "passed": True},
+        ]
+        report["p6_gate"] = {
+            "passed": precision_passed and other_impacts_passed,
+            "precision_passed": precision_passed,
+            "other_impacts": other_impacts,
+            "notes": "P6 通过" if precision_passed and other_impacts_passed else "P6 未通过",
+        }
     if status != "completed":
         report["failure_reason"] = "npu_rms_norm unavailable on this CANN version"
     return report
@@ -91,8 +124,9 @@ def make_markdown(out_dir: Path, report_id="OA-01") -> None:
             "## 1. 基本信息",
             "## 4. 性能结果",
             "## 5. 精度结果",
-            "## 7. 结论与建议",
-            "## 8. 回退",
+            "## 6. P6 安全实施红线",
+            "## 8. 结论与建议",
+            "## 9. 回退",
             "",
         ]),
         encoding="utf-8",
@@ -149,14 +183,59 @@ def test_check_experiment_reports_rejects_failed_precision(tmp_path: Path):
     assert any("精度未通过" in item for item in json.loads(result.stdout)["errors"])
 
 
+def test_check_experiment_reports_requires_execution(tmp_path: Path):
+    out_dir = make_experiment_dir(tmp_path, make_report(include_execution=False))
+    result = run_script(OP_SCRIPTS / "check_experiment_reports.py", "--out-dir", str(out_dir))
+    assert result.returncode == 1
+    assert any("execution" in item for item in json.loads(result.stdout)["errors"])
+
+
+def test_check_experiment_reports_requires_p6_gate(tmp_path: Path):
+    out_dir = make_experiment_dir(tmp_path, make_report(include_p6=False))
+    result = run_script(OP_SCRIPTS / "check_experiment_reports.py", "--out-dir", str(out_dir))
+    assert result.returncode == 1
+    assert any("p6_gate" in item for item in json.loads(result.stdout)["errors"])
+
+
+def test_check_experiment_reports_rejects_inconsistent_p6_gate(tmp_path: Path):
+    report = make_report()
+    report["p6_gate"]["passed"] = True
+    report["p6_gate"]["other_impacts"][0]["passed"] = False
+    out_dir = make_experiment_dir(tmp_path, report)
+    result = run_script(OP_SCRIPTS / "check_experiment_reports.py", "--out-dir", str(out_dir))
+    assert result.returncode == 1
+    assert any("P6" in item or "p6_gate" in item for item in json.loads(result.stdout)["errors"])
+
+
 def test_review_experiment_reports_accept(tmp_path: Path):
     out_dir = make_experiment_dir(tmp_path)
     result = run_script(ANALYSIS_SCRIPTS / "review_experiment_reports.py", "--out-dir", str(out_dir))
     assert result.returncode == 0, result.stdout + result.stderr
     payload = read_json(out_dir / "artifacts" / "experiment_review.json")
     assert payload["summary"]["accept"] == 1
+    assert payload["summary"]["p6_failed"] == 0
     assert payload["reviews"][0]["verdict"] == "accept"
+    assert payload["reviews"][0]["p6_passed"] is True
     assert (out_dir / "experiment_review.md").exists()
+
+
+def test_review_experiment_reports_retry_on_p6_failure(tmp_path: Path):
+    out_dir = make_experiment_dir(tmp_path, make_report(other_impacts_passed=False))
+    result = run_script(ANALYSIS_SCRIPTS / "review_experiment_reports.py", "--out-dir", str(out_dir))
+    assert result.returncode == 0, result.stdout + result.stderr
+    payload = read_json(out_dir / "artifacts" / "experiment_review.json")
+    assert payload["reviews"][0]["verdict"] == "retry"
+    assert payload["reviews"][0]["p6_passed"] is False
+    assert payload["summary"]["p6_failed"] == 1
+
+
+def test_review_experiment_reports_retry_when_p6_missing(tmp_path: Path):
+    out_dir = make_experiment_dir(tmp_path, make_report(include_p6=False))
+    result = run_script(ANALYSIS_SCRIPTS / "review_experiment_reports.py", "--out-dir", str(out_dir))
+    assert result.returncode == 0, result.stdout + result.stderr
+    payload = read_json(out_dir / "artifacts" / "experiment_review.json")
+    assert payload["reviews"][0]["verdict"] == "retry"
+    assert "P6" in payload["reviews"][0]["reason"]
 
 
 def test_review_experiment_reports_rollback_on_precision_failure(tmp_path: Path):

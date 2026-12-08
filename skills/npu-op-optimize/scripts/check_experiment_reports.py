@@ -21,12 +21,18 @@ REQUIRED_REPORT = {
     "id", "status", "experiment_type", "analysis_track", "change_summary",
     "change_scope", "rollback",
 }
+REQUIRED_EXECUTION = {"phase", "device", "worktree", "cards_before", "cards_after"}
+REQUIRED_DEVICE = {"npu_id", "ascend_rt_visible_devices", "exclusive"}
 REQUIRED_PERFORMANCE = {
     "metric", "baseline_value", "candidate_value", "gain_pct", "jitter_pct",
     "jitter_threshold_pct", "repeat_count", "significant",
 }
 REQUIRED_PRECISION = {"checked", "metric", "threshold", "passed"}
-REQUIRED_MARKDOWN = ("## 1.", "## 4. 性能结果", "## 5. 精度结果", "## 7. 结论与建议", "## 8. 回退")
+REQUIRED_P6_GATE = {"passed", "precision_passed", "other_impacts", "notes"}
+REQUIRED_MARKDOWN = (
+    "## 1.", "## 4. 性能结果", "## 5. 精度结果", "## 6. P6 安全实施红线",
+    "## 8. 结论与建议", "## 9. 回退",
+)
 
 
 def load_json(path):
@@ -36,6 +42,84 @@ def load_json(path):
 
 def number(value):
     return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def check_execution(report, index, errors):
+    execution = report.get("execution")
+    if not isinstance(execution, dict):
+        errors.append(f"reports[{index}].execution 必须是对象（记录独占卡与 worktree）")
+        return
+    missing = REQUIRED_EXECUTION - set(execution)
+    if missing:
+        errors.append(f"reports[{index}].execution 缺少字段: {sorted(missing)}")
+    if execution.get("phase") not in ("screening", "stacking"):
+        errors.append(f"reports[{index}].execution.phase 非法: {execution.get('phase')!r}")
+    device = execution.get("device")
+    if not isinstance(device, dict):
+        errors.append(f"reports[{index}].execution.device 必须是对象")
+    else:
+        missing = REQUIRED_DEVICE - set(device)
+        if missing:
+            errors.append(f"reports[{index}].execution.device 缺少字段: {sorted(missing)}")
+        npu_id = device.get("npu_id")
+        if not isinstance(npu_id, int) or isinstance(npu_id, bool) or npu_id < 0:
+            errors.append(f"reports[{index}].execution.device.npu_id 必须是 >=0 的整数")
+        if not isinstance(device.get("ascend_rt_visible_devices"), str) or not device.get("ascend_rt_visible_devices", "").strip():
+            errors.append(f"reports[{index}].execution.device.ascend_rt_visible_devices 不能为空")
+        if device.get("exclusive") is not True:
+            errors.append(f"reports[{index}].execution.device.exclusive 必须为 true：每个实验必须独占一张空闲卡")
+    for key in ("worktree", "cards_before", "cards_after"):
+        if not isinstance(execution.get(key), str) or not execution.get(key, "").strip():
+            errors.append(f"reports[{index}].execution.{key} 不能为空")
+
+
+def check_p6_gate(report, index, precision, errors):
+    gate = report.get("p6_gate")
+    if not isinstance(gate, dict):
+        errors.append(f"reports[{index}].p6_gate 必须是对象")
+        return
+    missing = REQUIRED_P6_GATE - set(gate)
+    if missing:
+        errors.append(f"reports[{index}].p6_gate 缺少字段: {sorted(missing)}")
+    if not isinstance(gate.get("passed"), bool):
+        errors.append(f"reports[{index}].p6_gate.passed 必须是布尔值")
+    if not isinstance(gate.get("precision_passed"), bool):
+        errors.append(f"reports[{index}].p6_gate.precision_passed 必须是布尔值")
+    if not isinstance(gate.get("notes"), str) or not gate.get("notes", "").strip():
+        errors.append(f"reports[{index}].p6_gate.notes 不能为空")
+
+    impacts = gate.get("other_impacts")
+    all_impacts_passed = True
+    if not isinstance(impacts, list) or not impacts:
+        errors.append(f"reports[{index}].p6_gate.other_impacts 必须是非空数组")
+        all_impacts_passed = False
+    else:
+        for impact_index, impact in enumerate(impacts):
+            if not isinstance(impact, dict):
+                errors.append(f"reports[{index}].p6_gate.other_impacts[{impact_index}] 必须是对象")
+                all_impacts_passed = False
+                continue
+            for key in ("name", "detail"):
+                if not isinstance(impact.get(key), str) or not impact.get(key, "").strip():
+                    errors.append(
+                        f"reports[{index}].p6_gate.other_impacts[{impact_index}].{key} 不能为空"
+                    )
+            if not isinstance(impact.get("passed"), bool):
+                errors.append(f"reports[{index}].p6_gate.other_impacts[{impact_index}].passed 必须是布尔值")
+                all_impacts_passed = False
+            elif impact.get("passed") is not True:
+                all_impacts_passed = False
+
+    precision_passed = precision.get("passed") is True
+    if gate.get("precision_passed") is not precision_passed:
+        errors.append(
+            f"reports[{index}].p6_gate.precision_passed 必须与 reports[{index}].precision.passed 一致"
+        )
+    expected_passed = precision_passed and all_impacts_passed
+    if gate.get("passed") is not expected_passed:
+        errors.append(
+            f"reports[{index}].p6_gate.passed 必须等于（精度通过 且 其他影响全部通过）"
+        )
 
 
 def check_top(payload, errors):
@@ -87,6 +171,7 @@ def check_report(report, index, errors):
             errors.append(f"reports[{index}].status={status!r} 时必须写 failure_reason")
         return report_id
 
+    check_execution(report, index, errors)
     performance = report.get("performance")
     if not isinstance(performance, dict):
         errors.append(f"reports[{index}].performance 必须是对象")
@@ -128,6 +213,8 @@ def check_report(report, index, errors):
         errors.append(f"reports[{index}].precision.passed 必须是布尔值")
     if precision.get("checked") is True and precision.get("passed") is not True:
         errors.append(f"reports[{index}] 精度未通过，不得作为 completed 实验固化")
+
+    check_p6_gate(report, index, precision, errors)
 
     expectation = report.get("expectation")
     if not isinstance(expectation, dict):

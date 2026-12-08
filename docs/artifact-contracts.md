@@ -12,8 +12,8 @@
 │   ├── hardware_spec.json           # [npu-optimization-analysis] 芯片峰值算力/HBM 带宽（可选，用于 T_hw）
 │   ├── slo_feasibility.json         # [npu-optimization-analysis P3] T_emp/T_hw 两层下界与 SLO 判定
 │   ├── optimization_analysis.json   # [npu-optimization-analysis P4] 优化点清单（证据/收益区间/置信度）
-│   ├── experiment_reports.json      # [npu-op-optimize P5] 逐项实验报告汇总（性能/精度/预期符合性）
-│   ├── experiment_review.json       # [npu-optimization-analysis P4] 对 P5 实验报告的复核结论
+│   ├── experiment_reports.json      # [npu-op-optimize P5] 逐项实验报告汇总（执行/性能/精度/P6 安全门/预期符合性）
+│   ├── experiment_review.json       # [npu-optimization-analysis P4] 对 P5 实验报告的复核结论（含 p6_passed）
 │   ├── probes.patch                 # [npu-baseline-benchmark] 可开关分段打点补丁
 │   ├── stages.instrumented.json     # [npu-baseline-benchmark] 打点拆解原始 records/summary
 │   ├── baseline_stats.json          # [npu-baseline-benchmark] 无打点基线平均值与抖动校验
@@ -103,17 +103,26 @@
 ### `experiment_reports.json`
 - 顶层必备：`schema_version`、`mode`、`optimization_analysis_ref`、`reports`（数组）。
 - `reports[]` 必备：`id`（对应 `optimization_analysis.items[].id`）、`status`（`completed` / `failed` / `blocked`）、`experiment_type`（`env_group` / `fusion_op` / `attention_backend` / `code_logic` / `invasive`）、`analysis_track`（`both` / `code_logic` / `profiling`）、`change_summary`、`change_scope`（非空数组）、`rollback`。
-- `status=completed` 时另需：`performance`（`metric` 为 `e2e_ms` / `s_per_step`，`baseline_value`、`candidate_value`、`gain_pct`、`jitter_pct`、`jitter_threshold_pct`、`repeat_count`、`significant`）、`precision`（`checked`、`metric=cosine`、`threshold`、`passed`；`passed` 必须为 `true` 才能固化）、`expectation`（`expected_gain_pct` 为 `[下限, 上限]` 或 `null`、`met` 为 `yes` / `no` / `partial` / `not_quantified`、`reason`）。
+- `status=completed` 时另需：
+  - `execution`：`phase`（`screening`=P5a / `stacking`=P5b）、`device`（`npu_id` 为 >=0 整数、`ascend_rt_visible_devices` 非空、`exclusive` 必须为 `true`）、`worktree`、`cards_before`、`cards_after`（卡门禁证据路径，要求单卡 `process_count == 0`）；
+  - `performance`（`metric` 为 `e2e_ms` / `s_per_step`，`baseline_value`、`candidate_value`、`gain_pct`、`jitter_pct`、`jitter_threshold_pct`、`repeat_count`、`significant`；`gain_pct` 在 P5a 即 `standalone_gain`，P5b 为 `stacked_gain`）；
+  - `precision`（`checked`、`metric=cosine`、`threshold`、`passed`；`passed` 必须为 `true` 才能固化）；
+  - `p6_gate`：`passed`、`precision_passed`（必须与 `precision.passed` 一致）、`other_impacts`（非空数组，每项含非空 `name`、`detail`、布尔 `passed`，覆盖显存峰值/OOM、AICPU fallback/编译、运行时错误/日志、依赖/回退可用性）、`notes`；`p6_gate.passed` 必须等于“精度通过且其他影响全部通过”，`false` 不得进入 P4 `accept`；
+  - `expectation`（`expected_gain_pct` 为 `[下限, 上限]` 或 `null`、`met` 为 `yes` / `no` / `partial` / `not_quantified`、`reason`）。
 - `status=failed` / `blocked` 时必须写 `failure_reason`，不得静默跳过。
-- 每个 `reports[]` 必须对应一份 `experiment_reports/<id>.md` 小报告（模板：`skills/npu-op-optimize/assets/experiment-report-template.md`）；覆盖率要求为 `optimization_analysis.items[]` 全覆盖，`do_not_pursue[]` 不执行。
+- 每个 `reports[]` 必须对应一份 `experiment_reports/<id>.md` 小报告（模板：`skills/npu-op-optimize/assets/experiment-report-template.md`），且含 `## 6. P6 安全实施红线`、`## 8. 结论与建议`、`## 9. 回退`；覆盖率要求为 `optimization_analysis.items[]` 全覆盖，`do_not_pursue[]` 不执行。
 - 校验器：`npu-op-optimize/scripts/check_experiment_reports.py`。
 
 ### `experiment_review.json`
 - 顶层必备：`schema_version`、`mode`、`optimization_analysis_ref`、`experiment_reports_ref`、`generated_at`、`summary`、`reviews`。
-- `reviews[]` 必备：`id`、`name`、`report_status`、`expected_gain_pct`、`actual_gain_pct`、`precision_passed`、`verdict`（`accept` / `retry` / `rollback` / `replan`）、`reason`、`next_action`。
-- `summary` 含 `total`、`accept`、`retry`、`rollback`、`replan`、`non_completed`，计数必须与 `reviews[]` 一致。
-- 判定口径：实际收益 ≥ 预期下限且精度通过 → `accept`；0 ≤ 实际收益 < 预期下限 → `retry`；实际收益 < 0、精度失败或抖动超阈值 → `rollback`；报告缺失/阻塞/方案不可行 → `replan`（报告缺失时可先 `retry` 补实验）。
+- `reviews[]` 必备：`id`、`name`、`report_status`、`expected_gain_pct`、`actual_gain_pct`、`precision_passed`、`p6_passed`、`verdict`（`accept` / `retry` / `rollback` / `replan`）、`reason`、`next_action`。
+- `summary` 含 `total`、`accept`、`retry`、`rollback`、`replan`、`non_completed`、`p6_failed`，计数必须与 `reviews[]` 一致。
+- 判定口径：实际收益 ≥ 预期下限且精度与 P6 安全门通过 → `accept`（只表示进入 P5b 串行叠加候选，不等于最终固化）；0 ≤ 实际收益 < 预期下限 → `retry`；P6 非精度项未通过 → `retry`（修复影响后重测，无法修复则回滚）；实际收益 < 0、精度失败或抖动超阈值 → `rollback`；报告缺失/阻塞/方案不可行 → `replan`（报告缺失时可先 `retry` 补实验）。
 - 由 `npu-optimization-analysis/scripts/review_experiment_reports.py` 生成；人类可读报告为 `<out_dir>/experiment_review.md`（模板：`skills/npu-optimization-analysis/assets/experiment-review-template.md`）。
+
+### `optimization_ledger.md`（P5a/P5b 台账）
+- 每项至少记录：`id`、`stage`（`P5a` / `P5b`）、`device`（`npu_id` / `ascend_rt_visible_devices` / `exclusive`）、`stack_order`、`standalone_gain`、`stacked_gain`、`cumulative_gain`、`p6_gate`、`p4_verdict`、`precision`、`experience_id`、`experience_result`、`status`。
+- P5a 每项从 Warm-start 后的同一冻结基线出发，`standalone_gain` 只用于筛选；P5b 只接受 P4 `accept` 项按顺序叠加，每步复测 P2 + P6 并记录 `stacked_gain`；最终报告以全栈复测为准。
 
 ### `agent/slo_decision.json`
 - 仅在 `slo_feasibility.json` 的 `verdict.state=marginal` 时生成：`status` 取 `pending_user_decision` / `approved` / `rejected`，并记录 `required_speedup`、`speedup_ceiling`、`limiting_resource`、`limiting_stage`、用户决策时间与备注。
@@ -215,8 +224,8 @@
 | P3 SLO 可行性 | `npu-optimization-analysis` | `<out_dir>/slo_feasibility.md` | SLO 口径、`T_emp` / `T_hw` 两层下界、`feasible` / `marginal` / `infeasible` / `undetermined` 判定与依据 |
 | P4 Profiling 诊断 | `npu-profiling` | `<out_dir>/profiling_analysis.md` | Computing/Communication/Free 分型、Task Type 占比、Top-N 热点与候选方向（诊断参考，未排序、未定量；默认复用 P2 `prof/baseline/`） |
 | P4 优化点分析 | `npu-optimization-analysis` | `<out_dir>/optimization_analysis.md` | 代码逻辑 + profiling 双轨合并的优化点总表（来源、代码/Profiling 证据、收益区间或待测量、置信度、侵入程度、风险与回退）、`do_not_pursue` 与执行建议 |
-| P5 优化执行 | `npu-op-optimize` | `<out_dir>/optimization_ledger.md` + `<out_dir>/experiment_reports/<id>.md` + `artifacts/optimization_candidates.json` | 逐项多 Agent 实验小报告（性能/精度/抖动/预期符合性/建议）、逐点实验台账、按预期收益降序的侵入性优化决策清单，以及供 P7.5 复核的机器可读候选清单 |
-| P4 实验复核 | `npu-optimization-analysis` | `<out_dir>/experiment_review.md` + `<out_dir>/artifacts/experiment_review.json` | 对照 `optimization_analysis.json` 的预期收益/置信度/测量方案，对 P5 每项实验报告给出 `accept` / `retry` / `rollback` / `replan` |
+| P5 优化执行（P5a 并行单点 + P5b 串行叠加） | `npu-op-optimize` | `<out_dir>/optimization_ledger.md` + `<out_dir>/experiment_reports/<id>.md` + `artifacts/optimization_candidates.json` | P5a 逐项多 Agent 实验小报告（独占卡证据/性能/精度/抖动/`p6_gate`/预期符合性/建议）；P5b 串行叠加记录（`stacked_gain`/`cumulative_gain`/每步 P6）；逐点实验台账；按预期收益降序的侵入性优化决策清单 |
+| P4 实验复核 | `npu-optimization-analysis` | `<out_dir>/experiment_review.md` + `<out_dir>/artifacts/experiment_review.json` | 对照 `optimization_analysis.json` 的预期收益/置信度/测量方案与实验 `p6_gate`，对 P5 每项实验报告给出 `accept` / `retry` / `rollback` / `replan`；只有 `accept` 进入 P5b 串行叠加 |
 | P7 精度对齐 | `npu-precision-compare` | `<out_dir>/precision_report.md` | PASS/FAIL 结论、cosine/误差/PSNR/SSIM 对比表、异常层逐层排查轨迹 |
 | P7 全栈集成 | `npu-model-tuning` | `<out_dir>/stack_verification.md` | 逐个 patch 应用结果、全栈复测对比表、最终精度与开关关闭回归结论 |
 | P7.5 最终复核 | `npu-model-tuning` + `npu-profiling` | `<out_dir>/final_profiling_analysis.md` + `<out_dir>/optimization_verification.md` | baseline→final 瓶颈迁移、逐优化点生效证据与 `failed`/`time_only` 处置结论 |

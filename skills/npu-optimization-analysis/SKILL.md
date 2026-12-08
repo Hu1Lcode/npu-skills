@@ -32,9 +32,9 @@ metadata:
    - **Profiling 热点审查**：从 `profiling_analysis.md` 的 `E-xx` 证据出发，核对热点算子、通信暴露、AICPU/下发问题；
    - **合并规则**：代码 + profiling 双证据的 item 优先级最高并给收益区间；只有代码证据的 item 标 `gain_basis=pending_measurement`，交给 P5 逐项实验；只有 profiling 热点但无法定位代码的放 `do_not_pursue`。每个优化点必须带具体 `file:line`、证据、收益依据、置信度、侵入程度、工作量、风险、依赖与回退方式；没有证据的猜测只能进 `do_not_pursue`。
 
-3. **P4 实验复核（P5 → P4 回流）**：消费 P5 `npu-op-optimize` 产出的逐项实验小报告，对照 `optimization_analysis.json` 中对应 item 的 `expected_gain_pct` / `confidence` / `measurement_plan`，判断是否符合预期，给出 `accept` / `retry` / `rollback` / `replan` 结论，输出 `experiment_review.md` 与 `artifacts/experiment_review.json`。
+3. **P4 实验复核（P5 → P4 回流）**：消费 P5 `npu-op-optimize` 产出的逐项实验小报告，对照 `optimization_analysis.json` 中对应 item 的 `expected_gain_pct` / `confidence` / `measurement_plan`，并核对实验报告中的 `p6_gate` 安全门，判断是否符合预期，给出 `accept` / `retry` / `rollback` / `replan` 结论，输出 `experiment_review.md` 与 `artifacts/experiment_review.json`。`accept` 只表示进入 P5b 串行叠加候选，不代表最终固化。
 
-本技能**只做分析与复核，不执行优化、不改代码、不重新采集 profiling**。优化执行属于 P5 `npu-op-optimize`：P4 负责“确定优化点 + 复核实验结果”，P5 负责“多 Agent 逐项实验 + 返回每项小报告”。SLO 结论不改变分析结果本身，但会作为 P5 的执行门禁：`infeasible` / `undetermined` 阻断执行；`marginal` 必须由用户显式决策后才能进入 P5。
+本技能**只做分析与复核，不执行优化、不改代码、不重新采集 profiling**。优化执行属于 P5 `npu-op-optimize`：P4 负责“确定优化点 + 复核实验结果”，P5 负责“P5a 多 Agent 单点实验 + P5b 串行叠加 + 返回每项小报告”。SLO 结论不改变分析结果本身，但会作为 P5 的执行门禁：`infeasible` / `undetermined` 阻断执行；`marginal` 必须由用户显式决策后才能进入 P5。
 
 ## Input / Output Contract
 
@@ -71,7 +71,7 @@ python <skills_root>/npu-model-tuning/scripts/check_task_inputs.py \
 - `<out_dir>/artifacts/slo_feasibility.json`：机器可读 SLO 分析结果（由 `scripts/compute_slo_bounds.py` 生成）；
 - `<out_dir>/optimization_analysis.md`：优化点分析人类可读报告（固定五节，模板见 `assets/optimization-analysis-template.md`）；
 - `<out_dir>/artifacts/optimization_analysis.json`：机器可读优化点清单；
-- `<out_dir>/experiment_review.md`：P4 对 P5 逐项实验报告的复核结论（`accept` / `retry` / `rollback` / `replan`，模板见 `assets/experiment-review-template.md`，仅 `analysis_scope=experiment_review`）；
+- `<out_dir>/experiment_review.md`：P4 对 P5 逐项实验报告的复核结论（含 `p6_gate` 安全门；`accept` / `retry` / `rollback` / `replan`，模板见 `assets/experiment-review-template.md`，仅 `analysis_scope=experiment_review`）；
 - `<out_dir>/artifacts/experiment_review.json`：机器可读复核结果（由 `scripts/review_experiment_reports.py` 生成）；
 - `<out_dir>/agent/slo_decision.json`：仅当 SLO 判定为 `marginal` 时生成，状态先写 `pending_user_decision`，用户决策后更新为 `approved` / `rejected`；
 - `<out_dir>/agent/result_summary.md`：R4 统一结果摘要（可选，SOP 模式由总控统一生成）；
@@ -103,9 +103,10 @@ python <skills_root>/npu-model-tuning/scripts/check_task_inputs.py \
    - `marginal`：写 `<out_dir>/agent/slo_decision.json`，`status=pending_user_decision`，把 `required_speedup`、`speedup_ceiling`、限制资源与限制阶段发给用户确认；用户批准后改为 `approved`，拒绝则改为 `rejected` 并停止；
    - `infeasible` / `undetermined`：P5 阻断；向用户说明物理不可达或证据不足，并建议调整 SLO、模型/算法或补充硬件/理论数据，不得擅自开始优化执行。
 5. **P4 实验复核（`analysis_scope=experiment_review` 时）**：
-   - 读取 `<out_dir>/artifacts/optimization_analysis.json` 与 `<out_dir>/artifacts/experiment_reports.json`，逐 item 对照 `expected_gain_pct`、`confidence`、`measurement_plan` 与 P5 小报告中的实际收益、抖动、精度结论；
-   - 判定规则：实际收益 ≥ 预期下限且精度通过 → `accept`；0 ≤ 实际收益 < 预期下限 → `retry`（可调整方案再测）；实际收益 < 0 或精度失败 → `rollback`；报告缺失、实验被阻塞或方案本身不可行 → `replan`；
-   - 运行 `python scripts/review_experiment_reports.py --out-dir <out_dir>` 生成 `artifacts/experiment_review.json`，按 `assets/experiment-review-template.md` 写 `experiment_review.md`；复核只判定是否达标，不重跑实验、不修改 P5 报告。
+   - 读取 `<out_dir>/artifacts/optimization_analysis.json` 与 `<out_dir>/artifacts/experiment_reports.json`，逐 item 对照 `expected_gain_pct`、`confidence`、`measurement_plan` 与 P5 小报告中的实际收益、抖动、精度结论与 `p6_gate`；
+   - 判定规则：实际收益 ≥ 预期下限且精度与 P6 安全门通过 → `accept`；0 ≤ 实际收益 < 预期下限或 P6 非精度项未通过 → `retry`（可调整方案再测）；实际收益 < 0 或精度失败 → `rollback`；报告缺失、实验被阻塞或方案本身不可行 → `replan`；
+   - 运行 `python scripts/review_experiment_reports.py --out-dir <out_dir>` 生成 `artifacts/experiment_review.json`，按 `assets/experiment-review-template.md` 写 `experiment_review.md`；复核只判定是否达标，不重跑实验、不修改 P5 报告；
+   - `accept` 项交回 P5b 做串行叠加；叠加每步重新跑 P2 性能与 P6 安全门，最终以全栈复测为准。
 6. **Summarize（R4 结果摘要，独立调用时必做）**：写 `<out_dir>/agent/result_summary.md`，汇总 SLO 判定、优化点数量与优先级、实验复核结论、经验使用情况、输出件路径与限制。
 7. **Harvest experience（R5 经验回收，独立调用或 SOP 收尾时必做）**：把可复用的 SLO 判定口径、下界计算经验、优化点收益估算经验写入 `<out_dir>/agent/experience_candidates.json`；无经验写 `[]`。运行 `python <skills_root>/npu-model-tuning/scripts/harvest_experience.py --out-dir <out_dir>`，生成 `<out_dir>/agent/experience_harvest.json`（`updated` / `partial` / `no_update`；`rejected` 必须修正后重跑），并把结果补进 `agent/result_summary.md` 第 6 节，不得跳过。
 
@@ -170,7 +171,8 @@ python <skills_root>/npu-model-tuning/scripts/check_task_inputs.py \
   --analysis-scope experiment_review
 python scripts/review_experiment_reports.py --out-dir <out_dir>
 # 输出 artifacts/experiment_review.json + experiment_review.md：
-# accept / retry / rollback / replan 逐项结论，交 P5 继续实验或进入 P7
+# accept / retry / rollback / replan 逐项结论（含 p6_gate 安全门）
+# accept 项进入 P5b 串行叠加；每叠加一步重新跑 P2 + P6，最终进入 P7
 ```
 
 ## Prerequisites
