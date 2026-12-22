@@ -68,6 +68,7 @@ metadata:
 | Script | Purpose | Arguments |
 |---|---|---|
 | `scripts/compare_outputs.py` | 对比张量（`.pt/.pth/.npy`）、图像或视频输出，支持分级门禁（`lossless`/`op_approx`/`algorithmic`）与边界大尺寸抽检 | `<ref> <cand>`, `--frames 10`, `--gate-tier <tier>`, `--cosine-threshold`, `--max-abs-threshold`, `--psnr-threshold`, `--ssim-threshold`, `--rel-l2-threshold`, `--json <out>` |
+| `scripts/check_shape_generalization.py` | 多 Shape/动态分辨率冒烟门禁（防 ACLGraph 重编译、OOM 与精度回归） | `--input <runs.json>`, `--out <json>`, `--max-recompile-ratio`, `--max-regression-pct` |
 | `scripts/check_training_invariants.py` | DiT 训练语义不变量校验（Global Batch Size 守恒、步数守恒、dtype/AMP 一致性、loss/grad_norm 有限性） | `--baseline <json>`, `--candidate <json>`, `--max-loss-rel-diff-pct 5.0`, `--json <out>` |
 | `<skills_root>/npu-model-tuning/scripts/route_task.py` | Step 0：读取 `input_check.json` 并强制召回任务相关经验 | `--task precision_compare`, `--out-dir <dir>`, `--query`, `--force-recall` |
 | `<skills_root>/npu-model-tuning/scripts/harvest_experience.py` | R5：读取经验候选，去重后沉淀并生成 `experience_harvest.json` | `--out-dir <dir>`, `--candidates <json>`, `--store <dir>` |

@@ -60,10 +60,34 @@ def load_json(path, errors, warnings, label):
         return None
 
 
-def require_file(out_dir, relative, errors):
+LITE_OPTIONAL_MD = {
+    "env_intake_report.md",
+    "baseline_report.md",
+    "slo_feasibility.md",
+    "optimization_analysis.md",
+}
+
+
+def execution_profile(out_dir):
+    path = os.path.join(out_dir, "agent", "state.json")
+    if not os.path.exists(path):
+        return "full"
+    try:
+        with open(path, "r", encoding="utf-8") as handle:
+            data = json.load(handle)
+        prof = data.get("execution_profile", "full") if isinstance(data, dict) else "full"
+        return prof if prof in ("full", "lite") else "full"
+    except (OSError, json.JSONDecodeError):
+        return "full"
+
+
+def require_file(out_dir, relative, errors, warnings=None):
     path = os.path.join(out_dir, relative)
     if not os.path.exists(path):
-        errors.append(f"缺少文件: {relative}")
+        if warnings is not None and relative in LITE_OPTIONAL_MD and execution_profile(out_dir) == "lite":
+            warnings.append(f"[lite] 省略可选报告: {relative}")
+        else:
+            errors.append(f"缺少文件: {relative}")
 
 
 def require_keys(payload, keys, label, errors):
@@ -532,7 +556,7 @@ def check_stage(out_dir, stage, errors, warnings, repo=None):
         for relative in ("agent/plan.md", "agent/state.json", "agent/route.json",
                          "agent/experience_recall.json", "artifacts/env_info.json",
                          "artifacts/model_info.json", "env_intake_report.md"):
-            require_file(out_dir, relative, errors)
+            require_file(out_dir, relative, errors, warnings)
         state = load_json(os.path.join(out_dir, "agent/state.json"), errors, warnings, "state.json")
         if isinstance(state, dict):
             errors.extend(validate_state(state))
@@ -558,7 +582,7 @@ def check_stage(out_dir, stage, errors, warnings, repo=None):
     elif stage == "P2":
         for relative in ("baseline.json", "baseline_report.md", "artifacts/probes.patch",
                          "artifacts/baseline_stats.json"):
-            require_file(out_dir, relative, errors)
+            require_file(out_dir, relative, errors, warnings)
         baseline = load_json(os.path.join(out_dir, "baseline.json"), errors, warnings, "baseline.json")
         check_baseline(baseline, errors, warnings)
         stats = load_json(os.path.join(out_dir, "artifacts/baseline_stats.json"), errors, warnings, "baseline_stats.json")
@@ -571,7 +595,7 @@ def check_stage(out_dir, stage, errors, warnings, repo=None):
     elif stage == "P3":
         _task, scope = state_analysis_scope(out_dir)
         if scope in ("slo", "both"):
-            require_file(out_dir, "slo_feasibility.md", errors)
+            require_file(out_dir, "slo_feasibility.md", errors, warnings)
             if os.path.exists(os.path.join(out_dir, "artifacts", "slo_feasibility.json")):
                 run_dedicated_check(SLO_CHECK, out_dir, "slo_feasibility", errors)
             else:
@@ -586,7 +610,7 @@ def check_stage(out_dir, stage, errors, warnings, repo=None):
         else:
             require_file(out_dir, "profiling_analysis.md", errors)
             if scope in ("optimization_points", "both"):
-                require_file(out_dir, "optimization_analysis.md", errors)
+                require_file(out_dir, "optimization_analysis.md", errors, warnings)
                 if os.path.exists(os.path.join(out_dir, "artifacts", "optimization_analysis.json")):
                     run_dedicated_check(OPTIMIZATION_ANALYSIS_CHECK, out_dir, "optimization_analysis", errors)
                 else:
@@ -619,6 +643,16 @@ def check_stage(out_dir, stage, errors, warnings, repo=None):
         for relative in ("optimization_ledger.md", "artifacts/optimization_candidates.json"):
             require_file(out_dir, relative, errors)
         check_candidates(os.path.join(out_dir, "artifacts/optimization_candidates.json"), errors)
+        expert_plan_path = os.path.join(out_dir, "artifacts", "expert_plan.json")
+        if os.path.exists(expert_plan_path):
+            plan = load_json(expert_plan_path, errors, warnings, "expert_plan.json")
+            if isinstance(plan, dict):
+                require_keys(
+                    plan,
+                    {"schema_version", "active_experts", "waves", "stack_order", "deferred_lossy_items"},
+                    "expert_plan.json",
+                    errors,
+                )
         if not os.path.exists(os.path.join(out_dir, "artifacts/env.applied.sh")):
             warnings.append("缺少 artifacts/env.applied.sh（P5 若有环境变量优化点应产出）")
     elif stage == "P7":

@@ -260,6 +260,7 @@ def cmd_init(args):
         "branch": args.branch or "",
         "baseline_commit": args.baseline_commit or "",
         "out_dir": out_dir,
+        "execution_profile": args.profile,
         "phase": "P0",
         "status": "in_progress",
         "created_at": created,
@@ -514,6 +515,7 @@ def main():
                       help="待冻结只读锚点文件（可重复）")
     init.add_argument("--max-rounds", type=int, default=3, help="多轮瓶颈迁移最大轮数，默认 3")
     init.add_argument("--max-stagnation-rounds", type=int, default=2, help="连续停滞停止阈值，默认 2")
+    init.add_argument("--profile", choices=("full", "lite"), default="full", help="执行档位：full（完整文档）或 lite（核心 JSON/门禁）")
     init.add_argument("--force", action="store_true")
 
     advance = subparsers.add_parser("advance", help="推进阶段")

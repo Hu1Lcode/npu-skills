@@ -303,8 +303,48 @@ def check_payload(payload, out_dir):
             }
         except (OSError, json.JSONDecodeError) as exc:
             errors.append(f"无法读取 optimization_analysis.json 做覆盖校验: {exc}")
+    deferred_lossy_ids = set()
+    unassigned_ids = set()
+    planned_roles = {}
+    lossless_only = True
+    plan_path = os.path.join(out_dir, "artifacts", "expert_plan.json")
+    if os.path.exists(plan_path):
+        try:
+            plan = load_json(plan_path)
+            if isinstance(plan, dict):
+                lossless_only = bool(plan.get("lossless_only", True))
+                deferred_lossy_ids = {
+                    it.get("id") for it in plan.get("deferred_lossy_items", [])
+                    if isinstance(it, dict) and isinstance(it.get("id"), str)
+                }
+                unassigned_ids = {
+                    it.get("id") for it in plan.get("unassigned_items", [])
+                    if isinstance(it, dict) and isinstance(it.get("id"), str)
+                }
+                planned_roles = {
+                    it.get("id"): it.get("expert_role")
+                    for it in plan.get("stack_order", [])
+                    if isinstance(it, dict) and isinstance(it.get("id"), str) and isinstance(it.get("expert_role"), str)
+                }
+        except (OSError, json.JSONDecodeError) as exc:
+            errors.append(f"无法读取 expert_plan.json 做无损与专家一致性校验: {exc}")
+    if lossless_only and deferred_lossy_ids:
+        violated = sorted(set(report_ids) & deferred_lossy_ids)
+        if violated:
+            errors.append(f"越权执行了 expert_plan.json 拦截的有损项: {violated}")
+    if planned_roles:
+        for index, report in enumerate(reports, 1):
+            if not isinstance(report, dict):
+                continue
+            rid = report.get("id")
+            role = report.get("expert_role")
+            if isinstance(rid, str) and rid in planned_roles and isinstance(role, str) and role != planned_roles[rid]:
+                errors.append(
+                    f"reports[{index}].expert_role={role!r} 与 expert_plan.json 分配角色 {planned_roles[rid]!r} 不一致"
+                )
     if analysis_ids is not None:
-        missing = sorted(analysis_ids - set(report_ids))
+        exempt_ids = deferred_lossy_ids | unassigned_ids
+        missing = sorted((analysis_ids - exempt_ids) - set(report_ids))
         unknown = sorted(set(report_ids) - analysis_ids)
         if missing:
             errors.append(f"以下优化点缺少实验报告: {missing}")

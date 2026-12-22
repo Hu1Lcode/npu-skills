@@ -378,7 +378,9 @@ agent/
 
 **不做**：不改优化代码、不调整阈值、不替 B 判断“是否采纳”；patch 应用失败只报告，不自行修；P7.5 不在带未提交改动的开发工作区采集。
 
-## 5. 分卡并行测试与集成验证
+## 5. 分卡并行测试与集成验证（4-Expert 无损 Wave 1/2）
+
+> **与 `npu-op-optimize` 同步**：P5a 阶段先由 `skills/npu-op-optimize/scripts/plan_experts.py` 生成 4 个无损专家（`cpu_host` L1 / `npu_compute` L2 / `comm_parallel` L3 / `memory_graph` L4）的 Wave 1（单卡并行）/ Wave 2（多卡独占）租约；执行时统一使用 `skills/npu-op-optimize/scripts/manage_worktree_lease.py`（`acquire -> run(timeout) -> release`）托管卡锁、隔离 worktree 与 `ASCEND_OPP_CACHE`。角色细节见 `skills/npu-op-optimize/references/expert-agents.md`，子 Agent 交接文档模板见 `assets/handoff-template.md`。
 
 ### 5.1 测试前的卡空闲门禁（必须）
 

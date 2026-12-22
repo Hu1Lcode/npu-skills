@@ -1332,5 +1332,167 @@
       "success": 0,
       "failed": 0
     }
+  },
+  {
+    "id": "opt-20261222-dit001",
+    "category": "optimization",
+    "polarity": "anti_pattern",
+    "title": "ACLGraph 固定 shape 捕获在动态分辨率 DiT 下触发重编译与性能倒退",
+    "symptom": "固定分辨率提速明显，但切换分辨率/帧数后首步耗时暴增、频繁 recompile 或显存峰值抬升",
+    "action": "启用 ACLGraph / npugraph_ex 后必须通过 check_shape_generalization.py 在主分辨率 + 相邻分辨率上做冒烟检查；动态 shape 场景优先按分桶捕获或仅对固定 DiT block 捕获",
+    "failure_boundary": "多分辨率/动态 seq_len 推理且未做 shape 分桶时，严禁直接全局静态图固化",
+    "evidence": {
+      "detail": "多 shape 冒烟检查可提前暴露 recompile_ratio > 1.5 与显存回归"
+    },
+    "confidence": "hypothesis",
+    "tags": [
+      "aclgraph",
+      "npugraph_ex",
+      "dynamic-shape",
+      "dit",
+      "anti-pattern"
+    ],
+    "applies_to": {
+      "model_types": [
+        "diffusion",
+        "DiT"
+      ],
+      "frameworks": [
+        "torch_npu"
+      ],
+      "hardware": [
+        "Ascend910",
+        "Ascend910B",
+        "Ascend910C",
+        "Ascend950"
+      ],
+      "soc_versions": [
+        "Ascend910B",
+        "Ascend910C",
+        "Ascend950"
+      ],
+      "modes": [
+        "inference"
+      ]
+    },
+    "caveats": [
+      "静态固定 shape 批量服务仍可通过 ACLGraph 获得显著下发收益"
+    ],
+    "source_run": "npu-skills/curated-dit-seed",
+    "created_at": "2026-12-22",
+    "last_verified": "2026-12-22",
+    "usage": {
+      "applied": 0,
+      "success": 0,
+      "failed": 0
+    }
+  },
+  {
+    "id": "opt-20261222-dit002",
+    "category": "optimization",
+    "polarity": "anti_pattern",
+    "title": "npu_rms_norm 在 fp32 输入下可能触发精度降级或隐式 Cast/AICPU 开销",
+    "symptom": "盲目替换 RMSNorm 后 cosine < 0.999 或 kernel_details.csv 新增 Cast/AI_CPU 节点",
+    "action": "替换前先用 scan_fusion_ops.py --detail 核验导出签名；fp32 敏感层保留原实现或 fp32 累加变体，替换后立即跑 P6 精度与 fallback 检查",
+    "failure_boundary": "要求严格 fp32 数值等价且无 Cast 融合收益的敏感归一化层",
+    "evidence": {
+      "detail": "Ascend DiT 无损门禁要求 lossless/op_approx 严格达标且不引入新增 Cast 往返"
+    },
+    "confidence": "hypothesis",
+    "tags": [
+      "rmsnorm",
+      "fusion",
+      "fp32",
+      "cast",
+      "dit",
+      "anti-pattern"
+    ],
+    "applies_to": {
+      "model_types": [
+        "diffusion",
+        "DiT"
+      ],
+      "frameworks": [
+        "torch_npu"
+      ],
+      "hardware": [
+        "Ascend910",
+        "Ascend910B",
+        "Ascend910C"
+      ],
+      "soc_versions": [
+        "Ascend910B",
+        "Ascend910C"
+      ],
+      "modes": [
+        "inference",
+        "training"
+      ]
+    },
+    "caveats": [
+      "bf16/fp16 主干通常可安全融合并降低访存"
+    ],
+    "source_run": "npu-skills/curated-dit-seed",
+    "created_at": "2026-12-22",
+    "last_verified": "2026-12-22",
+    "usage": {
+      "applied": 0,
+      "success": 0,
+      "failed": 0
+    }
+  },
+  {
+    "id": "opt-20261222-dit003",
+    "category": "optimization",
+    "polarity": "positive",
+    "title": "访存受限 DiT 优先降低 HBM 往返并叠加 npu_prefetch 权重预取",
+    "symptom": "Roofline v2 6 桶诊断显示 memory_bound 或 eliminable_overhead 占比高，Cube 利用率低",
+    "action": "HBM 级通过算子融合与消除 TransData/Cast/Transpose 减少中间张量落回 HBM；片上 UB/L1 级对权重热点使用 torch_npu.npu_prefetch 与 16/32 shape 对齐",
+    "evidence": {
+      "detail": "区分片外 HBM 少往返与片上 UB double-buffer 预取，避免误调放大片外搬运"
+    },
+    "confidence": "hypothesis",
+    "tags": [
+      "memory-bound",
+      "npu_prefetch",
+      "hbm",
+      "alignment",
+      "dit",
+      "lossless"
+    ],
+    "applies_to": {
+      "model_types": [
+        "diffusion",
+        "DiT"
+      ],
+      "frameworks": [
+        "torch_npu"
+      ],
+      "hardware": [
+        "Ascend910B",
+        "Ascend910C",
+        "Ascend950"
+      ],
+      "soc_versions": [
+        "Ascend910B",
+        "Ascend910C",
+        "Ascend950"
+      ],
+      "modes": [
+        "inference",
+        "training"
+      ]
+    },
+    "caveats": [
+      "需在 P5a 单点隔离测量并检查显存峰值是否触发 OOM"
+    ],
+    "source_run": "npu-skills/curated-dit-seed",
+    "created_at": "2026-12-22",
+    "last_verified": "2026-12-22",
+    "usage": {
+      "applied": 0,
+      "success": 0,
+      "failed": 0
+    }
   }
 ]

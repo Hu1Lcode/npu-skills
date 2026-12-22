@@ -103,7 +103,8 @@ P5 采用**两阶段验证**：
 
 | Script | Purpose | Arguments |
 |---|---|---|
-| `scripts/plan_experts.py` | 生成 4-Expert 无损动态路由、有损拦截、波次卡租约与 Layer 0→4 叠加计划 | `--out-dir <dir>`, `--devices <0,1,...>`, `--world-size <N>`, `--slo-json`, `--analysis-json`, `--hbm-peak-pct`, `--oom-detected`, `--allow-lossy` |
+| `scripts/plan_experts.py` | 生成 4-Expert 无损路由、有损拦截、冲突组预检与 Wave 1/2 租约计划 | `--out-dir <dir>`, `--devices <0,1,...>`, `--world-size <N>`, `--slo-json`, `--analysis-json`, `--hbm-peak-pct`, `--oom-detected`, `--allow-lossy` |
+| `scripts/manage_worktree_lease.py` | P5a 卡锁、隔离 worktree/`ASCEND_OPP_CACHE` 与超时进程组强杀托管 | `acquire/run/release/status --out-dir <dir> --item-id <id>` |
 | `scripts/scan_fusion_ops.py` | 扫描当前 `torch_npu` 实际导出的 `npu_*` 融合算子并按族分组 | `--grep <kw>`, `--detail`, `--json <out>` |
 | `scripts/check_experiment_reports.py` | 校验 `artifacts/experiment_reports.json` 与 `experiment_reports/<id>.md` 的完整性、字段与精度门禁 | `--out-dir <dir>`, `--json <out>` |
 | `<skills_root>/npu-model-tuning/scripts/route_task.py` | Step 0：读取 `input_check.json` 并强制召回任务相关经验 | `--task op_optimize`, `--out-dir <dir>`, `--query`, `--force-recall` |

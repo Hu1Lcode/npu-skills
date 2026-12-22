@@ -119,8 +119,9 @@
 - `experts` 固定 4 键：`cpu_host`（Layer 1）、`npu_compute`（Layer 2）、`comm_parallel`（Layer 3）、`memory_graph`（Layer 4）；每项含 `active`、`edit_layer`、`lease_mode`、`precision_gate`、`activation_reason`/`prune_reason`、`item_ids`。
 - `waves`：Wave 1 为 `parallel_single_card`（单卡独占，卡少拆子波次）；Wave 2 为 `exclusive_multi_card`（`devices[:world_size]` 独占）。
 - `stack_order`：按 `(edit_layer, priority_rank)` 升序，Layer 0（Warm-start Env）→ 1 → 2 → 3 → 4。
-- `deferred_lossy_items`：默认拦截量化/DiT Cache/剪枝等有损项并注明原因。
-- 生成器：`npu-op-optimize/scripts/plan_experts.py`。
+- `conflict_groups`：同文件（剥离 `:line`）多补丁冲突组预检，P5b 叠加前须先 `git apply --check`。
+- `deferred_lossy_items`：默认拦截量化/DiT Cache/剪枝等有损项并注明原因；`check_experiment_reports.py` 自动豁免该集合并反向禁止越权执行。
+- 托管工具：`npu-op-optimize/scripts/manage_worktree_lease.py`；生成器：`npu-op-optimize/scripts/plan_experts.py`。
 
 ### `experiment_review.json`
 - 顶层必备：`schema_version`、`mode`、`optimization_analysis_ref`、`experiment_reports_ref`、`generated_at`、`summary`、`reviews`。

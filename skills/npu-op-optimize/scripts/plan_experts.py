@@ -562,6 +562,27 @@ def build_plan(
 
     waves = _build_waves(active_experts, experts_payload, devices, world_size)
 
+    # P5b 冲突组预检：同一文件（剥离 :line 后缀）出现 >=2 个待叠加项则标记
+    file_buckets: dict[str, list[dict[str, Any]]] = {}
+    for it in stack_candidates:
+        raw_fl = str(it.get("file_line") or "").strip()
+        if not raw_fl or raw_fl.lower() == "unknown":
+            continue
+        norm_file = raw_fl.rsplit(":", 1)[0].strip() if ":" in raw_fl else raw_fl
+        if norm_file:
+            file_buckets.setdefault(norm_file, []).append(it)
+    conflict_groups = [
+        {
+            "file": fpath,
+            "item_ids": [x["id"] for x in entries],
+            "expert_roles": sorted({x["expert_role"] for x in entries}),
+            "edit_layers": sorted({x["edit_layer"] for x in entries}),
+            "note": "同文件多补丁，P5b 叠加前必须先执行 git apply --check 预检",
+        }
+        for fpath, entries in sorted(file_buckets.items())
+        if len(entries) >= 2
+    ]
+
     return {
         "schema_version": "2.0",
         "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
@@ -584,6 +605,7 @@ def build_plan(
         "pruned_experts": pruned_experts,
         "waves": waves,
         "stack_order": stack_order,
+        "conflict_groups": conflict_groups,
         "deferred_lossy_items": deferred_lossy,
         "unassigned_items": unassigned_items,
         "summary": {
@@ -594,6 +616,7 @@ def build_plan(
             "deferred_lossy_count": len(deferred_lossy),
             "unassigned_item_count": len(unassigned_items),
             "wave_count": len(waves),
+            "conflict_group_count": len(conflict_groups),
         },
     }
 
@@ -670,6 +693,18 @@ def render_markdown(plan: dict[str, Any]) -> str:
     else:
         lines.append("- 无被拦截的有损项。")
 
+    lines.extend(["", "## 6. 潜在补丁冲突组（Conflict Groups）", ""])
+    if plan.get("conflict_groups"):
+        lines.append("| 文件 | 涉及 Items | 专家 | Layers | 说明 |")
+        lines.append("|---|---|---|---|---|")
+        for cg in plan["conflict_groups"]:
+            ids_s = ", ".join(cg["item_ids"])
+            roles_s = ", ".join(cg["expert_roles"])
+            lines.append(
+                f"| `{cg['file']}` | `{ids_s}` | `{roles_s}` | `{cg['edit_layers']}` | {cg['note']} |"
+            )
+    else:
+        lines.append("- 无同文件多补丁冲突组。")
     lines.append("")
     return "\n".join(lines)
 

@@ -104,6 +104,7 @@ python <skills_root>/npu-model-tuning/scripts/check_task_inputs.py \
 
 | Script | Purpose | Arguments |
 |---|---|---|
+| `scripts/probe_model_info.py` | 1-step PyTorch Forward Hook 自动采样生成 Roofline v2 `model_info.json` | `--from-json <trace>`, `--out <json>`, `--model-name <name>`, `--mode` |
 | `scripts/scan_pipeline.py` | 静态扫描启动脚本、Pipeline/组件候选、mode 建议，输出 `pipeline_scan.json` 与报告骨架 | `--repo <dir>`, `--entry <script/cmd>`, `--out-dir <dir>`, `--mode inference/training`, `--suggest-only`, `--max-files N` |
 | `scripts/check_pipeline_breakdown.py` | 校验 `pipeline_breakdown.md` 五节结构、模型结构图、表格列、Markdown 纯文本流程图、`Tn` 打点位、`file:line` 与可选 `pipeline_map.json` | `--out-dir <dir>`, `--repo <dir>`, `--json <out>`, `--strict` |
 | `<skills_root>/npu-model-tuning/scripts/check_task_inputs.py` | 统一 L1–L4 输入检查，缺失时生成问题清单 | `--task pipeline_analysis`, `--mode`, `--repo`, `--entry`, `--out-dir`, `--input-json`, `--mode-suggestion-json` |
