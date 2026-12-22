@@ -51,6 +51,7 @@ P5 采用**两阶段验证**：
 - `<out_dir>/artifacts/experiment_reports.json`：逐项实验报告汇总（每个 `optimization_analysis.items[]` 对应一条，含性能、精度、抖动、P6 安全门、是否达到预期；schema 见 `docs/artifact-contracts.md`）；
 - `<out_dir>/experiment_reports/<item_id>.md`：每个实验的独立小报告（模板见 `assets/experiment-report-template.md`）；
 - `<out_dir>/artifacts/fusion_ops.json`：当前环境实际导出的 `npu_*` 融合算子清单（含签名与说明）；
+- `<out_dir>/artifacts/expert_plan.json`、`<out_dir>/expert_plan.md`：4-Expert 无损路由、波次卡租约与 P5b Layer 0→4 叠加计划；
 - `<out_dir>/artifacts/env.applied.sh`：已固化的环境变量脚本（可 `source`）；
 - `<out_dir>/artifacts/optimization_candidates.json`：机器可读优化候选清单（`non_invasive` 项含 `experiment_spec`，`invasive_pending_decision` 项只列不改；schema 见 `docs/artifact-contracts.md`）；
 - `<out_dir>/optimization_ledger.md`：逐点实验台账（含 `standalone_gain`、`stacked_gain`、P6 安全门结果、P4 复核结论、有效固化/回滚/待决策记录）；
@@ -63,6 +64,7 @@ P5 采用**两阶段验证**：
 按阶段阅读对应参考文档：
 - 接入与环境变量：`references/warmstart-defaults.md`、`assets/env.default.sh`
 - 融合算子选型：`references/fusion-op-catalog.md`
+- 4-Expert 无损专家角色与 Prompt 模板：`references/expert-agents.md`
 - 迭代与台账：`references/optimization-loop.md`
 - 场景候选池：`references/inference-optimization-playbook.md`（推理）或 `references/training-optimization-playbook.md`（训练）
 
@@ -70,7 +72,7 @@ P5 采用**两阶段验证**：
    `python <skills_root>/npu-model-tuning/scripts/route_task.py --task op_optimize --out-dir <out_dir> --query "<算子/模型/框架>"`。
    该脚本读取 `agent/input_check.json`，按 task 映射召回 `optimization` 与 `device` 类历史融合算子收益、精度 caveat 与环境变量经验，写入 `<out_dir>/agent/experience_recall.json` 与 `agent/route.json`；上游已有召回结果时复用（`--force-recall` 可刷新）。无命中时写入空数组 `[]` 并标记 `no_match`，**不得跳过**。采用经验时在台账标注 `experience_id`，并须以实测证据为准。
 1. **执行前门禁（P3/P4 → P5 接口）**：读取 `<out_dir>/artifacts/slo_feasibility.json` 与 `<out_dir>/artifacts/optimization_analysis.json`；`verdict.state=infeasible` / `undetermined` 时停止并回告用户；`marginal` 时读取 `<out_dir>/agent/slo_decision.json`，仅 `status=approved` 才继续；`optimization_analysis.json` 的 `items[]` 作为实验队列与收益预期来源。`do_not_pursue[]` 一律不执行；`analysis_track=code_logic` 且 `gain_basis=pending_measurement` 的项同样进入 P5 实验队列（很多冗余操作仅靠代码审查即可发现），按 `measurement_plan` 验证，未验证前不得计入固化收益；代码逻辑类侵入性改动（改结构/并行范式/精度相关）只进入 P5b `invasive_candidates.md` 决策清单，不自动实施。
-2. **扫描本机融合算子能力**：运行 `scripts/scan_fusion_ops.py --detail --json <out_dir>/artifacts/fusion_ops.json`，严禁照抄文档而不校验当前 `torch_npu` 版本导出接口。
+2. **生成 4-Expert 无损专家计划 & 扫描融合算子**：先运行 `scripts/plan_experts.py --out-dir <out_dir> --devices <卡列表> --world-size <N>`，按 Roofline v2 信号动态 `+Add/-Prune` 四个无损专家（`cpu_host` L1 / `npu_compute` L2 / `comm_parallel` L3 / `memory_graph` L4），默认拦截量化/DiT Cache/剪枝等有损项至 `deferred_lossy_items[]`（仅用户显式批准时加 `--allow-lossy`），并生成 Wave 1 单卡并行 / Wave 2 多卡独占租约与 Layer 0→4 叠加顺序（角色卡见 `references/expert-agents.md`）；再运行 `scripts/scan_fusion_ops.py --detail --json <out_dir>/artifacts/fusion_ops.json` 校验本机接口。
 3. **建立 P5a 并行单点实验队列（一项实验 = 一个 Agent = 一个变量 = 一张独占空闲卡）**：
    - 按 `optimization_analysis.json` 的 `priority_rank` 为每个 `items[]` 建立独立实验；`warmstart=true` 的环境变量组作为 P5 前置基础项先成组实验，不参与后续 `priority_rank` 排队，融合算子逐个替换；
    - 每个实验 Agent 使用独立 worktree/代码副本、独立日志目录与独立 `ASCEND_OPP_CACHE`，禁止多个优化点混在同一轮；P5a 所有实验都从 **Warm-start 后的同一冻结基线** 出发；
@@ -101,6 +103,7 @@ P5 采用**两阶段验证**：
 
 | Script | Purpose | Arguments |
 |---|---|---|
+| `scripts/plan_experts.py` | 生成 4-Expert 无损动态路由、有损拦截、波次卡租约与 Layer 0→4 叠加计划 | `--out-dir <dir>`, `--devices <0,1,...>`, `--world-size <N>`, `--slo-json`, `--analysis-json`, `--hbm-peak-pct`, `--oom-detected`, `--allow-lossy` |
 | `scripts/scan_fusion_ops.py` | 扫描当前 `torch_npu` 实际导出的 `npu_*` 融合算子并按族分组 | `--grep <kw>`, `--detail`, `--json <out>` |
 | `scripts/check_experiment_reports.py` | 校验 `artifacts/experiment_reports.json` 与 `experiment_reports/<id>.md` 的完整性、字段与精度门禁 | `--out-dir <dir>`, `--json <out>` |
 | `<skills_root>/npu-model-tuning/scripts/route_task.py` | Step 0：读取 `input_check.json` 并强制召回任务相关经验 | `--task op_optimize`, `--out-dir <dir>`, `--query`, `--force-recall` |
@@ -148,6 +151,7 @@ P5b：仅把 accept 项按顺序叠加到干净集成分支
 
 ## Limitations
 
+- 默认开启无损门禁（`lossless_only=true`），不自动执行量化（W8A8/FP8/INT8）、DiT Cache（TeaCache/TaylorSeer/PAB）或有损稀疏/剪枝；
 - 不自动实施侵入性架构改动（需先输出 `<out_dir>/invasive_candidates.md` 经用户确认）；
 - 融合算子并非默认全开：收益取决于热点占比，且可能因 dtype/累加顺序引入舍入误差，必须逐点测性能与精度；
 - P5 只负责实验与报告，不自行判定 `accept`；实验是否符合预期由 P4 `npu-optimization-analysis` 复核（`accept` / `retry` / `rollback` / `replan`）；

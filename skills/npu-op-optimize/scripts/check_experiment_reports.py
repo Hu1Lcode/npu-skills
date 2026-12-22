@@ -16,6 +16,8 @@ import sys
 STATUSES = {"completed", "failed", "blocked", "inconclusive"}
 EXPERIMENT_TYPES = {"env_group", "fusion_op", "attention_backend", "code_logic", "invasive"}
 ANALYSIS_TRACKS = {"both", "code_logic", "profiling"}
+EXPERT_ROLES = {"cpu_host", "npu_compute", "comm_parallel", "memory_graph"}
+EDIT_LAYERS = {0, 1, 2, 3, 4}
 REQUIRED_TOP = {"schema_version", "mode", "optimization_analysis_ref", "reports"}
 REQUIRED_REPORT = {
     "id", "status", "experiment_type", "analysis_track", "change_summary",
@@ -174,6 +176,14 @@ def check_report(report, index, errors):
         errors.append(f"reports[{index}].tier 非法: {report.get('tier')!r}（允许 'screen'/'full'）")
     if "paired_stats" in report and not isinstance(report.get("paired_stats"), dict):
         errors.append(f"reports[{index}].paired_stats 必须是对象")
+    if "expert_role" in report and report.get("expert_role") not in EXPERT_ROLES:
+        errors.append(
+            f"reports[{index}].expert_role 非法: {report.get('expert_role')!r}（允许 {sorted(EXPERT_ROLES)}）"
+        )
+    if "edit_layer" in report:
+        el = report.get("edit_layer")
+        if not isinstance(el, int) or isinstance(el, bool) or el not in EDIT_LAYERS:
+            errors.append(f"reports[{index}].edit_layer 非法: {el!r}（允许 0..4 整数）")
 
     if status != "completed":
         if status == "inconclusive":

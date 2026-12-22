@@ -103,7 +103,7 @@
 
 ### `experiment_reports.json`
 - 顶层必备：`schema_version`、`mode`、`optimization_analysis_ref`、`reports`（数组）。
-- `reports[]` 必备：`id`（对应 `optimization_analysis.items[].id`）、`status`（`completed` / `failed` / `blocked` / `inconclusive`）、`experiment_type`（`env_group` / `fusion_op` / `attention_backend` / `code_logic` / `invasive`）、`analysis_track`（`both` / `code_logic` / `profiling`）、`change_summary`、`change_scope`（非空数组）、`rollback`；可选字段：`retry_count`（`>=0` 整数）、`tier`（`screen` / `full`）、`paired_stats`（`baseline_stats.py --control --candidate` 输出对象）。
+- `reports[]` 必备：`id`（对应 `optimization_analysis.items[].id`）、`status`（`completed` / `failed` / `blocked` / `inconclusive`）、`experiment_type`（`env_group` / `fusion_op` / `attention_backend` / `code_logic` / `invasive`）、`analysis_track`（`both` / `code_logic` / `profiling`）、`change_summary`、`change_scope`（非空数组）、`rollback`；可选字段：`retry_count`（`>=0` 整数）、`tier`（`screen` / `full`）、`paired_stats`（`baseline_stats.py --control --candidate` 输出对象）、`expert_role`（`cpu_host` / `npu_compute` / `comm_parallel` / `memory_graph`）、`edit_layer`（`0..4` 整数）。
 - `status=completed` 时另需：
   - `execution`：`phase`（`screening`=P5a / `stacking`=P5b）、`device`（`npu_id` 为 >=0 整数、`ascend_rt_visible_devices` 非空、`exclusive` 必须为 `true`）、`worktree`、`cards_before`、`cards_after`（卡门禁证据路径，要求单卡 `process_count == 0`）；
   - `performance`（`metric` 为 `e2e_ms` / `s_per_step`，`baseline_value`、`candidate_value`、`gain_pct`、`jitter_pct`、`jitter_threshold_pct`、`repeat_count`、`significant`；`gain_pct` 在 P5a 即 `standalone_gain`，P5b 为 `stacked_gain`）；
@@ -113,6 +113,14 @@
 - `status=failed` / `blocked` 时必须写 `failure_reason`；`status=inconclusive` 时必须写 `failure_reason`、`notes` 或 `recommendation`，不得静默跳过。
 - 每个 `reports[]` 必须对应一份 `experiment_reports/<id>.md` 小报告（模板：`skills/npu-op-optimize/assets/experiment-report-template.md`），且含 `## 6. P6 安全实施红线`、`## 8. 结论与建议`、`## 9. 回退`；覆盖率要求为 `optimization_analysis.items[]` 全覆盖，`do_not_pursue[]` 不执行。
 - 校验器：`npu-op-optimize/scripts/check_experiment_reports.py`。
+
+### `expert_plan.json` / `expert_plan.md`（4-Expert 无损规划）
+- 顶层必备：`schema_version`（`"2.0"`）、`mode`、`world_size`、`devices`、`lossless_only`（默认 `true`）、`allow_lossy`、`inputs`、`roofline_signals`、`experts`、`active_experts`、`pruned_experts`、`waves`、`stack_order`、`deferred_lossy_items`、`unassigned_items`、`summary`。
+- `experts` 固定 4 键：`cpu_host`（Layer 1）、`npu_compute`（Layer 2）、`comm_parallel`（Layer 3）、`memory_graph`（Layer 4）；每项含 `active`、`edit_layer`、`lease_mode`、`precision_gate`、`activation_reason`/`prune_reason`、`item_ids`。
+- `waves`：Wave 1 为 `parallel_single_card`（单卡独占，卡少拆子波次）；Wave 2 为 `exclusive_multi_card`（`devices[:world_size]` 独占）。
+- `stack_order`：按 `(edit_layer, priority_rank)` 升序，Layer 0（Warm-start Env）→ 1 → 2 → 3 → 4。
+- `deferred_lossy_items`：默认拦截量化/DiT Cache/剪枝等有损项并注明原因。
+- 生成器：`npu-op-optimize/scripts/plan_experts.py`。
 
 ### `experiment_review.json`
 - 顶层必备：`schema_version`、`mode`、`optimization_analysis_ref`、`experiment_reports_ref`、`generated_at`、`summary`、`reviews`。

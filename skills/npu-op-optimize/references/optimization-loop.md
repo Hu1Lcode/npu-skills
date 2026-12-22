@@ -21,6 +21,17 @@ P5 分为两个阶段：
 | **P4 实验复核** | 可按完成顺序流式复核 | P5a 逐项报告 | `experiment_review.json`（`accept` / `retry` / `rollback` / `replan`） | 只放行 `accept` 项进入叠加 |
 | **P5b 串行叠加** | 严格串行，一次只加一个 patch | 当前已集成栈（第一次为冻结基线） | `stacked_gain`、累计收益、逐步 P6 结果 | 发现交互影响，形成最终固化栈 |
 
+### 4-Expert 无损路由与波次租约（P5a 前置）
+
+调用 `scripts/plan_experts.py --out-dir <out_dir> --devices <0,1,...> --world-size <N>` 生成 `artifacts/expert_plan.json` 与 `expert_plan.md`：
+
+- **默认无损门禁**：量化（W8A8/FP8/INT8）、DiT Cache（TeaCache/TaylorSeer/PAB）、有损剪枝/稀疏自动拦截至 `deferred_lossy_items[]`，仅显式传入 `--allow-lossy` 才放行。
+- **动态 `+Add/-Prune`**：按 Roofline v2 `bound_profile`、`free_ms`、`communication_ms`、`world_size`、`hbm_peak_pct`/`oom_detected` 启停 4 个专家（角色详情见 `references/expert-agents.md`）。
+- **异构卡波次租约**：
+  - **Wave 1 (`parallel_single_card`)**：`cpu_host`、`npu_compute`（以及单卡模式下的 `memory_graph`）各自独占 1 张空闲卡并行筛选；卡数不足自动拆分子波次。
+  - **Wave 2 (`exclusive_multi_card`)**：`comm_parallel`（以及多卡模式下的 `memory_graph`）按子波次串行独占 `devices[:world_size]`。
+- **P5b 确定性叠加顺序**：严格按 **Layer 0 (Warm-start Env) → Layer 1 (`cpu_host`) → Layer 2 (`npu_compute`) → Layer 3 (`comm_parallel`) → Layer 4 (`memory_graph`)** 串行叠加，组内按 `priority_rank` 升序。
+
 ### P5a · 并行单点筛选（硬约束）
 
 1. 每个优化点一个独立实验 Agent，使用独立 worktree/代码副本、独立日志目录与独立 `ASCEND_OPP_CACHE`。
@@ -54,7 +65,7 @@ P5 只产出实验报告，不做采纳裁决。P4 `npu-optimization-analysis`�
 ### P5b · 串行叠加（硬约束）
 
 1. 从 `baseline_commit` / Warm-start 后冻结基线新建干净集成分支或 worktree。
-2. 只按 P4 复核后的顺序，逐个应用 `accept` 项的 patch；每次先 `git apply --check` 或 `patch --dry-run`。
+2. 按 `expert_plan.json` 的 `stack_order`（Layer 0 → 1 → 2 → 3 → 4，同层按 `priority_rank`）与 P4 复核意见，逐个应用 `accept` 项的 patch；每次先 `git apply --check` 或 `patch --dry-run`。
 3. 每叠加一个优化点，按 P2 同口径复测性能，并重新跑 P6 安全红线：
    - control = 当前已集成栈；
    - candidate = 当前栈 + 本优化点；
