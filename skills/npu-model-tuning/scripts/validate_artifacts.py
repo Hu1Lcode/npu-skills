@@ -467,6 +467,35 @@ def check_invasive_decision(out_dir, errors, warnings):
             errors.append(f"invasive_decision.json {item_id!r} metrics 必须为非空对象")
 
 
+def check_cost_ledger(out_dir, errors, warnings):
+    """校验可选的全口径实验成本账本 artifacts/cost_ledger.json。"""
+    path = os.path.join(out_dir, "artifacts", "cost_ledger.json")
+    if not os.path.exists(path):
+        warnings.append("缺少 artifacts/cost_ledger.json（建议通过 cost_ledger.py 记录全口径 NPU 卡时与失败成本）")
+        return
+    payload = load_json(path, errors, warnings, "cost_ledger.json")
+    if not isinstance(payload, dict):
+        return
+    require_keys(payload, {"schema_version", "entries"}, "cost_ledger.json", errors)
+    entries = payload.get("entries")
+    if not isinstance(entries, list):
+        errors.append("cost_ledger.json entries 必须是数组")
+        return
+    valid_outcomes = {"accepted", "rejected", "failed", "inconclusive", "overhead"}
+    for idx, entry in enumerate(entries, 1):
+        if not isinstance(entry, dict):
+            errors.append(f"cost_ledger.json entries[{idx}] 必须是对象")
+            continue
+        if not isinstance(entry.get("phase"), str) or not entry.get("phase", "").strip():
+            errors.append(f"cost_ledger.json entries[{idx}] phase 不能为空")
+        if entry.get("outcome") not in valid_outcomes:
+            errors.append(f"cost_ledger.json entries[{idx}] outcome 非法: {entry.get('outcome')!r}")
+        for key in ("npu_seconds", "card_hours"):
+            val = entry.get(key)
+            if not _number(val) or val < 0:
+                errors.append(f"cost_ledger.json entries[{idx}] {key} 必须是非负数值")
+
+
 def check_stage(out_dir, stage, errors, warnings, repo=None):
     if stage == "R5":
         for relative in ("agent/result_summary.md", "agent/experience_candidates.json",
@@ -638,6 +667,7 @@ def check_stage(out_dir, stage, errors, warnings, repo=None):
             warnings.append(f"optimization_verification.md failed 项数={counts['failed']}（已阻断）")
     elif stage == "P8":
         check_frozen_files(out_dir, errors, warnings)
+        check_cost_ledger(out_dir, errors, warnings)
         require_file(out_dir, "final_report.md", errors)
         check_report(os.path.join(out_dir, "final_report.md"), errors)
         for relative in ("final_summary.json", "patches/index.json", "patches/all.patch"):

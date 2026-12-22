@@ -32,6 +32,11 @@ python scripts/sop_state.py verify-frozen --out-dir <out_dir>
 python scripts/sop_state.py next-round --out-dir <out_dir> --gain-pct 5.2
 python scripts/sop_state.py resume --out-dir <out_dir>
 python scripts/validate_artifacts.py --out-dir <out_dir> --stage P7.5
+
+# P2 全口径成本账本与 Knowledge On/Off 对照评估
+python scripts/cost_ledger.py record --out-dir <out_dir> --phase P5 --outcome failed --npu-seconds 180 --num-cards 1 --llm-input-tokens 12000 --llm-output-tokens 1500 --opt-id OA-01
+python scripts/cost_ledger.py summary --out-dir <out_dir> --json <out_dir>/artifacts/cost_summary.json
+python scripts/skill_eval.py --on on_runs.json --off off_runs.json --json skill_eval.json --markdown skill_eval.md
 ```
 
 ## Troubleshooting

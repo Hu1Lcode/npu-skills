@@ -199,6 +199,10 @@
 - 顶层必须是数组：命中时为经验条目列表；无命中时为 `[]`。不得缺失该文件。
 - 作用域隔离与负样本：经验条目 `applies_to` 支持可选 `soc_versions`、`cann_versions`、`torch_npu_versions`、`modes`（提供筛选参数时执行硬隔离）；`polarity` 支持 `positive` / `anti_pattern`（负样本可附 `failure_boundary`），`route.json` 的 `experience_recall` 汇总 `anti_pattern_count`。
 
+### `artifacts/cost_ledger.json`（可选，全口径成本账本）
+- 必备：`schema_version`、`entries[]`；每项含 `at`、`phase`、`opt_id`、`outcome`（`accepted`/`rejected`/`failed`/`inconclusive`/`overhead`）、`npu_seconds`、`num_cards`、`card_hours`、`llm_input_tokens`、`llm_output_tokens`、`llm_tokens`、`note`；由 `cost_ledger.py record/summary` 维护，杜绝幸存者偏差。
+- 配套 L4 外环评估：`skill_eval.py --on <on.json> --off <off.json>` 输出配对 `verdict`（`beneficial`/`neutral`/`harmful`/`insufficient_data`）与 `pareto_improved`。
+
 ### `agent/invasive_decision.json`（可选，侵入性二阶段批准时必出）
 - 必备：`schema_version`、`approved_ids`（数组）、`quality_gates`（字典，每个已批准 ID 必须绑定 `gate_tier`: `lossless`/`op_approx`/`algorithmic` 与非空 `metrics`）；P5/P7 由 `validate_artifacts.py` 校验。
 

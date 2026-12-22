@@ -169,6 +169,8 @@ metadata:
 | `scripts/sop_state.py` | 初始化/推进/恢复状态、只读锚点 SHA-256 冻结校验与多轮迭代控制 | `init` / `advance` / `status` / `resume` / `freeze` / `verify-frozen` / `next-round` |
 | `scripts/validate_artifacts.py` | 按阶段校验产物齐全性、manifest 同口径、生效矩阵与 R5 经验回收 | `--out-dir <dir>`, `--stage <P0..P8/R5/all>`, `--json <out>`, `--strict` |
 | `<skills_root>/npu-profiling/scripts/profile_compare.py` | P7.5 baseline vs final profile 对比（step_trace 占比、Task Type、Top-N 新增/消失 kernel 与算子） | `--baseline <dir>`, `--final <dir>`, `--json <out>`, `--top 20`, `--rank 0` |
+| `scripts/cost_ledger.py` | 全口径 NPU 卡时与 LLM Token 成本账本（含失败/回滚） | `record` / `summary` |
+| `scripts/skill_eval.py` | 经验库 Knowledge On vs. Off 配对净收益评估 | `--on`, `--off`, `--json`, `--markdown` |
 
 调用示例：`run_script("scripts/env_check.py", "--repo <repo> --json")`；完整 CLI 示例见 [references/cli-and-troubleshooting.md](references/cli-and-troubleshooting.md)。
 
