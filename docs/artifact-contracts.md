@@ -82,7 +82,8 @@
 - **有效性门禁**：抖动 `(max - min) / mean * 100% <= jitter_threshold_pct`（默认 10%）；`baseline.valid` 必须为 `true`，否则该性能不能作为基线。`baseline_stats.py` 退出码 0 表示有效。
 - 完整结构与示例见 `skills/npu-baseline-benchmark/references/instrumentation.md`。
 
-### `slo_feasibility.json`
+### `slo_feasibility.json`（Roofline v2.0）
+- v2.0 新增：`hardware`（四维规格与 `calibration` 异常检测状态）、`bounds.T_hw_achievable`（工程可达下界，含 CPU 框架调度，且 `>= T_hw`）、`stage_bounds`（DiT / Text Encoder / VAE / Optimizer / CPU 分段可加）、`kernel_roofline`（6 桶，训练除 step 数、剔除 AICPU/AI_CPU/TransData/Cast 可消除开销）、`roofline_diagnosis`（Bound 画像与 P4 推荐方向）。
 - 顶层必备：`schema_version`、`mode`、`analysis_scope`（`slo` / `both`）、`profile_scope`（`single_rank` / `multi_rank`）、`slo`、`baseline`、`profile`、`components`、`bounds`、`verdict`、`assumptions`、`unresolved`。
 - `slo`：`metric`（推理 `e2e_ms` / 训练 `s_per_step`）、`comparison` 固定 `<=`、`target_value`（正值）、`unit`（`ms` / `s`）。
 - `baseline`：`value`、`unit`、`source="baseline.json"`、`protocol="p2_baseline"`。

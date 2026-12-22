@@ -98,12 +98,35 @@ def check_payload(payload):
             errors.append("bounds.T_hw.status=undetermined 时 value_ms 必须为 null")
     elif not number(t_hw.get("value_ms")) or t_hw.get("value_ms") <= 0:
         errors.append("bounds.T_hw.value_ms 必须是正数")
-    if status == "estimated" and t_hw.get("method") not in ("roofline", "utilization_normalized"):
+    if status == "estimated" and t_hw.get("method") not in ("roofline", "piecewise_roofline", "utilization_normalized"):
         errors.append(f"bounds.T_hw.method 非法: {t_hw.get('method')!r}")
-    if status == "measured" and t_hw.get("method") not in ("roofline",):
+    if status == "measured" and t_hw.get("method") not in ("roofline", "piecewise_roofline"):
         errors.append("bounds.T_hw.status=measured 时 method 应为 roofline")
     if t_hw.get("confidence") not in CONFIDENCES:
         errors.append(f"bounds.T_hw.confidence 非法: {t_hw.get('confidence')!r}")
+
+    if payload.get("schema_version") == "2.0":
+        for key in ("hardware", "stage_bounds", "roofline_diagnosis"):
+            if key not in payload:
+                errors.append(f"schema_version=2.0 缺少字段: {key}")
+        t_ach = bounds.get("T_hw_achievable")
+        if not isinstance(t_ach, dict):
+            errors.append("schema_version=2.0 缺少 bounds.T_hw_achievable")
+        elif number(t_hw.get("value_ms")) and number(t_ach.get("value_ms")):
+            if t_ach["value_ms"] + 1e-6 < t_hw["value_ms"]:
+                errors.append(
+                    f"bounds.T_hw_achievable ({t_ach['value_ms']}) 不得小于 bounds.T_hw ({t_hw['value_ms']})"
+                )
+        hw = payload.get("hardware")
+        if isinstance(hw, dict):
+            cal = hw.get("calibration")
+            if isinstance(cal, dict) and cal.get("hardware_anomaly") is True:
+                if not isinstance(cal.get("anomaly_reasons"), list) or not cal.get("anomaly_reasons"):
+                    errors.append("hardware.calibration.hardware_anomaly=true 时必须填写 anomaly_reasons")
+        diag = payload.get("roofline_diagnosis")
+        if isinstance(diag, dict):
+            if not isinstance(diag.get("recommended_directions"), list):
+                errors.append("roofline_diagnosis.recommended_directions 必须是数组")
 
     verdict = payload.get("verdict") if isinstance(payload.get("verdict"), dict) else {}
     missing = REQUIRED_VERDICT - set(verdict)

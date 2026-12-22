@@ -114,7 +114,8 @@ python <skills_root>/npu-model-tuning/scripts/check_task_inputs.py \
 
 | Script | Purpose | Arguments |
 |---|---|---|
-| `scripts/compute_slo_bounds.py` | 计算 `T_hw` / `T_emp` 下界并判定 SLO 可行性，输出 `slo_feasibility.json` | `--baseline <json>`, `--profile-dir <dir>`, `--model-info <json>`, `--hardware-spec <json>`（可选）, `--metric <e2e_ms\|s_per_step>`, `--target "<= <值>"`, `--target-value <num>`（可选）, `--unit <ms\|s>`, `--out <json>`, `--analysis-scope <scope>`, `--profile-scope <single_rank\|multi_rank>` |
+| `scripts/calibrate_hardware.py` | Roofline 前置上板实测标定与规格一致性异常检测（退出码 3=硬件异常） | `--chip <name\|auto>`, `--dtype <dt>`, `--device <id>`, `--measured-json <json>`, `--out <json>` |
+| `scripts/compute_slo_bounds.py` | Roofline v2.0：四维规格 + 分段可加（DiT/TE/VAE/CPU）+ 三层下界与 P4 诊断 | `--baseline`, `--profile-dir`, `--model-info`, `--hardware-spec`, `--calibration`, `--chip`, `--metric`, `--target`, `--unit`, `--out` |
 | `scripts/check_slo_feasibility.py` | 校验 `slo_feasibility.json` 与 `slo_feasibility.md` 的字段、阈值与判定一致性 | `--out-dir <dir>`, `--json <out>` |
 | `scripts/check_optimization_analysis.py` | 校验 `optimization_analysis.json` 与 `optimization_analysis.md` 的字段、收益区间与证据 | `--out-dir <dir>`, `--json <out>` |
 | `scripts/review_experiment_reports.py` | 按 `optimization_analysis.json` 逐项复核 P5 `experiment_reports.json`，输出 `experiment_review.json` / `experiment_review.md`（支持 `inconclusive`、`partial_accept` 与重试上限） | `--out-dir <dir>`, `--json <out>`, `--max-retries <n>`, `--min-accept-gain-pct <pct>` |

@@ -1,9 +1,17 @@
 {
-  "schema_version": "1.0",
-  "chip": "Ascend 910B",
-  "peak_tflops": null,
-  "peak_hbm_bandwidth_gbps": null,
+  "schema_version": "2.0",
+  "chip": "Ascend910C",
   "dtype": "bf16",
-  "source": "厂商规格书 / npu-smi / 实测标定，二选一填写",
-  "notes": "peak_tflops 填该 dtype 下的稠密峰值；peak_hbm_bandwidth_gbps 填 HBM 带宽。无法确认时填 null，不要编造。"
+  "cube_peak_tflops": null,
+  "vector_peak_tflops": null,
+  "peak_hbm_bandwidth_gbps": null,
+  "comm_bandwidth_gbps": null,
+  "achievable_factors": {
+    "cube": 0.80,
+    "vector": 0.70,
+    "hbm": 0.80,
+    "comm": 0.80
+  },
+  "source": "builtin_spec / calibrate_hardware.py / 厂商规格书",
+  "notes": "填写目标 dtype 下的四维峰值；留空则按 chip 自动查 assets/hardware_specs.json，建议先运行 calibrate_hardware.py 实测标定。"
 }

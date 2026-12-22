@@ -1,0 +1,68 @@
+{
+  "schema_version": "2.0",
+  "description": "Huawei Ascend NPU 4D hardware reference specification table (Cube, Vector, HBM, Interconnect). Specs are per-die unless noted; always calibrate on-device via calibrate_hardware.py before Roofline calculation.",
+  "default_achievable_factors": {
+    "cube": 0.80,
+    "vector": 0.70,
+    "hbm": 0.80,
+    "comm": 0.80
+  },
+  "default_anomaly_min_ratio": 0.50,
+  "chips": {
+    "Ascend910B1": {
+      "aliases": ["910B1", "Ascend 910B1", "Ascend910B-1"],
+      "cube_peak_tflops": {"bf16": 400.0, "fp16": 400.0, "int8": 800.0, "fp32": 100.0},
+      "vector_peak_tflops": {"fp16": 25.0, "bf16": 25.0, "fp32": 12.5},
+      "peak_hbm_bandwidth_gbps": 1800.0,
+      "interconnect_bandwidth_gbps": {"hccs_uni": 196.0, "hccs_bi": 392.0, "roce": 25.0},
+      "hbm_capacity_gb": 64,
+      "notes": "Ascend 910B1 (24 AIC / 48 AIV),参考稠密峰值，建议上板标定覆盖"
+    },
+    "Ascend910B2": {
+      "aliases": ["910B2", "Ascend 910B2", "Ascend910B-2"],
+      "cube_peak_tflops": {"bf16": 376.0, "fp16": 376.0, "int8": 752.0, "fp32": 94.0},
+      "vector_peak_tflops": {"fp16": 24.0, "bf16": 24.0, "fp32": 12.0},
+      "peak_hbm_bandwidth_gbps": 1600.0,
+      "interconnect_bandwidth_gbps": {"hccs_uni": 196.0, "hccs_bi": 392.0, "roce": 25.0},
+      "hbm_capacity_gb": 64,
+      "notes": "Ascend 910B2 (24 AIC / 48 AIV),参考稠密峰值，建议上板标定覆盖"
+    },
+    "Ascend910B3": {
+      "aliases": ["910B3", "Ascend 910B3", "Ascend910B-3"],
+      "cube_peak_tflops": {"bf16": 313.0, "fp16": 313.0, "int8": 626.0, "fp32": 78.0},
+      "vector_peak_tflops": {"fp16": 20.0, "bf16": 20.0, "fp32": 10.0},
+      "peak_hbm_bandwidth_gbps": 1200.0,
+      "interconnect_bandwidth_gbps": {"hccs_uni": 196.0, "hccs_bi": 392.0, "roce": 25.0},
+      "hbm_capacity_gb": 64,
+      "notes": "Ascend 910B3 (20 AIC / 40 AIV),参考稠密峰值，建议上板标定覆盖"
+    },
+    "Ascend910B4": {
+      "aliases": ["910B4", "Ascend 910B4", "Ascend910B-4"],
+      "cube_peak_tflops": {"bf16": 280.0, "fp16": 280.0, "int8": 560.0, "fp32": 70.0},
+      "vector_peak_tflops": {"fp16": 18.0, "bf16": 18.0, "fp32": 9.0},
+      "peak_hbm_bandwidth_gbps": 1200.0,
+      "interconnect_bandwidth_gbps": {"hccs_uni": 196.0, "hccs_bi": 392.0, "roce": 25.0},
+      "hbm_capacity_gb": 32,
+      "notes": "Ascend 910B4 (20 AIC / 40 AIV),参考稠密峰值，建议上板标定覆盖"
+    },
+    "Ascend910C": {
+      "aliases": ["910C", "Ascend 910C", "Ascend910_93", "Ascend910_9391", "Ascend910_9382", "A3", "Atlas-A3"],
+      "cube_peak_tflops": {"bf16": 376.0, "fp16": 376.0, "int8": 752.0, "fp32": 94.0},
+      "vector_peak_tflops": {"fp16": 24.0, "bf16": 24.0, "fp32": 12.0},
+      "peak_hbm_bandwidth_gbps": 1600.0,
+      "interconnect_bandwidth_gbps": {"hccs_uni": 280.0, "hccs_bi": 560.0, "roce": 50.0},
+      "hbm_capacity_gb": 64,
+      "notes": "Ascend 910C / A3 单 die 口径（双 die 卡总计约 2×）；请按 npu-smi 逻辑卡/die 口径与上板实测对齐"
+    },
+    "Ascend950": {
+      "aliases": ["950", "Ascend 950", "Ascend950DT", "Ascend950PR", "DAV_3510"],
+      "cube_peak_tflops": {"bf16": 500.0, "fp16": 500.0, "fp8": 1000.0, "int8": 1000.0, "fp32": 125.0},
+      "vector_peak_tflops": {"fp16": 32.0, "bf16": 32.0, "fp32": 16.0},
+      "peak_hbm_bandwidth_gbps": 2000.0,
+      "interconnect_bandwidth_gbps": {"hccs_uni": 360.0, "hccs_bi": 720.0, "roce": 100.0},
+      "hbm_capacity_gb": 128,
+      "notes": "Ascend 950 参考占位规格，务必通过 calibrate_hardware.py 上板实测标定覆盖"
+    }
+  }
+}
+

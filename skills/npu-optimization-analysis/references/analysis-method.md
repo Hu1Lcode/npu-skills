@@ -167,3 +167,19 @@ expected_gain_pct = evidence_hotspot_share_pct × estimated_elimination_ratio
 - `T_hw.status=undetermined` → JSON 仍合法，报告必须写清缺失原因与 `verdict=undetermined`（当 target < T_emp）；
 - 所有 `source_file` / `source_files` 必须是相对 `out_dir` 的路径或明确的 `prof/baseline/...`；
 - 报告中的每个数字必须能在 JSON 中找到对应字段。
+
+
+## 7. Roofline v2.0 升级补充（Ascend 四维 + 硬件标定 + 分段可加）
+
+1. **内置芯片规格表与上板实测异常检测**：
+   - 规格表位于 `assets/hardware_specs.json`，记录 `cube_peak_tflops`、`vector_peak_tflops`、`peak_hbm_bandwidth_gbps`、`interconnect_bandwidth_gbps` 与默认 `achievable_factors`。
+   - 计算 Roofline 前优先运行 `scripts/calibrate_hardware.py` 实测 Cube GEMM / HBM Copy / Vector 算子并对比规格表：任一指标 `ratio < 0.50`（怀疑降频/功耗墙/抢卡/故障）或 `ratio > 1.35`（怀疑芯片型号/die 口径不符）返回退出码 `3`，并在 `slo_feasibility.json` 的 `hardware.calibration.hardware_anomaly` 与 `verdict.reasons` 显式上报用户。
+2. **分段可加 Roofline（Additive Piecewise）**：
+   - 当 `model_info.json` 提供 `dit` / `text_encoder` / `vae` / `optimizer` / `cpu_overhead` 结构参数时，按阶段分别计算 Cube / Vector / HBM / Comm 耗时并串行相加，杜绝单点全局 `max` 低估 DiT 下界；
+   - 推理包含 `text_encoder + dit + vae + cpu_framework_overhead`；训练包含 `forward + backward + recompute + optimizer + comm + dataloader/cpu_framework_overhead`；
+   - `T_hw` 保留物理下界（`<= T_hw_achievable`），`T_hw_achievable` 反映工程可达上限（含不可消除 CPU 调度下界）。
+3. **修复版 `kernel_details.csv` 6 桶诊断**：
+   - 训练模式按有效 `step_divisor` 平均（不再跨 step 直接求和）；
+   - 按 `scale = baseline_ms / profile_total_ms` 扣除 profiler 采集开销；
+   - `AICPU` / `AI_CPU` / `TransData` / `Cast` / `Transpose` 统一归入 `eliminable_overhead`，计入可消除空间，绝不计入硬件物理下界；
+   - `roofline_diagnosis.recommended_directions` 按主导 Bound 直接为 P4 推荐优化策略方向。
