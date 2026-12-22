@@ -141,6 +141,9 @@ def main():
     parser.add_argument("--query", default=None, help="经验检索关键词；缺省由 task/repo/entry/mode 自动拼接")
     parser.add_argument("--model-type", default=None)
     parser.add_argument("--framework", default=None)
+    parser.add_argument("--soc-version", default=None)
+    parser.add_argument("--cann-version", default=None)
+    parser.add_argument("--torch-npu-version", default=None)
     parser.add_argument("--limit", type=int, default=10)
     parser.add_argument("--store", default=None, help="经验库目录；缺省使用 NPU_TUNE_EXPERIENCE_DIR 或内置库")
     parser.add_argument("--planned-skill", action="append", default=None,
@@ -200,6 +203,20 @@ def main():
         existing = None
         matched = None
 
+    soc_version = args.soc_version
+    cann_version = args.cann_version
+    torch_npu_version = args.torch_npu_version
+    env_info_path = os.path.join(out_dir, "artifacts", "env_info.json")
+    if os.path.exists(env_info_path) and not (soc_version and cann_version and torch_npu_version):
+        try:
+            env_info = load_json(env_info_path)
+            if isinstance(env_info, dict):
+                soc_version = soc_version or env_info.get("soc_version") or env_info.get("chip") or None
+                cann_version = cann_version or env_info.get("cann_version") or None
+                torch_npu_version = torch_npu_version or env_info.get("torch_npu_version") or None
+        except (OSError, json.JSONDecodeError):
+            pass
+
     if matched is None:
         store = args.store or exp.DEFAULT_STORE
         matched = exp.search_entries(
@@ -209,6 +226,10 @@ def main():
             model_type=args.model_type,
             framework=args.framework,
             limit=args.limit,
+            soc_version=soc_version,
+            cann_version=cann_version,
+            torch_npu_version=torch_npu_version,
+            mode=provided.get("mode") or None,
         )
         recall_status = "matched" if matched else "no_match"
         atomic_write_json(recall_path, matched)
@@ -228,8 +249,15 @@ def main():
         "experience_recall": {
             "status": recall_status,
             "count": len(matched),
+            "anti_pattern_count": sum(1 for item in matched if isinstance(item, dict) and item.get("polarity") == "anti_pattern"),
             "categories": categories,
             "query": query,
+            "scope": {
+                "soc_version": soc_version or "",
+                "cann_version": cann_version or "",
+                "torch_npu_version": torch_npu_version or "",
+                "mode": provided.get("mode") or "",
+            },
             "path": recall_path,
         },
         "next_action": f"dispatch:{TASK_SKILL[args.task]}",

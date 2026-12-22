@@ -201,7 +201,32 @@ def verified_errors(entry):
     return errors
 
 
-def score_entry(entry, terms, model_type=None, framework=None, query=None):
+def _scope_matches(allowed_list, target):
+    if not target or not allowed_list:
+        return True
+    normalized = [str(item).strip().lower() for item in allowed_list if str(item).strip()]
+    if not normalized or "any" in normalized:
+        return True
+    needle = str(target).strip().lower()
+    return any(needle == item or needle.startswith(item) or item.startswith(needle) for item in normalized)
+
+
+def _passes_hard_scope(entry, soc_version=None, cann_version=None, torch_npu_version=None, mode=None):
+    applies = entry.get("applies_to", {}) or {}
+    checks = (
+        (applies.get("soc_versions"), soc_version),
+        (applies.get("cann_versions"), cann_version),
+        (applies.get("torch_npu_versions"), torch_npu_version),
+        (applies.get("modes"), mode),
+    )
+    for allowed, target in checks:
+        if not _scope_matches(allowed, target):
+            return False
+    return True
+
+
+def score_entry(entry, terms, model_type=None, framework=None, query=None,
+                soc_version=None, cann_version=None, torch_npu_version=None, mode=None):
     title = str(entry.get("title", "")).lower()
     symptom = str(entry.get("symptom", "")).lower()
     action = str(entry.get("action", "")).lower()
@@ -241,6 +266,18 @@ def score_entry(entry, terms, model_type=None, framework=None, query=None):
             score += 2.0
         elif frameworks:
             score -= 1.5
+    if soc_version and applies.get("soc_versions") and _scope_matches(applies.get("soc_versions"), soc_version):
+        if "any" not in [str(x).lower() for x in applies.get("soc_versions", [])]:
+            score += 4.0
+    if mode and applies.get("modes") and _scope_matches(applies.get("modes"), mode):
+        if "any" not in [str(x).lower() for x in applies.get("modes", [])]:
+            score += 3.0
+    if cann_version and applies.get("cann_versions") and _scope_matches(applies.get("cann_versions"), cann_version):
+        if "any" not in [str(x).lower() for x in applies.get("cann_versions", [])]:
+            score += 2.0
+    if torch_npu_version and applies.get("torch_npu_versions") and _scope_matches(applies.get("torch_npu_versions"), torch_npu_version):
+        if "any" not in [str(x).lower() for x in applies.get("torch_npu_versions", [])]:
+            score += 2.0
     confidence = entry.get("confidence", "observed")
     score += {"verified": 3.0, "observed": 1.0, "hypothesis": 0.0}.get(confidence, 0.0)
     if entry.get("last_verified"):
@@ -256,15 +293,25 @@ def score_entry(entry, terms, model_type=None, framework=None, query=None):
 
 def format_entry(entry, index):
     applies = entry.get("applies_to", {}) or {}
+    polarity_tag = " [ANTI-PATTERN]" if entry.get("polarity") == "anti_pattern" else ""
     lines = [
-        f"[{index}] {entry.get('title', '<no title>')}  ({entry.get('id', '?')})",
+        f"[{index}]{polarity_tag} {entry.get('title', '<no title>')}  ({entry.get('id', '?')})",
         f"    category={entry.get('category')} confidence={entry.get('confidence')} last_verified={entry.get('last_verified')}",
     ]
     if applies:
-        lines.append(
-            "    applies_to: model=%s framework=%s"
-            % (",".join(applies.get("model_types", [])) or "*", ",".join(applies.get("frameworks", [])) or "*")
-        )
+        parts = [
+            "model=%s" % (",".join(applies.get("model_types", [])) or "*"),
+            "framework=%s" % (",".join(applies.get("frameworks", [])) or "*"),
+        ]
+        if applies.get("soc_versions"):
+            parts.append("soc=%s" % ",".join(applies["soc_versions"]))
+        if applies.get("cann_versions"):
+            parts.append("cann=%s" % ",".join(applies["cann_versions"]))
+        if applies.get("modes"):
+            parts.append("mode=%s" % ",".join(applies["modes"]))
+        lines.append("    applies_to: " + " ".join(parts))
+    if entry.get("failure_boundary"):
+        lines.append(f"    failure_boundary: {entry['failure_boundary']}")
     if entry.get("symptom"):
         lines.append(f"    symptom: {entry['symptom']}")
     if entry.get("action"):
@@ -277,7 +324,9 @@ def format_entry(entry, index):
 
 
 def search_entries(store, categories=None, query=None, model_type=None, framework=None,
-                   tag=None, confidence=None, limit=10, include_all=False):
+                   tag=None, confidence=None, limit=10, include_all=False,
+                   soc_version=None, cann_version=None, torch_npu_version=None,
+                   mode=None, polarity=None):
     """按多个类别合并检索经验；供 CLI 与统一路由脚本复用。"""
     if categories is None:
         categories = list(CATEGORY_FILES)
@@ -300,7 +349,27 @@ def search_entries(store, categories=None, query=None, model_type=None, framewor
             tags = {str(item).lower() for item in entry.get("tags", [])}
             if not all(item.strip().lower() in tags for item in tag.split(",")):
                 continue
-        score = score_entry(entry, terms, model_type, framework, query=query)
+        if not _passes_hard_scope(
+            entry,
+            soc_version=soc_version,
+            cann_version=cann_version,
+            torch_npu_version=torch_npu_version,
+            mode=mode,
+        ):
+            continue
+        if polarity and entry.get("polarity", "positive") != polarity:
+            continue
+        score = score_entry(
+            entry,
+            terms,
+            model_type,
+            framework,
+            query=query,
+            soc_version=soc_version,
+            cann_version=cann_version,
+            torch_npu_version=torch_npu_version,
+            mode=mode,
+        )
         if terms and score <= 0 and not include_all:
             continue
         scored.append((score, entry))
@@ -324,6 +393,11 @@ def cmd_search(args):
         confidence=args.confidence,
         limit=args.limit,
         include_all=args.all,
+        soc_version=args.soc_version,
+        cann_version=args.cann_version,
+        torch_npu_version=args.torch_npu_version,
+        mode=args.mode,
+        polarity=args.polarity,
     )
     if args.json:
         with open(args.json, "w", encoding="utf-8") as handle:
@@ -349,11 +423,16 @@ def build_entry(args):
         "evidence": json.loads(args.evidence) if args.evidence else {},
         "confidence": args.confidence,
         "tags": [item.strip() for item in (args.tags or "").split(",") if item.strip()],
+        "polarity": args.polarity or "positive",
         "applies_to": {
             "model_types": [item.strip() for item in (args.model_types or "any").split(",") if item.strip()],
             "frameworks": [item.strip() for item in (args.frameworks or "any").split(",") if item.strip()],
             "hardware": [item.strip() for item in (args.hardware or "").split(",") if item.strip()],
             "software": json.loads(args.software) if args.software else {},
+            **({"soc_versions": [item.strip() for item in args.soc_versions.split(",") if item.strip()]} if args.soc_versions else {}),
+            **({"cann_versions": [item.strip() for item in args.cann_versions.split(",") if item.strip()]} if args.cann_versions else {}),
+            **({"torch_npu_versions": [item.strip() for item in args.torch_npu_versions.split(",") if item.strip()]} if args.torch_npu_versions else {}),
+            **({"modes": [item.strip() for item in args.modes.split(",") if item.strip()]} if args.modes else {}),
         },
         "caveats": [item.strip() for item in (args.caveats or "").split(";") if item.strip()],
         "source_run": args.source_run or "",
@@ -363,6 +442,8 @@ def build_entry(args):
     }
     if args.error_patterns:
         entry["error_patterns"] = [item.strip() for item in args.error_patterns.split(",") if item.strip()]
+    if args.failure_boundary:
+        entry["failure_boundary"] = args.failure_boundary
     return entry
 
 
@@ -479,6 +560,11 @@ def main():
     search.add_argument("--tag", default=None, help="逗号分隔，必须全部匹配")
     search.add_argument("--confidence", default=None, help="逗号分隔：verified,observed,hypothesis")
     search.add_argument("--limit", type=int, default=10)
+    search.add_argument("--soc-version", default=None, help="硬作用域过滤：Ascend SoC 版本，如 Ascend910B / Ascend910C")
+    search.add_argument("--cann-version", default=None, help="硬作用域过滤：CANN 版本前缀，如 9.2")
+    search.add_argument("--torch-npu-version", default=None, help="硬作用域过滤：torch_npu 版本前缀")
+    search.add_argument("--mode", choices=("inference", "training"), default=None, help="硬作用域过滤：运行模式")
+    search.add_argument("--polarity", choices=("positive", "anti_pattern"), default=None, help="按正/负经验筛选")
     search.add_argument("--all", action="store_true", help="即使 query 无命中，也列出经验")
     search.add_argument("--json", default=None)
 
@@ -495,6 +581,12 @@ def main():
     add.add_argument("--frameworks", default="any")
     add.add_argument("--hardware", default=None)
     add.add_argument("--software", default=None, help="JSON 字符串，如 '{\"cann\":\">=8.0\"}'")
+    add.add_argument("--soc-versions", default=None, help="逗号分隔适用 SoC 版本，如 Ascend910B,Ascend910C")
+    add.add_argument("--cann-versions", default=None, help="逗号分隔适用 CANN 版本，如 9.2")
+    add.add_argument("--torch-npu-versions", default=None, help="逗号分隔适用 torch_npu 版本")
+    add.add_argument("--modes", default=None, help="逗号分隔适用模式：inference,training")
+    add.add_argument("--polarity", choices=("positive", "anti_pattern"), default="positive")
+    add.add_argument("--failure-boundary", default=None, help="负样本触发条件与边界说明")
     add.add_argument("--caveats", default=None, help="分号分隔")
     add.add_argument("--error-patterns", default=None)
     add.add_argument("--source-run", default=None)

@@ -38,9 +38,17 @@ def fmt_expected(value):
     return "待测量"
 
 
-def review_one(item, report):
+def review_one(item, report, max_retries=2, min_accept_gain_pct=1.0):
     item_id = item.get("id")
     expected = item.get("expected_gain_pct")
+    retry_count = (
+        report.get("retry_count")
+        if isinstance(report, dict)
+        and isinstance(report.get("retry_count"), int)
+        and not isinstance(report.get("retry_count"), bool)
+        and report.get("retry_count") >= 0
+        else 0
+    )
     review = {
         "id": item_id,
         "name": item.get("name"),
@@ -49,6 +57,8 @@ def review_one(item, report):
         "actual_gain_pct": None,
         "precision_passed": False,
         "p6_passed": False,
+        "partial_accept": False,
+        "retry_count": retry_count,
         "verdict": "retry",
         "reason": "",
         "next_action": "",
@@ -65,10 +75,23 @@ def review_one(item, report):
         review["reason"] = f"实验被阻塞：{report.get('failure_reason') or '未说明原因'}；原方案不可行或依赖不满足"
         review["next_action"] = "replan"
         return review
+    if status == "inconclusive":
+        review["verdict"] = "inconclusive"
+        review["reason"] = f"实验无结论（INCONCLUSIVE）：{report.get('failure_reason') or '信号未超过测量噪声'}；保留证据，不进入 P5b"
+        review["next_action"] = "inconclusive"
+        return review
     if status == "failed":
-        review["verdict"] = "retry"
-        review["reason"] = f"实验失败：{report.get('failure_reason') or '未说明原因'}；返回 P5 修正实现或换方案再测"
-        review["next_action"] = "retry"
+        if retry_count >= max_retries:
+            review["verdict"] = "replan"
+            review["reason"] = (
+                f"实验失败且已达重试上限 ({retry_count}/{max_retries})："
+                f"{report.get('failure_reason') or '未说明原因'}；升级为 replan"
+            )
+            review["next_action"] = "replan"
+        else:
+            review["verdict"] = "retry"
+            review["reason"] = f"实验失败：{report.get('failure_reason') or '未说明原因'}；返回 P5 修正实现或换方案再测"
+            review["next_action"] = "retry"
         return review
 
     performance = report.get("performance") if isinstance(report.get("performance"), dict) else {}
@@ -82,9 +105,17 @@ def review_one(item, report):
     jitter = performance.get("jitter_pct")
     jitter_threshold = performance.get("jitter_threshold_pct")
     if number(jitter) and number(jitter_threshold) and jitter > jitter_threshold:
-        review["verdict"] = "retry"
-        review["reason"] = f"实验抖动 {jitter}% 超过阈值 {jitter_threshold}%，测量无效，需重测"
-        review["next_action"] = "retry"
+        if retry_count >= max_retries:
+            review["verdict"] = "inconclusive"
+            review["reason"] = (
+                f"实验抖动 {jitter}% 超过阈值 {jitter_threshold}% 且已达重试上限 "
+                f"({retry_count}/{max_retries})，标记为 inconclusive"
+            )
+            review["next_action"] = "inconclusive"
+        else:
+            review["verdict"] = "retry"
+            review["reason"] = f"实验抖动 {jitter}% 超过阈值 {jitter_threshold}%，测量无效，需重测"
+            review["next_action"] = "retry"
         return review
     if precision.get("checked") is not True:
         review["verdict"] = "retry"
@@ -117,17 +148,41 @@ def review_one(item, report):
         review["next_action"] = "rollback"
         return review
     if performance.get("significant") is not True:
-        review["verdict"] = "retry"
-        review["reason"] = f"实际收益 {actual}% 未超过噪声/显著性门槛，需扩大样本重测"
-        review["next_action"] = "retry"
+        if retry_count >= max_retries:
+            review["verdict"] = "inconclusive"
+            review["reason"] = (
+                f"实际收益 {actual}% 未超过噪声/显著性门槛且已达重试上限 "
+                f"({retry_count}/{max_retries})，标记为 inconclusive"
+            )
+            review["next_action"] = "inconclusive"
+        else:
+            review["verdict"] = "retry"
+            review["reason"] = f"实际收益 {actual}% 未超过噪声/显著性门槛，建议增加 AB/BA 配对块重测"
+            review["next_action"] = "retry"
         return review
 
+    expectation = report.get("expectation") if isinstance(report.get("expectation"), dict) else {}
     if isinstance(expected, list) and len(expected) == 2 and number(expected[0]):
         lower = expected[0]
         if actual >= lower:
             review["verdict"] = "accept"
             review["reason"] = f"实际收益 {actual}% 达到预期下限 {lower}%，精度与 P6 安全门通过"
             review["next_action"] = "accept"
+        elif actual >= min_accept_gain_pct and (retry_count >= max_retries or expectation.get("met") == "partial"):
+            review["verdict"] = "accept"
+            review["partial_accept"] = True
+            review["reason"] = (
+                f"实际收益 {actual}% 低于预期下限 {lower}%，但为显著正收益（>= {min_accept_gain_pct}%），"
+                "且精度与 P6 安全门通过，按部分收益采纳（partial_accept）"
+            )
+            review["next_action"] = "accept"
+        elif retry_count >= max_retries:
+            review["verdict"] = "inconclusive"
+            review["reason"] = (
+                f"实际收益 {actual}% 低于最小采纳阈值 {min_accept_gain_pct}% 且已达重试上限 "
+                f"({retry_count}/{max_retries})，标记为 inconclusive"
+            )
+            review["next_action"] = "inconclusive"
         else:
             review["verdict"] = "retry"
             review["reason"] = f"实际收益 {actual}% 低于预期下限 {lower}%，但为正收益，可调整方案再测"
@@ -154,7 +209,7 @@ def write_markdown(path, payload):
         "- 优化点清单：`artifacts/optimization_analysis.json`",
         f"- 实验报告：`artifacts/experiment_reports.json`（`{summary['total']}` 份）",
         f"- 复核时间：`{payload['generated_at']}`",
-        "- 判定口径：实际收益 ≥ 预期下限且精度与 P6 安全门通过 → `accept`；0 ≤ 实际收益 < 预期下限或 P6 非精度项未通过 → `retry`；实际收益 < 0 或精度失败 → `rollback`；报告缺失/阻塞/方案不可行 → `replan`",
+        "- 判定口径：实际收益 ≥ 预期下限且精度与 P6 安全门通过 → `accept`；显著正收益（≥ min_accept_gain_pct）低于预期下限且标记 partial 或达重试上限 → `accept (partial_accept)`；抖动/不显著/失败达重试上限或实验自报无结论 → `inconclusive` / `replan`；实际收益 < 0 或精度失败 → `rollback`；阻塞/方案不可行 → `replan`",
         "",
         "## 2. 逐项复核结论",
         "",
@@ -184,6 +239,8 @@ def write_markdown(path, payload):
         f"- `retry`：{summary['retry']} 项",
         f"- `rollback`：{summary['rollback']} 项",
         f"- `replan`：{summary['replan']} 项",
+        f"- `inconclusive`：{summary.get('inconclusive', 0)} 项",
+        f"- 其中部分收益采纳（`partial_accept`）：{summary.get('partial_accept', 0)} 项",
         f"- P6 安全门未通过：{summary['p6_failed']} 项",
         f"- 未产出报告 / 报告状态非 completed：{summary['non_completed']} 项",
         "",
@@ -203,6 +260,9 @@ def main():
     parser = argparse.ArgumentParser(description="P4 实验复核")
     parser.add_argument("--out-dir", required=True)
     parser.add_argument("--json", default=None)
+    parser.add_argument("--max-retries", type=int, default=2, help="单项最大重试次数，默认 2")
+    parser.add_argument("--min-accept-gain-pct", type=float, default=1.0,
+                        help="部分收益采纳最小显著收益阈值%%，默认 1.0")
     args = parser.parse_args()
 
     analysis_path = os.path.join(args.out_dir, "artifacts", "optimization_analysis.json")
@@ -234,13 +294,23 @@ def main():
         if isinstance(report, dict) and isinstance(report.get("id"), str)
     }
 
-    reviews = [review_one(item, report_by_id.get(item.get("id"))) for item in items if isinstance(item, dict)]
+    reviews = [
+        review_one(
+            item,
+            report_by_id.get(item.get("id")),
+            max_retries=args.max_retries,
+            min_accept_gain_pct=args.min_accept_gain_pct,
+        )
+        for item in items if isinstance(item, dict)
+    ]
     summary = {
         "total": len(reviews),
         "accept": sum(1 for item in reviews if item["verdict"] == "accept"),
+        "partial_accept": sum(1 for item in reviews if item.get("partial_accept") is True),
         "retry": sum(1 for item in reviews if item["verdict"] == "retry"),
         "rollback": sum(1 for item in reviews if item["verdict"] == "rollback"),
         "replan": sum(1 for item in reviews if item["verdict"] == "replan"),
+        "inconclusive": sum(1 for item in reviews if item["verdict"] == "inconclusive"),
         "p6_failed": sum(1 for item in reviews if item["report_status"] == "completed" and item["p6_passed"] is not True),
         "non_completed": sum(1 for item in reviews if item["report_status"] != "completed"),
     }

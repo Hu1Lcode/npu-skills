@@ -102,21 +102,21 @@
 
 ### `experiment_reports.json`
 - 顶层必备：`schema_version`、`mode`、`optimization_analysis_ref`、`reports`（数组）。
-- `reports[]` 必备：`id`（对应 `optimization_analysis.items[].id`）、`status`（`completed` / `failed` / `blocked`）、`experiment_type`（`env_group` / `fusion_op` / `attention_backend` / `code_logic` / `invasive`）、`analysis_track`（`both` / `code_logic` / `profiling`）、`change_summary`、`change_scope`（非空数组）、`rollback`。
+- `reports[]` 必备：`id`（对应 `optimization_analysis.items[].id`）、`status`（`completed` / `failed` / `blocked` / `inconclusive`）、`experiment_type`（`env_group` / `fusion_op` / `attention_backend` / `code_logic` / `invasive`）、`analysis_track`（`both` / `code_logic` / `profiling`）、`change_summary`、`change_scope`（非空数组）、`rollback`；可选字段：`retry_count`（`>=0` 整数）、`tier`（`screen` / `full`）、`paired_stats`（`baseline_stats.py --control --candidate` 输出对象）。
 - `status=completed` 时另需：
   - `execution`：`phase`（`screening`=P5a / `stacking`=P5b）、`device`（`npu_id` 为 >=0 整数、`ascend_rt_visible_devices` 非空、`exclusive` 必须为 `true`）、`worktree`、`cards_before`、`cards_after`（卡门禁证据路径，要求单卡 `process_count == 0`）；
   - `performance`（`metric` 为 `e2e_ms` / `s_per_step`，`baseline_value`、`candidate_value`、`gain_pct`、`jitter_pct`、`jitter_threshold_pct`、`repeat_count`、`significant`；`gain_pct` 在 P5a 即 `standalone_gain`，P5b 为 `stacked_gain`）；
   - `precision`（`checked`、`metric=cosine`、`threshold`、`passed`；`passed` 必须为 `true` 才能固化）；
   - `p6_gate`：`passed`、`precision_passed`（必须与 `precision.passed` 一致）、`other_impacts`（非空数组，每项含非空 `name`、`detail`、布尔 `passed`，覆盖显存峰值/OOM、AICPU fallback/编译、运行时错误/日志、依赖/回退可用性）、`notes`；`p6_gate.passed` 必须等于“精度通过且其他影响全部通过”，`false` 不得进入 P4 `accept`；
   - `expectation`（`expected_gain_pct` 为 `[下限, 上限]` 或 `null`、`met` 为 `yes` / `no` / `partial` / `not_quantified`、`reason`）。
-- `status=failed` / `blocked` 时必须写 `failure_reason`，不得静默跳过。
+- `status=failed` / `blocked` 时必须写 `failure_reason`；`status=inconclusive` 时必须写 `failure_reason`、`notes` 或 `recommendation`，不得静默跳过。
 - 每个 `reports[]` 必须对应一份 `experiment_reports/<id>.md` 小报告（模板：`skills/npu-op-optimize/assets/experiment-report-template.md`），且含 `## 6. P6 安全实施红线`、`## 8. 结论与建议`、`## 9. 回退`；覆盖率要求为 `optimization_analysis.items[]` 全覆盖，`do_not_pursue[]` 不执行。
 - 校验器：`npu-op-optimize/scripts/check_experiment_reports.py`。
 
 ### `experiment_review.json`
 - 顶层必备：`schema_version`、`mode`、`optimization_analysis_ref`、`experiment_reports_ref`、`generated_at`、`summary`、`reviews`。
-- `reviews[]` 必备：`id`、`name`、`report_status`、`expected_gain_pct`、`actual_gain_pct`、`precision_passed`、`p6_passed`、`verdict`（`accept` / `retry` / `rollback` / `replan`）、`reason`、`next_action`。
-- `summary` 含 `total`、`accept`、`retry`、`rollback`、`replan`、`non_completed`、`p6_failed`，计数必须与 `reviews[]` 一致。
+- `reviews[]` 必备：`id`、`name`、`report_status`、`expected_gain_pct`、`actual_gain_pct`、`precision_passed`、`p6_passed`、`partial_accept`、`retry_count`、`verdict`（`accept` / `retry` / `rollback` / `replan` / `inconclusive`）、`reason`、`next_action`。
+- `summary` 含 `total`、`accept`、`partial_accept`、`retry`、`rollback`、`replan`、`inconclusive`、`non_completed`、`p6_failed`，计数必须与 `reviews[]` 一致。
 - 判定口径：实际收益 ≥ 预期下限且精度与 P6 安全门通过 → `accept`（只表示进入 P5b 串行叠加候选，不等于最终固化）；0 ≤ 实际收益 < 预期下限 → `retry`；P6 非精度项未通过 → `retry`（修复影响后重测，无法修复则回滚）；实际收益 < 0、精度失败或抖动超阈值 → `rollback`；报告缺失/阻塞/方案不可行 → `replan`（报告缺失时可先 `retry` 补实验）。
 - 由 `npu-optimization-analysis/scripts/review_experiment_reports.py` 生成；人类可读报告为 `<out_dir>/experiment_review.md`（模板：`skills/npu-optimization-analysis/assets/experiment-review-template.md`）。
 
@@ -129,9 +129,9 @@
 - `validate_artifacts.py --stage P5` 要求该文件存在且 `status=approved` 才能进入 P5 执行。
 
 ### `precision_report.json`
-- 主判据：`cosine >= 0.999`（`pass: true/false`；`cosine` 在参考/候选全零时为 `null`，须人工确认口径）。
-- 辅助指标：`max_abs_diff`、`mean_abs_diff`、`rmse`、`rel_l2`；图像/视频另含 `psnr`、`ssim`。
-- 必备字段：`type`（tensor/image/video）、`shape`、`element_count`、`cosine_defined`。
+- 分级门禁（`compare_outputs.py --gate-tier`）：`lossless`（无损改动：张量 `max_abs_diff <= 1e-6` + `cosine >= 0.999999`，图像/视频 `max_abs_diff == 0`）、`op_approx`（算子近似：`cosine >= 0.999` + 张量 `rel_l2 <= 0.05` 或图像/视频 `PSNR >= 35` / `SSIM >= 0.99`）、`algorithmic`（用户批准的侵入性算法改动：张量 `cosine >= 0.98` 或图像/视频 `PSNR >= 28` / `SSIM >= 0.92`）。
+- 训练语义不变量：配套 `check_training_invariants.py` 校验 `global_batch_size` 守恒、`optimizer_steps`/`effective_steps` 守恒、`dtype`/`amp_enabled` 一致、loss 有限且偏差受控、`grad_norm` 有限。
+- 必备字段：`type`（tensor/image/video）、`shape`、`element_count`、`cosine_defined`；启用 `--gate-tier` 时附 `gate` 与 `pass`。
 
 ### `pipeline_scan.json`
 - 由 `npu-pipeline-analysis/scripts/scan_pipeline.py` 生成；顶层含 `schema_version`、`repo`、`entry`、`mode`、`mode_suggestion`、`mode_confidence`、`mode_evidence`、`framework_hints`、`candidates`、`unresolved`、`stats`；
@@ -187,6 +187,7 @@
 ### `agent/state.json`
 - 由 `sop_state.py init` 初始化；必备字段：`schema_version`、`goal`、`protocol`、`repo`、`out_dir`、`phase`、`status`、`created_at`、`updated_at`、`history`。
 - 新版本同时写入 `input` 块（完整 L1–L4，见 [task-input-contract.md](./task-input-contract.md)）；`goal` 保留兼容。
+- 可选字段：`frozen_files`（只读锚点文件 SHA-256 字典，同步落盘 `artifacts/frozen_files.json`，P5/P7/P7.5/P8 硬校验防篡改）与 `iteration`（多轮瓶颈迁移状态：`round`、`max_rounds`、`stagnation_rounds`、`max_stagnation_rounds`、`rounds_history`）。
 - 阶段只允许 `P0`–`P8`；schema 见 `skills/npu-model-tuning/assets/state.schema.json`。
 
 ### `agent/route.json`
@@ -196,6 +197,10 @@
 
 ### `agent/experience_recall.json`
 - 顶层必须是数组：命中时为经验条目列表；无命中时为 `[]`。不得缺失该文件。
+- 作用域隔离与负样本：经验条目 `applies_to` 支持可选 `soc_versions`、`cann_versions`、`torch_npu_versions`、`modes`（提供筛选参数时执行硬隔离）；`polarity` 支持 `positive` / `anti_pattern`（负样本可附 `failure_boundary`），`route.json` 的 `experience_recall` 汇总 `anti_pattern_count`。
+
+### `agent/invasive_decision.json`（可选，侵入性二阶段批准时必出）
+- 必备：`schema_version`、`approved_ids`（数组）、`quality_gates`（字典，每个已批准 ID 必须绑定 `gate_tier`: `lossless`/`op_approx`/`algorithmic` 与非空 `metrics`）；P5/P7 由 `validate_artifacts.py` 校验。
 
 ### `agent/result_summary.md`
 - R4 统一结果摘要，所有 task（含独立调用子 Skill）结束时必须生成；模板见 `skills/npu-model-tuning/assets/result-summary-template.md`。

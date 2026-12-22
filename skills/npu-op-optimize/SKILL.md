@@ -22,7 +22,7 @@ metadata:
 
 P5 采用**两阶段验证**：
 
-1. **P5a · 并行单点筛选**：多个优化点分别由独立 Agent 在各自独占的空闲 NPU 卡上并行验证，全部从同一个冻结基线出发，产出 `standalone_gain`；单点完成后立即做 P6 安全红线，再交 P4 实验复核，只有 `accept` 项进入下一阶段。
+1. **P5a · 并行单点筛选（L1 快筛 + AB/BA 配对）**：多个优化点分别由独立 Agent 在各自独占的空闲 NPU 卡上并行验证，全部从同一个冻结基线出发；优先使用与 Full 口径标定过的 L1 快筛（`tier=screen`）快速淘汰负收益/无效项，产出 `standalone_gain` 与 `paired_stats`（通过 `baseline_stats.py --control --candidate --order AB,BA,...` 计算）；单点完成后立即做 P6 安全红线，再交独立裁判复核，只有 `accept` 项进入下一阶段。
 2. **P5b · 串行叠加**：把 P4 `accept` 的补丁按既定顺序逐个叠加到干净集成分支/工作区；每叠加一个都复测 P2 性能与 P6 安全红线，记录 `stacked_gain`；最后再做 P7 全栈复测。
 
 并行筛选解决效率，串行叠加解决归因和交互影响；两者不能互相替代。
@@ -83,7 +83,7 @@ P5 采用**两阶段验证**：
    - **每个优化点验证完成后立即做 P6**：检查精度、显存峰值/OOM、AICPU fallback、编译/重编译、运行时错误、依赖与回退可用性；结果写入 `p6_gate`，`p6_gate.passed=false` 的项不得进入 P4 `accept` 候选；
    - 每项输出 `<out_dir>/experiment_reports/<item_id>.md`（模板见 `assets/experiment-report-template.md`），并把结构化结果追加到 `<out_dir>/artifacts/experiment_reports.json`；报告必须写清：独占卡与卡空闲证据、改了什么、`standalone_gain`、是否达到 `expected_gain_pct`/`measurement_plan` 的预期、P6 安全门结果、是否可复现、建议（继续复核/回退/换方案）；
    - 实验失败或冲突也要写报告（`status=failed` / `blocked`），不得静默跳过。
-5. **P4 实验复核（P5a → P5b 接口）**：把每项 `experiment_reports/<item_id>.md` 与 `artifacts/experiment_reports.json` 交给 `npu-optimization-analysis`（`analysis_scope=experiment_review`），对照 `expected_gain_pct` / `confidence` / `measurement_plan` 与 `p6_gate` 判定 `accept` / `retry` / `rollback` / `replan`；只有 `accept` 项进入 P5b 串行叠加，`retry` 回 P5a 重测，`rollback` 回退，`replan` 回 P4 修正优化点。
+5. **P4 实验复核（P5a → P5b 接口，提案与裁判解耦）**：把每项 `experiment_reports/<item_id>.md` 与 `artifacts/experiment_reports.json` 交给独立于实施方的架构师/裁判运行 `npu-optimization-analysis`（`analysis_scope=experiment_review`），对照 `expected_gain_pct` / `confidence` / `measurement_plan` 与 `p6_gate` 判定 `accept`（含 `partial_accept`）/ `retry` / `rollback` / `replan` / `inconclusive`；只有 `accept` 项进入 P5b 串行叠加。
 6. **P5b 串行叠加（只叠加 P4 `accept` 项）**：
    - 从 `baseline_commit`/Warm-start 后冻结基线新建干净集成分支或 worktree，按 P4 复核后的顺序逐个应用已接受 patch；
    - 每叠加一个点，先 `git apply --check`/`patch --dry-run`，再按 P2 同口径复测性能并重跑 P6 安全红线；
@@ -93,6 +93,7 @@ P5 采用**两阶段验证**：
 7. **输出优化候选清单（机器可读 + 人类可读）**：
    - 将已实施/待实施的无侵入项与所有侵入性候选同步写入 `<out_dir>/artifacts/optimization_candidates.json`：`non_invasive` 项必须附 `experiment_spec`（patch、command、protocol、repeats、jitter_threshold_pct、precision_threshold），`invasive_pending_decision` 项只列不改；`priority_rank` 唯一且按预期收益升序；
    - 无侵入项穷尽后，将结构改写、并行范式、图模式、量化、Attention Cache / 稀疏注意力、多流预取、VAE patch parallel 等改动按 `assets/invasive-candidates-template.md` 写入 `<out_dir>/invasive_candidates.md`，按预期收益降序交用户决策后再实施；两份清单内容必须一致。
+   - **批准后二阶段执行**：用户批准某项侵入性优化后，须先落盘 `<out_dir>/agent/invasive_decision.json`（为每个 `approved_ids` 绑定 `gate_tier` 与 `metrics`）；训练侧若单项提速引发 OOM，作为右删失显存约束记录，优先尝试与省显存策略（选择性重计算 / Ulysses SP / offload）**配对组合**后再复测；若引入自定义 Triton-Ascend / AscendC 算子，P6 须挂接 `mssanitizer`（memcheck/racecheck/synccheck），超时即判未通过。
 8. **Summarize（R4 结果摘要）**：写 `<out_dir>/agent/result_summary.md`（模板见 `<skills_root>/npu-model-tuning/assets/result-summary-template.md`），汇总 P5a 实验数量与状态分布、P6 通过/失败数量、P4 `accept`/`retry`/`rollback`/`replan` 数量、P5b 已叠加/已回退数量、经验使用情况与输出件路径；明确说明 P5 只产出实验报告与叠加台账，`accept` / `retry` / `rollback` / `replan` 由 P4 `npu-optimization-analysis` 复核。
 9. **Harvest experience（R5 经验回收）**：复盘本次执行，把实测有效/负收益/精度失败的优化手法与适用条件写入 `<out_dir>/agent/experience_candidates.json`（成功项附性能与精度证据）；无经验时写 `[]`。运行 `python <skills_root>/npu-model-tuning/scripts/harvest_experience.py --out-dir <out_dir>`，生成 `<out_dir>/agent/experience_harvest.json`（`updated` / `partial` / `no_update`；`rejected` 必须修正后重跑），并把结果补进 `agent/result_summary.md` 第 6 节，不得跳过。
 

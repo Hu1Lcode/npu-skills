@@ -13,7 +13,7 @@ import json
 import os
 import sys
 
-STATUSES = {"completed", "failed", "blocked"}
+STATUSES = {"completed", "failed", "blocked", "inconclusive"}
 EXPERIMENT_TYPES = {"env_group", "fusion_op", "attention_backend", "code_logic", "invasive"}
 ANALYSIS_TRACKS = {"both", "code_logic", "profiling"}
 REQUIRED_TOP = {"schema_version", "mode", "optimization_analysis_ref", "reports"}
@@ -166,8 +166,24 @@ def check_report(report, index, errors):
     if not isinstance(report.get("rollback"), str) or not report.get("rollback", "").strip():
         errors.append(f"reports[{index}].rollback 不能为空")
 
+    if "retry_count" in report:
+        rc = report.get("retry_count")
+        if not isinstance(rc, int) or isinstance(rc, bool) or rc < 0:
+            errors.append(f"reports[{index}].retry_count 必须是 >=0 的整数")
+    if "tier" in report and report.get("tier") not in ("screen", "full"):
+        errors.append(f"reports[{index}].tier 非法: {report.get('tier')!r}（允许 'screen'/'full'）")
+    if "paired_stats" in report and not isinstance(report.get("paired_stats"), dict):
+        errors.append(f"reports[{index}].paired_stats 必须是对象")
+
     if status != "completed":
-        if not isinstance(report.get("failure_reason"), str) or not report.get("failure_reason", "").strip():
+        if status == "inconclusive":
+            has_reason = any(
+                isinstance(report.get(k), str) and report.get(k, "").strip()
+                for k in ("failure_reason", "notes", "recommendation")
+            )
+            if not has_reason:
+                errors.append(f"reports[{index}].status='inconclusive' 时必须写 failure_reason/notes/recommendation")
+        elif not isinstance(report.get("failure_reason"), str) or not report.get("failure_reason", "").strip():
             errors.append(f"reports[{index}].status={status!r} 时必须写 failure_reason")
         return report_id
 
@@ -205,8 +221,15 @@ def check_report(report, index, errors):
         errors.append(f"reports[{index}].precision 缺少字段: {sorted(missing)}")
     if not isinstance(precision.get("checked"), bool):
         errors.append(f"reports[{index}].precision.checked 必须是布尔值")
-    if precision.get("metric") != "cosine":
-        errors.append(f"reports[{index}].precision.metric 目前只接受 'cosine'")
+    allowed_metrics = {"cosine", "max_abs_diff", "psnr", "ssim", "tiered"}
+    if precision.get("metric") not in allowed_metrics:
+        errors.append(
+            f"reports[{index}].precision.metric 非法: {precision.get('metric')!r}（允许 {sorted(allowed_metrics)}）"
+        )
+    if "gate_tier" in precision and precision.get("gate_tier") not in ("lossless", "op_approx", "algorithmic"):
+        errors.append(
+            f"reports[{index}].precision.gate_tier 非法: {precision.get('gate_tier')!r}（允许 lossless/op_approx/algorithmic）"
+        )
     if not number(precision.get("threshold")):
         errors.append(f"reports[{index}].precision.threshold 必须是数值")
     if not isinstance(precision.get("passed"), bool):

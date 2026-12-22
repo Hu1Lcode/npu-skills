@@ -1,11 +1,9 @@
 ---
 name: npu-model-tuning
 description: >-
-  Use when routing or running the Ascend NPU performance tuning SOP for
-  DiT/world models: identify end-to-end vs a single subtask, recall task-relevant
-  experience, dispatch sub-skills, deliver reports, and harvest reusable
-  experience after the run. 触发词：昇腾、性能调优、推理加速、训练吞吐、算子融合、
-  profiling、AICPU、HCCL、DiT、cosmos。
+  Use when routing or running the Ascend NPU tuning SOP for DiT/world models:
+  recall experience, dispatch sub-skills, verify gates, and harvest results.
+  触发词：昇腾、性能调优、DiT、cosmos。
 metadata:
   author: Hu1Lcode
   tags:
@@ -47,12 +45,10 @@ metadata:
 - **调优约束**：`change_scope`、`forbidden_techniques`、`time_budget`、`allow_invasive`（默认 false）、上游产物路径、`experience_store`。
 
 ### Standardized Outputs
-所有产物写入目标代码目录下的 `perf_reports/<YYYYMMDD>/`（以下简称 `<out_dir>`，绝不写进技能目录）：
-- 核心交付：`<out_dir>/final_report.md`（固定 8 节，模板见 `references/report-template.md`）、`<out_dir>/final_summary.json`（机器可读汇总，模板见 `assets/final-summary-template.json`）、`<out_dir>/patches/001-*.patch`、`<out_dir>/patches/all.patch`、`<out_dir>/patches/index.json`、`<out_dir>/patches/stack_verify.json`；
-- **统一结果摘要**：`<out_dir>/agent/result_summary.md`（R4 必出，任何 task 都有；端到端任务可同时引用 `final_report.md` / `final_summary.json`；R5 完成后补齐经验回收第 6 节）；
-- **经验回收**：`<out_dir>/agent/experience_candidates.json`（本次执行的经验候选，无则 `[]`）与 `<out_dir>/agent/experience_harvest.json`（R5 回收结果：added / updated / skipped）；
-- **每阶段可读 MD 文档**：`<out_dir>/env_intake_report.md`（P0）、`<out_dir>/pipeline_breakdown.md`（P1）、`<out_dir>/baseline_report.md`（P2）、`<out_dir>/slo_feasibility.md`（P3）、`<out_dir>/profiling_analysis.md` 与 `<out_dir>/optimization_analysis.md`（P4）、`<out_dir>/experiment_reports/<id>.md` 与 `<out_dir>/optimization_ledger.md`、`<out_dir>/invasive_candidates.md`（P5）、`<out_dir>/experiment_review.md`（P4 复核）、`<out_dir>/precision_report.md` 与 `<out_dir>/stack_verification.md`（P7）、`<out_dir>/final_profiling_analysis.md` 与 `<out_dir>/optimization_verification.md`（P7.5）、`<out_dir>/final_report.md`（P8）；
-- 中间契约：`<out_dir>/artifacts/env_info.json`、`<out_dir>/artifacts/model_info.json`、`<out_dir>/artifacts/hardware_spec.json`（可选）、`<out_dir>/artifacts/slo_feasibility.json`、`<out_dir>/artifacts/optimization_analysis.json`、`<out_dir>/artifacts/experiment_reports.json`、`<out_dir>/artifacts/experiment_review.json`、`<out_dir>/artifacts/optimization_candidates.json`、`<out_dir>/pipeline_breakdown.md`、`<out_dir>/baseline.json`、`<out_dir>/prof/baseline/` 与 `<out_dir>/prof/final/`（各自含 `<out_dir>/prof/baseline/manifest.json` 与 `<out_dir>/prof/final/manifest.json`）、`<out_dir>/artifacts/profile_compare.json`、`<out_dir>/profiling_analysis.md`、`<out_dir>/optimization_ledger.md`、`<out_dir>/invasive_candidates.md`、`<out_dir>/artifacts/precision/`、`<out_dir>/agent/`（含 `route.json`、`experience_recall.json`、`input_check.json`、`input_request.md`、`plan.md`、`state.json`、`result_summary.md`、`experience_candidates.json`、`experience_harvest.json`；SLO 为 `marginal` 时含 `slo_decision.json`）。
+所有产物写入 `<repo>/perf_reports/<YYYYMMDD>/`（`<out_dir>`，绝不写进技能目录）；完整目录与 JSON Schema 见 [docs/artifact-contracts.md](../../docs/artifact-contracts.md)。核心交付：
+- 终局报告与补丁：`final_report.md`（固定 8 节）、`final_summary.json`、`patches/001-*.patch`、`patches/all.patch`、`patches/index.json`、`patches/stack_verify.json`；
+- 统一入口与经验闭环：`agent/route.json`、`agent/input_check.json`、`agent/experience_recall.json`、`agent/result_summary.md`、`agent/experience_candidates.json`、`agent/experience_harvest.json`、`agent/state.json`、`artifacts/frozen_files.json`；
+- 阶段产物：`env_intake_report.md`（P0）、`pipeline_breakdown.md`（P1）、`baseline.json` 与 `baseline_report.md`（P2）、`slo_feasibility.md`（P3）、`profiling_analysis.md` 与 `optimization_analysis.md`（P4）、`experiment_reports/<id>.md` / `optimization_ledger.md` / `invasive_candidates.md`（P5）、`experiment_review.md`（独立复核）、`precision_report.md` 与 `stack_verification.md`（P7）、`final_profiling_analysis.md` 与 `optimization_verification.md`（P7.5）。
 
 ## 统一调用流程（R0 → R5，所有任务的唯一入口）
 
@@ -120,7 +116,7 @@ metadata:
 
 1. **P0 接入 · 环境 · 口径（本 SOP 直接执行；经验已在 R2 召回）**
    - 先运行 `scripts/check_task_inputs.py --task end_to_end --mode <mode> --repo <repo> --entry <entry> --devices <devices> --out-dir <out_dir> --metric <指标> --target <目标>`；`status=blocked` 时按 `<out_dir>/agent/input_request.md` 向用户询问准确值，禁止猜测；`mode` 未提供时先让 `npu-pipeline-analysis/scripts/scan_pipeline.py --suggest-only` 给出建议并等待用户确认；
-   - 运行 `scripts/sop_state.py init --out-dir <out_dir> --repo <repo> --task end_to_end --mode <inference/training> --entry <entry> --devices <devices> --metric <指标> --target <目标> --precision <精度红线>` 初始化 `<out_dir>/agent/plan.md` 与 `<out_dir>/agent/state.json`（`state.json` 同时写入 L1–L4 `input` 块）；断点恢复用 `scripts/sop_state.py resume --out-dir <out_dir>`；
+   - 运行 `scripts/sop_state.py init --out-dir <out_dir> --repo <repo> --task end_to_end --mode <inference/training> --entry <entry> --devices <devices> --metric <指标> --target <目标> --precision <精度红线>` 初始化 `<out_dir>/agent/plan.md` 与 `<out_dir>/agent/state.json`（`state.json` 同时写入 L1–L4 `input` 块、`frozen_files` 与多轮 `iteration` 状态）；随后运行 `scripts/sop_state.py freeze --out-dir <out_dir> --file <eval/loss/reference>` 锁死只读锚点 SHA-256（写入 `artifacts/frozen_files.json`，P5/P7/P7.5/P8 硬校验防篡改）；断点恢复用 `scripts/sop_state.py resume --out-dir <out_dir>`；
    - 运行 `scripts/env_check.py --repo <repo> --json` 写入 `<out_dir>/artifacts/env_info.json`；CANN/驱动路径异常时用 `--ascend-home` / `--driver-info` 覆盖；运行 `scripts/check_cards.py` 确认目标卡空闲；
    - 按 `assets/model-info-template.json` 记录 `<out_dir>/artifacts/model_info.json`（未知字段填 `"unknown"`，禁止编造）；
    - 读取 R2 已生成的 `<out_dir>/agent/experience_recall.json`，把命中经验写入 `env_intake_report.md` 并转成可验证假设（仅作假设，须实测验证）；P0 若通过 `model_info.json` 发现新的模型类型/框架关键词，可补充召回并合并写回，但不得丢弃已有命中；
@@ -137,8 +133,8 @@ metadata:
    - **P5a 并行单点筛选**：先完成 Warm-start 接入与环境变量组；再把 `artifacts/optimization_analysis.json` 的 `items[]` 拆成逐项实验队列，每个优化点一个独立 Agent、一个变量、**一张独立空闲 NPU 卡**；开工前用 `scripts/check_cards.py` 确认该卡无其他任务，同一实验的 control/candidate 必须同卡同输入，全部从 Warm-start 后的同一冻结基线出发；
    - 每项输出 `<out_dir>/experiment_reports/<id>.md` 与 `<out_dir>/artifacts/experiment_reports.json`（性能、精度、抖动、`standalone_gain`、P6 安全门、预期符合性、建议）；每个优化点由 `npu-baseline-benchmark` 同口径测性能、由 `npu-precision-compare` 做精度门禁（`cosine >= 0.999`）；
    - 单点完成后立即执行 **P6 安全红线**（精度、显存/OOM、AICPU fallback、编译、运行时错误、依赖与回退），结果写入 `p6_gate`；P6 不通过的项不得进入 P4 `accept`；
-   - P5a 报告交 `npu-optimization-analysis`（`analysis_scope=experiment_review`）逐项复核，输出 `<out_dir>/experiment_review.md` 与 `<out_dir>/artifacts/experiment_review.json`（`accept` / `retry` / `rollback` / `replan`）；
-   - **P5b 串行叠加**：只有 `accept` 项才允许进入干净集成分支/worktree，按顺序逐个叠加；每叠加一个点复测 P2 性能并重跑 P6，记录 `stacked_gain` 与累计收益；失败则回退最后一个 patch，必要时二分定位；最终性能以全栈复测为准；
+   - P5a 报告由**架构师/独立裁判**（与提案实施方 B 解耦）调用 `npu-optimization-analysis`（`analysis_scope=experiment_review`）逐项复核，输出 `<out_dir>/experiment_review.md` 与 `<out_dir>/artifacts/experiment_review.json`（`accept`（含 `partial_accept`）/ `retry` / `rollback` / `replan` / `inconclusive`）；
+   - **P5b 串行叠加**：只有 `accept` 项才允许进入干净集成分支/worktree，按顺序逐个叠加；每叠加一个点复测 P2 全量性能并重跑 P6，记录 `stacked_gain` 与累计收益；失败则回退最后一个 patch，必要时二分定位；每轮叠加结束后运行 `scripts/sop_state.py next-round --out-dir <out_dir> --gain-pct <本轮净收益>`，若仍有显著提升且未达 `max_rounds` 则回到 P4 进行瓶颈迁移重剖析，连续停滞则进入 P7；
    - 穷尽无侵入后输出 `<out_dir>/invasive_candidates.md` 交用户决策。
 6. **P6 安全实施红线（贯穿 P5a/P5b 全程）**
    - 每个单点 P5a 实验完成后、进入 P4 复核前必须通过 P6：精度 `cosine >= 0.999`、显存峰值/OOM、AICPU fallback、编译/重编译、运行时错误/日志、依赖与回退可用性；结果写入实验报告 `p6_gate`；
@@ -170,36 +166,11 @@ metadata:
 | `scripts/harvest_experience.py` | R5：读取经验候选，校验/去重后新增或更新经验，生成 `experience_harvest.json` | `--out-dir <dir>`, `--candidates <json>`, `--store <dir>` |
 | `scripts/verify_stack.py` | 在临时 worktree 按序应用 patch 并跑 smoke/full 验证 | `--repo <dir>`, `--base <sha>`, `--patches <dir>`, `--smoke-command <cmd>`, `--full-command <cmd>`, `--command <cmd>`（兼容） |
 | `scripts/make_patches.py` | 按 `opt(N):` commit 生成独立 patch 与 `<out_dir>/all.patch`；拒绝脏工作区与打点标记 | `--repo <dir>`, `--base <sha>`, `--output <dir>` |
-| `scripts/sop_state.py` | 初始化/推进/恢复 `agent/state.json` | `init` / `advance` / `status` / `resume` |
+| `scripts/sop_state.py` | 初始化/推进/恢复状态、只读锚点 SHA-256 冻结校验与多轮迭代控制 | `init` / `advance` / `status` / `resume` / `freeze` / `verify-frozen` / `next-round` |
 | `scripts/validate_artifacts.py` | 按阶段校验产物齐全性、manifest 同口径、生效矩阵与 R5 经验回收 | `--out-dir <dir>`, `--stage <P0..P8/R5/all>`, `--json <out>`, `--strict` |
 | `<skills_root>/npu-profiling/scripts/profile_compare.py` | P7.5 baseline vs final profile 对比（step_trace 占比、Task Type、Top-N 新增/消失 kernel 与算子） | `--baseline <dir>`, `--final <dir>`, `--json <out>`, `--top 20`, `--rank 0` |
 
-调用示例（`run_script` 或终端执行）：
-```bash
-# run_script("scripts/env_check.py", "--repo <repo> --json")
-python scripts/env_check.py --repo <repo> --json > <out_dir>/artifacts/env_info.json
-
-# R0/R2 统一入口：记录任务路由并强制经验召回（必须先通过 check_task_inputs.py）
-python scripts/route_task.py --task end_to_end --out-dir <out_dir> --query "DiT AICPU"
-
-# 补充召回（可选）：P0 发现新的模型/框架关键词时追加
-python scripts/experience.py search --query "DiT AICPU" --model-type DiT --json /tmp/experience_extra.json
-
-# R5 经验回收：无经验时先把 agent/experience_candidates.json 写成 []
-python scripts/harvest_experience.py --out-dir <out_dir>
-
-# run_script("scripts/verify_stack.py", "--repo <repo> --base <sha> --patches <out_dir>/patches --smoke-command 'bash run.sh --smoke' --full-command 'bash run.sh'")
-python scripts/verify_stack.py --repo <repo> --base <sha> --patches <out_dir>/patches --smoke-command "bash run.sh --smoke" --full-command "bash run.sh"
-
-# run_script("scripts/make_patches.py", "--repo <repo> --base <sha> --output <out_dir>/patches")
-python scripts/make_patches.py --repo <repo> --base <sha> --output <out_dir>/patches
-
-# 输入检查 → 初始化/恢复 SOP 状态；按阶段校验产物
-python scripts/check_task_inputs.py --task end_to_end --mode inference --repo <repo> --entry <entry> --devices <devices> --out-dir <out_dir> --metric e2e_ms --target "<= 800"
-python scripts/sop_state.py init --out-dir <out_dir> --repo <repo> --task end_to_end --mode inference --entry <entry> --devices <devices> --metric e2e_ms --target "<= 800"
-python scripts/sop_state.py resume --out-dir <out_dir>
-python scripts/validate_artifacts.py --out-dir <out_dir> --stage P7.5
-```
+调用示例：`run_script("scripts/env_check.py", "--repo <repo> --json")`；完整 CLI 示例见 [references/cli-and-troubleshooting.md](references/cli-and-troubleshooting.md)。
 
 ## Examples
 
@@ -239,14 +210,7 @@ python scripts/validate_artifacts.py --out-dir <out_dir> --stage P7.5
 
 ## Troubleshooting
 
-| Error / 现象 | Cause | Solution |
-|---|---|---|
-| 只有代码目录没有启动脚本 | 缺少执行入口，无法准确拆解调用链 | 在 P0 暂停并请用户补充启动脚本或完整命令 |
-| `scripts/verify_stack.py` 报 patch 冲突 | 并行候选基于不同基线修改同一文件 | 退回基于当前集成栈重新生成该优化点 patch 后复验 |
-| `make_patches.py` 拒绝脏工作区 | 有未提交源码改动 | 先提交/还原源码，或把 `--output` 放到 `perf_reports/` 之外；不要绕过检查 |
-| `validate_artifacts.py` 报 manifest 不同口径 | baseline/final 的 profiler 配置、rank、warmup、active/denoise steps 或输入规格不一致 | 按 `prof/baseline/manifest.json` 重采 `prof/final/` 后重跑 |
-| `validate_artifacts.py` 报 `failed` 项 | 优化点机制证据缺失且无性能证据 | 回查 patch 命中/环境变量/fallback，必要时回滚并重采 final profile |
-| `sop_state.py` 报 state 校验失败 | state.json 被手工改坏或阶段非法 | 用 `sop_state.py init --force` 重建，或修正到合法阶段后 `resume` |
-| `harvest_experience.py` 报 `rejected` | 所有候选与已有经验重复或证据不足 | 按提示改用 `update_id` 更新，或补齐 `source_run`/`evidence` 后重跑 |
-| `harvest_experience.py` 报缺少候选文件 | 未复盘或跳过了 R5 | 无经验时把 `agent/experience_candidates.json` 写为 `[]`，再运行脚本记录 `no_update`，不得跳过 |
-| 宿主环境不支持多 Agent 工具 | 非 Claude Code 或禁用子代理 | 自动降级为单 Agent 顺序执行并在 `<out_dir>/agent/plan.md` 注明原因 |
+完整排障表见 [references/cli-and-troubleshooting.md](references/cli-and-troubleshooting.md)。高频阻断项：
+- **缺启动脚本/必填输入**：在 P0 暂停并按 `agent/input_request.md` 询问，禁止猜测；
+- **只读锚点被篡改 / patch 冲突 / manifest 不同口径**：硬阻断，恢复锚点或同口径重采/重做 patch，不得绕过；
+- **`harvest_experience.py` 报 `rejected`**：按提示改用 `update_id` 或补齐 `source_run`/`evidence` 后重跑。

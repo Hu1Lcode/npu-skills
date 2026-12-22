@@ -112,11 +112,77 @@ def metrics(reference, candidate):
     return result
 
 
+def evaluate_gate(result, kind, tier, overrides=None):
+    """按改动分级评估精度门禁: lossless / op_approx / algorithmic。"""
+    overrides = overrides or {}
+    checks = []
+    failed = []
+
+    def check_min(name, actual, threshold):
+        passed = actual is not None and actual >= threshold
+        checks.append({"metric": name, "op": ">=", "actual": actual, "threshold": threshold, "passed": passed})
+        if not passed:
+            failed.append(f"{name}={actual} < {threshold}")
+
+    def check_max(name, actual, threshold):
+        passed = actual is not None and actual <= threshold
+        checks.append({"metric": name, "op": "<=", "actual": actual, "threshold": threshold, "passed": passed})
+        if not passed:
+            failed.append(f"{name}={actual} > {threshold}")
+
+    is_media = kind in ("image", "video")
+    if tier == "lossless":
+        if is_media:
+            thr = 0.0 if overrides.get("max_abs") is None else overrides["max_abs"]
+            check_max("max_abs_diff", result["max_abs_diff"], thr)
+        else:
+            thr = 1e-6 if overrides.get("max_abs") is None else overrides["max_abs"]
+            check_max("max_abs_diff", result["max_abs_diff"], thr)
+            if result.get("cosine_defined"):
+                cthr = 0.999999 if overrides.get("cosine") is None else overrides["cosine"]
+                check_min("cosine", result["cosine"], cthr)
+    elif tier == "op_approx":
+        if result.get("cosine_defined"):
+            cthr = 0.999 if overrides.get("cosine") is None else overrides["cosine"]
+            check_min("cosine", result["cosine"], cthr)
+        if is_media:
+            pthr = 35.0 if overrides.get("psnr") is None else overrides["psnr"]
+            check_min("psnr", result["psnr"], pthr)
+            if "ssim" in result:
+                sthr = 0.99 if overrides.get("ssim") is None else overrides["ssim"]
+                check_min("ssim", result["ssim"], sthr)
+        else:
+            rthr = 0.05 if overrides.get("rel_l2") is None else overrides["rel_l2"]
+            check_max("rel_l2", result["rel_l2"], rthr)
+    elif tier == "algorithmic":
+        if is_media:
+            pthr = 28.0 if overrides.get("psnr") is None else overrides["psnr"]
+            check_min("psnr", result["psnr"], pthr)
+            if "ssim" in result:
+                sthr = 0.92 if overrides.get("ssim") is None else overrides["ssim"]
+                check_min("ssim", result["ssim"], sthr)
+        else:
+            if result.get("cosine_defined"):
+                cthr = 0.98 if overrides.get("cosine") is None else overrides["cosine"]
+                check_min("cosine", result["cosine"], cthr)
+    else:
+        raise ValueError(f"非法 gate_tier: {tier!r}")
+
+    return {"tier": tier, "passed": len(failed) == 0, "checks": checks, "failed_checks": failed}
+
+
 def main():
-    parser = argparse.ArgumentParser(description="输出级精度对比")
+    parser = argparse.ArgumentParser(description="输出级精度对比（支持分级门禁）")
     parser.add_argument("reference")
     parser.add_argument("candidate")
     parser.add_argument("--frames", type=int, default=10, help="视频采样帧数")
+    parser.add_argument("--gate-tier", choices=("lossless", "op_approx", "algorithmic"), default=None,
+                        help="分级门禁：lossless / op_approx / algorithmic")
+    parser.add_argument("--cosine-threshold", type=float, default=None)
+    parser.add_argument("--max-abs-threshold", type=float, default=None)
+    parser.add_argument("--psnr-threshold", type=float, default=None)
+    parser.add_argument("--ssim-threshold", type=float, default=None)
+    parser.add_argument("--rel-l2-threshold", type=float, default=None)
     parser.add_argument("--json", default=None)
     args = parser.parse_args()
 
@@ -139,10 +205,28 @@ def main():
     if "ssim" in result:
         print(f"ssim         : {result['ssim']:.6f}")
 
+    exit_code = 0
+    if args.gate_tier:
+        overrides = {
+            "cosine": args.cosine_threshold,
+            "max_abs": args.max_abs_threshold,
+            "psnr": args.psnr_threshold,
+            "ssim": args.ssim_threshold,
+            "rel_l2": args.rel_l2_threshold,
+        }
+        gate = evaluate_gate(result, kind, args.gate_tier, overrides)
+        result["gate"] = gate
+        result["pass"] = gate["passed"]
+        print(f"gate         : {args.gate_tier} -> {'PASS' if gate['passed'] else 'FAIL'}")
+        for msg in gate["failed_checks"]:
+            print(f"  failed     : {msg}")
+        exit_code = 0 if gate["passed"] else 1
+
     if args.json:
         with open(args.json, "w", encoding="utf-8") as handle:
             json.dump(result, handle, ensure_ascii=False, indent=2)
         print(f"[compare_outputs] wrote {args.json}")
+    sys.exit(exit_code)
 
 
 if __name__ == "__main__":

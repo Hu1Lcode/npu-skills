@@ -395,6 +395,78 @@ def state_analysis_scope(out_dir):
     return str(inputs.get("task") or ""), str(inputs.get("analysis_scope") or "both")
 
 
+def check_frozen_files(out_dir, errors, warnings):
+    """校验只读锚点文件 SHA-256，防止评测/计时/参考脚本被篡改。"""
+    import hashlib
+
+    frozen = {}
+    state_file = os.path.join(out_dir, "agent", "state.json")
+    if os.path.exists(state_file):
+        try:
+            with open(state_file, "r", encoding="utf-8") as handle:
+                data = json.load(handle)
+            if isinstance(data, dict) and isinstance(data.get("frozen_files"), dict):
+                frozen = data["frozen_files"]
+        except (OSError, json.JSONDecodeError):
+            pass
+    if not frozen:
+        manifest_file = os.path.join(out_dir, "artifacts", "frozen_files.json")
+        if os.path.exists(manifest_file):
+            try:
+                with open(manifest_file, "r", encoding="utf-8") as handle:
+                    data = json.load(handle)
+                if isinstance(data, dict) and isinstance(data.get("files"), dict):
+                    frozen = data["files"]
+            except (OSError, json.JSONDecodeError) as exc:
+                errors.append(f"artifacts/frozen_files.json 无法解析: {exc}")
+                return
+    if not frozen:
+        warnings.append("未配置只读锚点 frozen_files（建议 P0 使用 sop_state.py freeze 锁定评测/参考/loss 文件）")
+        return
+    for fpath, meta in sorted(frozen.items()):
+        expected = meta.get("sha256") if isinstance(meta, dict) else meta
+        if not os.path.isfile(fpath):
+            errors.append(f"只读锚点文件缺失: {fpath}")
+            continue
+        digest = hashlib.sha256()
+        with open(fpath, "rb") as handle:
+            for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+                digest.update(chunk)
+        actual = digest.hexdigest()
+        if actual != expected:
+            errors.append(f"只读锚点文件被篡改: {fpath} (expected={expected}, actual={actual})")
+
+
+def check_invasive_decision(out_dir, errors, warnings):
+    """校验侵入性优化批准文件 agent/invasive_decision.json（若存在）。"""
+    path = os.path.join(out_dir, "agent", "invasive_decision.json")
+    if not os.path.exists(path):
+        return
+    payload = load_json(path, errors, warnings, "invasive_decision.json")
+    if not isinstance(payload, dict):
+        return
+    require_keys(payload, {"schema_version", "approved_ids", "quality_gates"},
+                 "invasive_decision.json", errors)
+    approved = payload.get("approved_ids")
+    gates = payload.get("quality_gates")
+    if not isinstance(approved, list) or not all(isinstance(x, str) and x.strip() for x in approved):
+        errors.append("invasive_decision.json approved_ids 必须是非空字符串数组（或空数组）")
+        return
+    if not isinstance(gates, dict):
+        errors.append("invasive_decision.json quality_gates 必须是对象")
+        return
+    for item_id in approved:
+        gate = gates.get(item_id)
+        if not isinstance(gate, dict):
+            errors.append(f"invasive_decision.json 已批准项 {item_id!r} 缺少 quality_gates 定义")
+            continue
+        tier = gate.get("gate_tier")
+        if tier not in ("lossless", "op_approx", "algorithmic"):
+            errors.append(f"invasive_decision.json {item_id!r} gate_tier 非法: {tier!r}")
+        if not isinstance(gate.get("metrics"), dict) or not gate.get("metrics"):
+            errors.append(f"invasive_decision.json {item_id!r} metrics 必须为非空对象")
+
+
 def check_stage(out_dir, stage, errors, warnings, repo=None):
     if stage == "R5":
         for relative in ("agent/result_summary.md", "agent/experience_candidates.json",
@@ -491,6 +563,8 @@ def check_stage(out_dir, stage, errors, warnings, repo=None):
                 else:
                     errors.append("缺少文件: artifacts/optimization_analysis.json")
     elif stage == "P5":
+        check_frozen_files(out_dir, errors, warnings)
+        check_invasive_decision(out_dir, errors, warnings)
         _task, scope = state_analysis_scope(out_dir)
         if scope in ("slo", "both"):
             slo_path = os.path.join(out_dir, "artifacts", "slo_feasibility.json")
@@ -519,6 +593,8 @@ def check_stage(out_dir, stage, errors, warnings, repo=None):
         if not os.path.exists(os.path.join(out_dir, "artifacts/env.applied.sh")):
             warnings.append("缺少 artifacts/env.applied.sh（P5 若有环境变量优化点应产出）")
     elif stage == "P7":
+        check_frozen_files(out_dir, errors, warnings)
+        check_invasive_decision(out_dir, errors, warnings)
         require_file(out_dir, "stack_verification.md", errors)
         require_file(out_dir, "patches/stack_verify.json", errors)
         stack = load_json(os.path.join(out_dir, "patches/stack_verify.json"), errors, warnings, "stack_verify.json")
@@ -540,6 +616,7 @@ def check_stage(out_dir, stage, errors, warnings, repo=None):
         else:
             warnings.append("缺少 artifacts/precision/precision_report.json")
     elif stage == "P7.5":
+        check_frozen_files(out_dir, errors, warnings)
         baseline_manifest_path = os.path.join(out_dir, "prof/baseline/manifest.json")
         final_manifest_path = os.path.join(out_dir, "prof/final/manifest.json")
         baseline_manifest = check_manifest(baseline_manifest_path, "baseline", errors)
@@ -560,6 +637,7 @@ def check_stage(out_dir, stage, errors, warnings, repo=None):
         if counts.get("failed"):
             warnings.append(f"optimization_verification.md failed 项数={counts['failed']}（已阻断）")
     elif stage == "P8":
+        check_frozen_files(out_dir, errors, warnings)
         require_file(out_dir, "final_report.md", errors)
         check_report(os.path.join(out_dir, "final_report.md"), errors)
         for relative in ("final_summary.json", "patches/index.json", "patches/all.patch"):

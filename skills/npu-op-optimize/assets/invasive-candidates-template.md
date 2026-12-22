@@ -12,8 +12,26 @@
 | P1 | <优化点名> | <operator / stage / metric> | <X%–Y%（依据）> | 高 / 中 | `file:line` | <人天> | <精度 / 显存 / 兼容性> | <无 / 其他优化点> | <开关 / 恢复原实现> |
 | P2 | | | | | | | | | |
 
+## 二阶段批准执行契约（`agent/invasive_decision.json`）
+
+用户批准某项侵入性优化后，需写入 `<out_dir>/agent/invasive_decision.json`，为每个批准项绑定显式质量门禁（避免被默认 `cosine >= 0.999` 误拒或无门禁放行）与显存配对策略：
+
+```json
+{
+  "schema_version": 1,
+  "approved_ids": ["INV-01"],
+  "quality_gates": {
+    "INV-01": {
+      "gate_tier": "algorithmic",
+      "metrics": {"psnr_min": 28.0, "ssim_min": 0.92},
+      "memory_pairing": "若引发 OOM，先尝试与选择性重计算 / SP / offload 配对"
+    }
+  }
+}
+```
+
 ## 用户决策记录
 
-| 优化点 | 决策（实施 / 不实施） | 决策时间 | 备注 |
-|---|---|---|---|
-| | | | |
+| 优化点 | 决策（实施 / 不实施） | 批准后质量门禁（tier + 指标阈值） | 显存变化与配对策略 | 决策时间 | 备注 |
+|---|---|---|---|---|---|
+| | | | | | |

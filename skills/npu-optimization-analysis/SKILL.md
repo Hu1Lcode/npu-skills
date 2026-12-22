@@ -104,7 +104,7 @@ python <skills_root>/npu-model-tuning/scripts/check_task_inputs.py \
    - `infeasible` / `undetermined`：P5 阻断；向用户说明物理不可达或证据不足，并建议调整 SLO、模型/算法或补充硬件/理论数据，不得擅自开始优化执行。
 5. **P4 实验复核（`analysis_scope=experiment_review` 时）**：
    - 读取 `<out_dir>/artifacts/optimization_analysis.json` 与 `<out_dir>/artifacts/experiment_reports.json`，逐 item 对照 `expected_gain_pct`、`confidence`、`measurement_plan` 与 P5 小报告中的实际收益、抖动、精度结论与 `p6_gate`；
-   - 判定规则：实际收益 ≥ 预期下限且精度与 P6 安全门通过 → `accept`；0 ≤ 实际收益 < 预期下限或 P6 非精度项未通过 → `retry`（可调整方案再测）；实际收益 < 0 或精度失败 → `rollback`；报告缺失、实验被阻塞或方案本身不可行 → `replan`；
+   - 判定规则（由架构师/独立裁判执行，与提案/实施方解耦）：实际收益 ≥ 预期下限且精度与 P6 安全门通过 → `accept`；显著正收益（≥ `--min-accept-gain-pct`）但低于预期下限，且标记 `partial` 或达到 `--max-retries` → `accept`（`partial_accept=true`）；抖动超限、不显著或失败达重试上限（或实验自报 `inconclusive`）→ `inconclusive` / `replan`；实际收益 < 0 或精度失败 → `rollback`；阻塞/方案不可行 → `replan`；
    - 运行 `python scripts/review_experiment_reports.py --out-dir <out_dir>` 生成 `artifacts/experiment_review.json`，按 `assets/experiment-review-template.md` 写 `experiment_review.md`；复核只判定是否达标，不重跑实验、不修改 P5 报告；
    - `accept` 项交回 P5b 做串行叠加；叠加每步重新跑 P2 性能与 P6 安全门，最终以全栈复测为准。
 6. **Summarize（R4 结果摘要，独立调用时必做）**：写 `<out_dir>/agent/result_summary.md`，汇总 SLO 判定、优化点数量与优先级、实验复核结论、经验使用情况、输出件路径与限制。
@@ -117,7 +117,7 @@ python <skills_root>/npu-model-tuning/scripts/check_task_inputs.py \
 | `scripts/compute_slo_bounds.py` | 计算 `T_hw` / `T_emp` 下界并判定 SLO 可行性，输出 `slo_feasibility.json` | `--baseline <json>`, `--profile-dir <dir>`, `--model-info <json>`, `--hardware-spec <json>`（可选）, `--metric <e2e_ms\|s_per_step>`, `--target "<= <值>"`, `--target-value <num>`（可选）, `--unit <ms\|s>`, `--out <json>`, `--analysis-scope <scope>`, `--profile-scope <single_rank\|multi_rank>` |
 | `scripts/check_slo_feasibility.py` | 校验 `slo_feasibility.json` 与 `slo_feasibility.md` 的字段、阈值与判定一致性 | `--out-dir <dir>`, `--json <out>` |
 | `scripts/check_optimization_analysis.py` | 校验 `optimization_analysis.json` 与 `optimization_analysis.md` 的字段、收益区间与证据 | `--out-dir <dir>`, `--json <out>` |
-| `scripts/review_experiment_reports.py` | 按 `optimization_analysis.json` 逐项复核 P5 `experiment_reports.json`，输出 `experiment_review.json` / `experiment_review.md` | `--out-dir <dir>`, `--json <out>` |
+| `scripts/review_experiment_reports.py` | 按 `optimization_analysis.json` 逐项复核 P5 `experiment_reports.json`，输出 `experiment_review.json` / `experiment_review.md`（支持 `inconclusive`、`partial_accept` 与重试上限） | `--out-dir <dir>`, `--json <out>`, `--max-retries <n>`, `--min-accept-gain-pct <pct>` |
 | `<skills_root>/npu-model-tuning/scripts/route_task.py` | Step 0：读取 `input_check.json` 并强制召回任务相关经验 | `--task optimization_analysis`, `--out-dir <dir>`, `--query`, `--force-recall` |
 | `<skills_root>/npu-model-tuning/scripts/harvest_experience.py` | R5：读取经验候选，去重后沉淀并生成 `experience_harvest.json` | `--out-dir <dir>`, `--candidates <json>`, `--store <dir>` |
 

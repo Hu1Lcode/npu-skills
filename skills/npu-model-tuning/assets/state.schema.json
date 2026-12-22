@@ -84,6 +84,29 @@
     },
     "tasks": {"type": "array"},
     "optimizations": {"type": "array"},
-    "cards": {"type": "object"}
+    "cards": {"type": "object"},
+    "frozen_files": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "required": ["sha256"],
+        "properties": {
+          "sha256": {"type": "string"},
+          "size_bytes": {"type": "integer"},
+          "frozen_at": {"type": "string"},
+          "label": {"type": "string"}
+        }
+      }
+    },
+    "iteration": {
+      "type": "object",
+      "properties": {
+        "round": {"type": "integer"},
+        "max_rounds": {"type": "integer"},
+        "stagnation_rounds": {"type": "integer"},
+        "max_stagnation_rounds": {"type": "integer"},
+        "rounds_history": {"type": "array"}
+      }
+    }
   }
 }

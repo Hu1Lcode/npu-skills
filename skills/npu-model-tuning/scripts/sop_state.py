@@ -11,6 +11,7 @@
 state.json 是架构师独占写入的唯一状态源；子 Agent 只读。
 """
 import argparse
+import hashlib
 import json
 import os
 import sys
@@ -72,6 +73,67 @@ def state_path(out_dir):
 
 def plan_path(out_dir):
     return os.path.join(out_dir, "agent", "plan.md")
+
+
+def frozen_manifest_path(out_dir):
+    return os.path.join(out_dir, "artifacts", "frozen_files.json")
+
+
+def _sha256_file(path):
+    digest = hashlib.sha256()
+    with open(path, "rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _resolve_freeze_path(repo, raw_path):
+    if os.path.isabs(raw_path):
+        return os.path.abspath(raw_path)
+    return os.path.abspath(os.path.join(repo, raw_path))
+
+
+def _build_frozen_entry(repo, raw_path, label=""):
+    resolved = _resolve_freeze_path(repo, raw_path)
+    if not os.path.isfile(resolved):
+        raise FileNotFoundError(f"待冻结文件不存在: {resolved}")
+    return resolved, {
+        "sha256": _sha256_file(resolved),
+        "size_bytes": os.path.getsize(resolved),
+        "frozen_at": now(),
+        "label": label or "",
+    }
+
+
+def _write_frozen_manifest(out_dir, frozen_files):
+    os.makedirs(os.path.dirname(frozen_manifest_path(out_dir)), exist_ok=True)
+    payload = {
+        "schema_version": 1,
+        "updated_at": now(),
+        "files": frozen_files,
+    }
+    with open(frozen_manifest_path(out_dir), "w", encoding="utf-8") as handle:
+        json.dump(payload, handle, ensure_ascii=False, indent=2)
+        handle.write("\n")
+
+
+def _verify_frozen_map(frozen_files):
+    modified = []
+    missing = []
+    for path, meta in sorted(frozen_files.items()):
+        expected = meta.get("sha256") if isinstance(meta, dict) else meta
+        if not os.path.isfile(path):
+            missing.append({"path": path, "expected_sha256": expected})
+            continue
+        actual = _sha256_file(path)
+        if actual != expected:
+            modified.append({"path": path, "expected_sha256": expected, "actual_sha256": actual})
+    return {
+        "ok": not modified and not missing,
+        "checked": len(frozen_files),
+        "modified": modified,
+        "missing": missing,
+    }
 
 
 def load_state(out_dir):
@@ -206,7 +268,20 @@ def cmd_init(args):
         "tasks": [],
         "optimizations": [],
         "cards": {"total": [], "leases": []},
+        "frozen_files": {},
+        "iteration": {
+            "round": 1,
+            "max_rounds": args.max_rounds,
+            "stagnation_rounds": 0,
+            "max_stagnation_rounds": args.max_stagnation_rounds,
+            "rounds_history": [],
+        },
     }
+    if args.freeze_file:
+        for raw_path in args.freeze_file:
+            resolved, entry = _build_frozen_entry(repo, raw_path, label="init")
+            state["frozen_files"][resolved] = entry
+        _write_frozen_manifest(args.out_dir, state["frozen_files"])
     with open(plan_path(args.out_dir), "w", encoding="utf-8") as handle:
         handle.write(_plan_markdown(state) + "\n")
     write_state(args.out_dir, state)
@@ -287,6 +362,124 @@ def cmd_resume(args):
     return 0 if not errors else 1
 
 
+def cmd_freeze(args):
+    state = load_state(args.out_dir)
+    errors = validate_state(state)
+    if errors:
+        for error in errors:
+            print(f"[sop_state] state 校验失败：{error}", file=sys.stderr)
+        return 1
+    repo = state.get("repo") or "."
+    frozen = state.setdefault("frozen_files", {})
+    added = []
+    try:
+        for raw_path in args.file:
+            resolved, entry = _build_frozen_entry(repo, raw_path, label=args.label or "")
+            frozen[resolved] = entry
+            added.append({"path": resolved, "sha256": entry["sha256"], "size_bytes": entry["size_bytes"]})
+    except FileNotFoundError as exc:
+        print(f"[sop_state] {exc}", file=sys.stderr)
+        return 1
+    _write_frozen_manifest(args.out_dir, frozen)
+    write_state(args.out_dir, state)
+    print(json.dumps({"ok": True, "frozen_count": len(frozen), "added": added,
+                      "manifest": frozen_manifest_path(args.out_dir)}, ensure_ascii=False, indent=2))
+    return 0
+
+
+def cmd_verify_frozen(args):
+    state = load_state(args.out_dir)
+    frozen = state.get("frozen_files")
+    if not isinstance(frozen, dict) or not frozen:
+        manifest_path = frozen_manifest_path(args.out_dir)
+        if os.path.exists(manifest_path):
+            with open(manifest_path, "r", encoding="utf-8") as handle:
+                frozen = json.load(handle).get("files", {})
+        else:
+            frozen = {}
+    result = _verify_frozen_map(frozen)
+    result["out_dir"] = os.path.abspath(args.out_dir)
+    print(json.dumps(result, ensure_ascii=False, indent=2))
+    return 0 if result["ok"] else 1
+
+
+def cmd_next_round(args):
+    state = load_state(args.out_dir)
+    errors = validate_state(state)
+    if errors:
+        for error in errors:
+            print(f"[sop_state] state 校验失败：{error}", file=sys.stderr)
+        return 1
+    if state["phase"] not in ("P5", "P6", "P7"):
+        print(f"[sop_state] 仅允许在 P5/P6/P7 触发下一轮（当前 {state['phase']}）", file=sys.stderr)
+        return 1
+    iteration = state.setdefault(
+        "iteration",
+        {
+            "round": 1,
+            "max_rounds": 3,
+            "stagnation_rounds": 0,
+            "max_stagnation_rounds": 2,
+            "rounds_history": [],
+        },
+    )
+    current_round = int(iteration.get("round", 1))
+    max_rounds = int(iteration.get("max_rounds", 3))
+    max_stagnation = int(iteration.get("max_stagnation_rounds", 2))
+    stagnation = int(iteration.get("stagnation_rounds", 0))
+
+    history_list = iteration.setdefault("rounds_history", [])
+    history_list.append({
+        "round": current_round,
+        "gain_pct": args.gain_pct,
+        "at": now(),
+        "note": args.note or "",
+    })
+    stagnation = 0 if args.gain_pct >= args.min_round_gain_pct else stagnation + 1
+    iteration["stagnation_rounds"] = stagnation
+
+    if stagnation >= max_stagnation:
+        write_state(args.out_dir, state)
+        print(json.dumps({
+            "ok": True,
+            "action": "stop_stagnated",
+            "round": current_round,
+            "stagnation_rounds": stagnation,
+            "phase": state["phase"],
+        }, ensure_ascii=False, indent=2))
+        return 0
+    if current_round >= max_rounds:
+        write_state(args.out_dir, state)
+        print(json.dumps({
+            "ok": True,
+            "action": "stop_max_rounds",
+            "round": current_round,
+            "stagnation_rounds": stagnation,
+            "phase": state["phase"],
+        }, ensure_ascii=False, indent=2))
+        return 0
+
+    next_r = current_round + 1
+    iteration["round"] = next_r
+    state["phase"] = "P4"
+    state["status"] = "in_progress"
+    state["history"].append({
+        "phase": "P4",
+        "round": next_r,
+        "at": now(),
+        "note": f"Round {next_r}: {args.note or 'bottleneck migration re-profile'}",
+    })
+    write_state(args.out_dir, state)
+    print(json.dumps({
+        "ok": True,
+        "action": "continue",
+        "round": next_r,
+        "stagnation_rounds": stagnation,
+        "phase": "P4",
+    }, ensure_ascii=False, indent=2))
+    return 0
+
+
 def main():
     parser = argparse.ArgumentParser(description="SOP state.json 生命周期管理")
     subparsers = parser.add_subparsers(dest="command", required=True)
@@ -317,6 +510,10 @@ def main():
     init.add_argument("--experience-store", default=None)
     init.add_argument("--branch", default=None)
     init.add_argument("--baseline-commit", default=None)
+    init.add_argument("--freeze-file", action="append", default=None,
+                      help="待冻结只读锚点文件（可重复）")
+    init.add_argument("--max-rounds", type=int, default=3, help="多轮瓶颈迁移最大轮数，默认 3")
+    init.add_argument("--max-stagnation-rounds", type=int, default=2, help="连续停滞停止阈值，默认 2")
     init.add_argument("--force", action="store_true")
 
     advance = subparsers.add_parser("advance", help="推进阶段")
@@ -331,8 +528,30 @@ def main():
     resume = subparsers.add_parser("resume", help="断点恢复提示（JSON）")
     resume.add_argument("--out-dir", required=True)
 
+    freeze = subparsers.add_parser("freeze", help="冻结只读锚点文件 SHA-256")
+    freeze.add_argument("--out-dir", required=True)
+    freeze.add_argument("--file", action="append", required=True, help="待冻结文件（可重复）")
+    freeze.add_argument("--label", default="", help="冻结标签（如 eval/loss/reference）")
+
+    verify_frozen = subparsers.add_parser("verify-frozen", help="校验只读锚点文件 SHA-256")
+    verify_frozen.add_argument("--out-dir", required=True)
+
+    next_round = subparsers.add_parser("next-round", help="记录本轮净收益并决定进入下一轮 P4 或停滞停止")
+    next_round.add_argument("--out-dir", required=True)
+    next_round.add_argument("--gain-pct", type=float, required=True, help="本轮相对上轮端到端净收益%%")
+    next_round.add_argument("--min-round-gain-pct", type=float, default=1.0, help="有效改进阈值%%，默认 1.0")
+    next_round.add_argument("--note", default=None)
+
     args = parser.parse_args()
-    handlers = {"init": cmd_init, "advance": cmd_advance, "status": cmd_status, "resume": cmd_resume}
+    handlers = {
+        "init": cmd_init,
+        "advance": cmd_advance,
+        "status": cmd_status,
+        "resume": cmd_resume,
+        "freeze": cmd_freeze,
+        "verify-frozen": cmd_verify_frozen,
+        "next-round": cmd_next_round,
+    }
     return handlers[args.command](args)
 
 

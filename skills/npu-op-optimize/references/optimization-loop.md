@@ -223,10 +223,12 @@ for each candidate in optimization_analysis.items (warmstart first, then priorit
     write experiment_reports/<id>.md + artifacts/experiment_reports.json (含 p6_gate)
     assert check_cards_after(device) has no residual process
 
-# P4 实验复核（可流式）
+# P4 实验复核（独立裁判，可流式）
+verify_frozen_anchors()  # sop_state.py verify-frozen
 for each report:
-    verdict = P4_review(report, expected_gain_pct, measurement_plan, p6_gate)
-    # accept / retry / rollback / replan
+    # P5a 推荐 L1 快筛 (tier=screen) + AB/BA 配对统计 (baseline_stats.py --control --candidate)
+    verdict = independent_review(report, expected_gain_pct, measurement_plan, p6_gate, max_retries=2)
+    # accept (incl. partial_accept) / retry / rollback / replan / inconclusive
 
 # P5b：串行叠加
 integration = clean_worktree(baseline_commit + warmstart)
@@ -240,6 +242,10 @@ for each accepted in p4_order:
     else:
         revert_last_patch()
         record failure and bisect if needed
+
+# 多轮瓶颈迁移（P5b 结束后）
+decision = sop_state.next_round(round_gain_pct, min_round_gain_pct=1.0)
+# continue -> 回到 P4 基于当前集成栈重剖析；stop_stagnated / stop_max_rounds -> 进入 P7
 
 # P7/P7.5：最终全栈复测与机制复核
 final_profile = collect_and_compare("prof/baseline", "prof/final")  # 同配置、probe 关闭
