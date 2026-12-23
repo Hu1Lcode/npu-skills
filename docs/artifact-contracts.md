@@ -51,7 +51,8 @@
 ├── patches/                         # [SOP P7/P8] 001-*.patch、all.patch、index.json、stack_verify.json
 ├── agent/                           # [SOP] plan.md、state.json；[所有任务] route.json、experience_recall.json、input_check.json、input_request.md、result_summary.md、experience_candidates.json、experience_harvest.json；[SLO marginal] slo_decision.json
 ├── final_summary.json               # [SOP P8] 机器可读汇总（与 final_report.md 数字一致）
-└── final_report.md                  # [SOP P8] 固定 8 节交付报告
+├── final_report.md                  # [SOP P8] 固定 8 节交付报告（prune 前源稿）
+└── final_report.html                # [SOP P8] 离线自包含 HTML 总报告（finalize_deliverables.py 生成）
 ```
 
 ## 2. 子 Skill 衔接矩阵
@@ -248,6 +249,6 @@
 | P7 精度对齐 | `npu-precision-compare` | `<out_dir>/precision_report.md` | PASS/FAIL 结论、cosine/误差/PSNR/SSIM 对比表、异常层逐层排查轨迹 |
 | P7 全栈集成 | `npu-model-tuning` | `<out_dir>/stack_verification.md` | 逐个 patch 应用结果、全栈复测对比表、最终精度与开关关闭回归结论 |
 | P7.5 最终复核 | `npu-model-tuning` + `npu-profiling` | `<out_dir>/final_profiling_analysis.md` + `<out_dir>/optimization_verification.md` | baseline→final 瓶颈迁移、逐优化点生效证据与 `failed`/`time_only` 处置结论 |
-| P8 最终交付 | `npu-model-tuning` | `<out_dir>/final_report.md` + `<out_dir>/final_summary.json` | 固定 8 节正式交付报告、机器可读汇总（数字与报告第 7/8 节一致）与复现/回退指南 |
+| P8 最终交付 | `npu-model-tuning` | `<out_dir>/final_report.html` + `<out_dir>/final_report.md` + `<out_dir>/final_summary.json` | 离线自包含 HTML 总报告（聚合阶段 MD 索引、Roofline v2 下界、4-Expert 摘要与 `prof/final/`）；R5 回收后运行 `finalize_deliverables.py --prune` 仅保留阶段 MD、`final_report.html`、`prof/final/` 与 `patches/`（可加 `--no-keep-patches`），清理其余临时产物 |
 | R4 结果总结 | 总控或独立调用的子 Skill | `<out_dir>/agent/result_summary.md` | 任务与执行范围、R0–R2 门禁状态、经验采用/不采用、关键指标、输出件清单与限制 |
 | R5 经验回收 | 总控或独立调用的子 Skill | `<out_dir>/agent/result_summary.md`（第 6 节）+ `<out_dir>/agent/experience_harvest.json` | 本次执行经验复盘、新增/更新/跳过记录、经验库落盘位置 |

@@ -46,7 +46,7 @@ metadata:
 
 ### Standardized Outputs
 所有产物写入 `<repo>/perf_reports/<YYYYMMDD>/`（`<out_dir>`，绝不写进技能目录）；完整目录与 JSON Schema 见 [docs/artifact-contracts.md](../../docs/artifact-contracts.md)。核心交付：
-- 终局报告与补丁：`final_report.md`（固定 8 节）、`final_summary.json`、`patches/001-*.patch`、`patches/all.patch`、`patches/index.json`、`patches/stack_verify.json`；
+- 终局交付与补丁：`final_report.html`（离线自包含 HTML 总报告）、`final_report.md`、`final_summary.json`、`prof/final/`（最优性能 Profiling）、`patches/`（`finalize_deliverables.py --prune` 可清理中间临时产物）；
 - 统一入口与经验闭环：`agent/route.json`、`agent/input_check.json`、`agent/experience_recall.json`、`agent/result_summary.md`、`agent/experience_candidates.json`、`agent/experience_harvest.json`、`agent/state.json`、`artifacts/frozen_files.json`；
 - 阶段产物：`env_intake_report.md`（P0）、`pipeline_breakdown.md`（P1）、`baseline.json` 与 `baseline_report.md`（P2）、`slo_feasibility.md`（P3）、`profiling_analysis.md` 与 `optimization_analysis.md`（P4）、`experiment_reports/<id>.md` / `optimization_ledger.md` / `invasive_candidates.md`（P5）、`experiment_review.md`（独立复核）、`precision_report.md` 与 `stack_verification.md`（P7）、`final_profiling_analysis.md` 与 `optimization_verification.md`（P7.5）。
 
@@ -171,6 +171,7 @@ metadata:
 | `<skills_root>/npu-profiling/scripts/profile_compare.py` | P7.5 baseline vs final profile 对比（step_trace 占比、Task Type、Top-N 新增/消失 kernel 与算子） | `--baseline <dir>`, `--final <dir>`, `--json <out>`, `--top 20`, `--rank 0` |
 | `scripts/cost_ledger.py` | 全口径 NPU 卡时与 LLM Token 成本账本（含失败/回滚） | `record` / `summary` |
 | `scripts/skill_eval.py` | 经验库 Knowledge On vs. Off 配对净收益评估 | `--on`, `--off`, `--json`, `--markdown` |
+| `scripts/finalize_deliverables.py` | 生成离线 HTML 总报告并按白名单清理临时产物（保留各阶段 MD + HTML + `prof/final/`） | `--out-dir <dir>`, `--prune`, `--dry-run`, `--no-keep-patches` |
 
 调用示例：`run_script("scripts/env_check.py", "--repo <repo> --json")`；完整 CLI 示例见 [references/cli-and-troubleshooting.md](references/cli-and-troubleshooting.md)。
 

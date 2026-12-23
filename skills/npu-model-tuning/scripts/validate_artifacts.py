@@ -716,6 +716,17 @@ def check_stage(out_dir, stage, errors, warnings, repo=None):
                                  "patches/index.json item", errors)
         else:
             errors.append("patches/index.json 必须是数组")
+        html_report = os.path.join(out_dir, "final_report.html")
+        if os.path.exists(html_report):
+            try:
+                with open(html_report, "r", encoding="utf-8") as handle:
+                    html_text = handle.read()
+                if not html_text.strip() or "<html" not in html_text.lower() or "</html>" not in html_text.lower():
+                    errors.append("final_report.html 非有效完整 HTML 文档（缺少 <html>/</html> 或内容为空）")
+            except OSError as exc:
+                errors.append(f"无法读取 final_report.html: {exc}")
+        else:
+            warnings.append("缺少 final_report.html（建议运行 scripts/finalize_deliverables.py --out-dir <out_dir> --prune 生成离线 HTML 总报告并清理临时产物）")
 
 
 def main():
