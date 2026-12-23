@@ -21,7 +21,7 @@
 ## 前序结论
 
 - <3–8 条，必须带证据文件路径>
-- 例：A 的分段基线显示 dit_denoise 占 72.9%（见 `<out_dir>/baseline.json`）
+- 例：P2 分段基线显示 dit_denoise 占 72.9%（见 `<out_dir>/baseline.json`）
 
 ## 输入文件
 

@@ -1,5 +1,8 @@
 # P5 · 训练优化手册：DiT / World Model（Ascend NPU）
 
+> **默认无损门禁（`lossless_only=true`）**：本手册保留量化、DiT/Attention Cache 等有损条目供背景参考，但 `plan_experts.py` 默认会将其自动拦截至 `deferred_lossy_items[]` 不予执行；仅在用户显式批准并传入 `--allow-lossy` 时才允许进入实验队列。
+
+
 本文件是训练场景的**候选池与决策规则**：先按 P4 的 profiling 证据选方向，再按“无侵入优先、侵入性列清单交用户拍板”的原则推进。训练优化与推理优化的最大区别是：**step time 由数据、前反向、优化器和通信共同决定，任何优化都必须以日志里的 `s/step` / 吞吐为权威口径**。
 
 ## 目录

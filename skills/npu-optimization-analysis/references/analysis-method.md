@@ -1,4 +1,4 @@
-# 分析方法：两层下界、SLO 判定与收益区间
+# 分析方法：Roofline v2.0 三层下界、SLO 判定与收益区间
 
 本文件定义 `npu-optimization-analysis` P3 的算法口径。所有中间计算统一使用 **毫秒（ms）**；训练报告展示时再换算为秒。数字必须可回溯到 `baseline.json`、`prof/baseline/` 与 `model_info.json` / `hardware_spec.json`。
 

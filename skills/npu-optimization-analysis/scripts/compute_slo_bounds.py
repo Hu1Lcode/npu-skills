@@ -771,10 +771,10 @@ def build_diagnosis(stage_bounds, kernel_rf, t_hw_lim):
         if b.get("comm", {}).get("share_pct", 0) >= 10.0:
             directions.append("优化计算-通信掩盖或调整 TP×SP 并行拓扑")
         if b.get("cube_compute", {}).get("share_pct", 0) >= 45.0:
-            directions.append("Cube 利用率主导：无侵入空间有限，优先评估 W8A8/FP8 量化、DiT Cache 或稀疏注意力")
+            directions.append("Cube 利用率主导：先检查 16/32 对齐、通算重叠与 npu_prefetch；若仍不足，有损方案（W8A8/FP8 量化、DiT Cache）须经用户批准 --allow-lossy")
     if not directions:
         fallback_map = {
-            "compute": "Cube 计算主导：优先评估量化、DiT Cache 或稀疏注意力",
+            "compute": "Cube 计算主导：先做无损对齐/重叠/预取；有损量化或 DiT Cache 须用户批准 --allow-lossy",
             "vector": "Vector 计算主导：优先融合 RMSNorm/RoPE/激活算子",
             "memory": "HBM 访存主导：优先融合算子与消除冗余 TransData/Cast",
             "comm": "通信主导：优先做计算-通信重叠与并行切分调整",

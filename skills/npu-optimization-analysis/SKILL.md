@@ -22,8 +22,9 @@ metadata:
 
 本技能负责优化执行前的两件分析工作，可单独调用，也可作为 `npu-model-tuning` SOP 的 P3 + P4 阶段：
 
-1. **SLO 可行性分析（P3）**：基于 P2 的权威无打点基线、P2 采集的 `prof/baseline/`、模型理论计算量/访存量与硬件峰值，计算两层下界：
-   - `T_hw`：硬件 Roofline 理论下界（优先 `theoretical_flops_per_step` / `theoretical_bytes_per_step` + 真实峰值；缺失时可用 profiler pipe 利用率估算并标注 `estimated`；两者都缺失时 `undetermined`）；
+1. **SLO 可行性分析（P3）**：基于 P2 的权威无打点基线、P2 采集的 `prof/baseline/`、模型理论计算量/访存量与硬件峰值，先运行 `calibrate_hardware.py` 做硬件实测校准，再计算 **Roofline v2.0 三层下界**：
+   - `T_hw`：理论硬件下界（纯 Roofline 物理极限；缺失时可用 profiler 利用率估算并标注 `estimated`，否则 `undetermined`）；
+   - `T_hw_achievable`：工程可达下界（分段可加并计入 CPU 框架调度开销，`>= T_hw`）；
    - `T_emp`：实测经验下界（`step_trace_time.csv` 的 Computing + Communication；训练按有效 step 取平均，推理取一次完整 pipeline 的总和；推理缺失时可回退 `kernel_details.csv` 设备 kernel 总耗时）。若 profile 总耗时高于无打点基线，脚本按 `baseline/profile_total` 归一以扣除 profiler 采集开销，`raw_value_ms` 保留原始值并记录 `profiler_overhead_pct`。
    然后判断用户 SLO（推理绝对 `e2e_ms`，训练绝对 `s_per_step`）属于 `feasible` / `marginal` / `infeasible` / `undetermined`。
 
@@ -79,7 +80,7 @@ python <skills_root>/npu-model-tuning/scripts/check_task_inputs.py \
 
 ## Instructions
 
-按需阅读：`references/analysis-method.md`（两层下界公式、SLO 判定、收益区间估算）、`references/optimization-points.md`（双源证据模型、类别、收益与排序）、`references/code-optimization-playbook.md`（按阶段的代码逻辑审查清单）。
+按需阅读：`references/analysis-method.md`（Roofline v2.0 三层下界公式、SLO 判定、收益区间估算）、`references/optimization-points.md`（双源证据模型、类别、收益与排序）、`references/code-optimization-playbook.md`（按阶段的代码逻辑审查清单）。
 
 0. **Recall prior experience（Step 0 · 经验召回，强制）**：在任何分析动作之前运行
    `python <skills_root>/npu-model-tuning/scripts/route_task.py --task optimization_analysis --out-dir <out_dir> --query "<模型/阶段/SLO/优化点>"`。

@@ -10,7 +10,7 @@
 │   ├── env_info.json                # [SOP P0] 硬件/CANN/驱动/torch_npu/git 自检
 │   ├── model_info.json              # [SOP P0] 模型类型、结构、参数量、输入规格、理论 FLOPs/bytes（可选）
 │   ├── hardware_spec.json           # [npu-optimization-analysis] 芯片峰值算力/HBM 带宽（可选，用于 T_hw）
-│   ├── slo_feasibility.json         # [npu-optimization-analysis P3] T_emp/T_hw 两层下界与 SLO 判定
+│   ├── slo_feasibility.json         # [npu-optimization-analysis P3] Roofline v2.0 三层下界与 SLO 判定
 │   ├── optimization_analysis.json   # [npu-optimization-analysis P4] 优化点清单（证据/收益区间/置信度）
 │   ├── experiment_reports.json      # [npu-op-optimize P5] 逐项实验报告汇总（执行/性能/精度/P6 安全门/预期符合性）
 │   ├── experiment_review.json       # [npu-optimization-analysis P4] 对 P5 实验报告的复核结论（含 p6_passed）
@@ -37,7 +37,7 @@
 │   ├── baseline/                    # [npu-baseline-benchmark P2] P7.5 对照基线 Profiling（含 manifest.json）
 │   ├── warmstart/                   # 历史兼容（可选）；含早期 warm-start 优化，不能当原始基线
 │   └── final/                       # [npu-profiling P7.5] 最终全栈 Profiling（含 manifest.json）
-├── slo_feasibility.md               # [npu-optimization-analysis P3] SLO 可行性与两层下界报告
+├── slo_feasibility.md               # [npu-optimization-analysis P3] SLO 可行性与 Roofline v2.0 三层下界报告
 ├── profiling_analysis.md            # [npu-profiling] 瓶颈分型、热点算子与优化方向
 ├── optimization_analysis.md         # [npu-optimization-analysis P4] 优化点分析（逐项证据/收益/回退）
 ├── experiment_reports/              # [npu-op-optimize P5] 每项实验一份 <item_id>.md 小报告
@@ -108,7 +108,7 @@
 - `status=completed` 时另需：
   - `execution`：`phase`（`screening`=P5a / `stacking`=P5b）、`device`（`npu_id` 为 >=0 整数、`ascend_rt_visible_devices` 非空、`exclusive` 必须为 `true`）、`worktree`、`cards_before`、`cards_after`（卡门禁证据路径，要求单卡 `process_count == 0`）；
   - `performance`（`metric` 为 `e2e_ms` / `s_per_step`，`baseline_value`、`candidate_value`、`gain_pct`、`jitter_pct`、`jitter_threshold_pct`、`repeat_count`、`significant`；`gain_pct` 在 P5a 即 `standalone_gain`，P5b 为 `stacked_gain`）；
-  - `precision`（`checked`、`metric=cosine`、`threshold`、`passed`；`passed` 必须为 `true` 才能固化）；
+  - `precision`（`checked`、`metric`（`cosine` / `max_abs_diff` / `psnr` / `ssim` / `tiered`）、可选 `gate_tier`（`lossless` / `op_approx` / `algorithmic`）、`threshold`、`passed`；`passed` 必须为 `true` 才能固化）；
   - `p6_gate`：`passed`、`precision_passed`（必须与 `precision.passed` 一致）、`other_impacts`（非空数组，每项含非空 `name`、`detail`、布尔 `passed`，覆盖显存峰值/OOM、AICPU fallback/编译、运行时错误/日志、依赖/回退可用性）、`notes`；`p6_gate.passed` 必须等于“精度通过且其他影响全部通过”，`false` 不得进入 P4 `accept`；
   - `expectation`（`expected_gain_pct` 为 `[下限, 上限]` 或 `null`、`met` 为 `yes` / `no` / `partial` / `not_quantified`、`reason`）。
 - `status=failed` / `blocked` 时必须写 `failure_reason`；`status=inconclusive` 时必须写 `failure_reason`、`notes` 或 `recommendation`，不得静默跳过。
@@ -241,7 +241,7 @@
 | P0 接入建档 | `npu-model-tuning` | `<out_dir>/env_intake_report.md` | 硬件/CANN/torch_npu 环境、卡状态、模型信息、smoke/full 口径、召回经验摘要 |
 | P1 调用链拆解 | `npu-pipeline-analysis` | `<out_dir>/pipeline_breakdown.md` | 启动参数解析、Markdown 模型结构图、模型结构与算子 `file:line` 映射表、Markdown 调用流程图、打点位 |
 | P2 基线拆解 | `npu-baseline-benchmark` | `<out_dir>/baseline_report.md` | 无打点基线（推理 3 次逐次值 / 训练后 10 步逐 step 值）、平均值与抖动校验、Pipeline 各阶段耗时/占比表 |
-| P3 SLO 可行性 | `npu-optimization-analysis` | `<out_dir>/slo_feasibility.md` | SLO 口径、`T_emp` / `T_hw` 两层下界、`feasible` / `marginal` / `infeasible` / `undetermined` 判定与依据 |
+| P3 SLO 可行性 | `npu-optimization-analysis` | `<out_dir>/slo_feasibility.md` | SLO 口径、Roofline v2.0 三层下界（`T_emp` / `T_hw_achievable` / `T_hw`）、`feasible` / `marginal` / `infeasible` / `undetermined` 判定与依据 |
 | P4 Profiling 诊断 | `npu-profiling` | `<out_dir>/profiling_analysis.md` | Computing/Communication/Free 分型、Task Type 占比、Top-N 热点与候选方向（诊断参考，未排序、未定量；默认复用 P2 `prof/baseline/`） |
 | P4 优化点分析 | `npu-optimization-analysis` | `<out_dir>/optimization_analysis.md` | 代码逻辑 + profiling 双轨合并的优化点总表（来源、代码/Profiling 证据、收益区间或待测量、置信度、侵入程度、风险与回退）、`do_not_pursue` 与执行建议 |
 | P5 优化执行（P5a 并行单点 + P5b 串行叠加） | `npu-op-optimize` | `<out_dir>/optimization_ledger.md` + `<out_dir>/experiment_reports/<id>.md` + `artifacts/optimization_candidates.json` | P5a 逐项多 Agent 实验小报告（独占卡证据/性能/精度/抖动/`p6_gate`/预期符合性/建议）；P5b 串行叠加记录（`stacked_gain`/`cumulative_gain`/每步 P6）；逐点实验台账；按预期收益降序的侵入性优化决策清单 |

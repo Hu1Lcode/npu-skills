@@ -2,7 +2,7 @@
 """在临时 worktree 中按顺序应用优化 patch，验证堆叠能干净落地。
 
 这是“集成验证”的机械部分：只验证 patch 可应用性、可选跑一条 smoke/full 命令；
-性能与精度的最终判定仍由 C 的成对测试给出。
+性能与精度的最终判定仍由 P5b/P7 同卡成对测试与精度门禁给出。
 
 用法:
     python verify_stack.py --repo /path/to/model --base <commit> --patches perf_reports/20260101/patches

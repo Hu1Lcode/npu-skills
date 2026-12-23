@@ -23,7 +23,7 @@ metadata:
 - `npu-pipeline-analysis`（P1 调用链、Pipeline 与模型结构拆解，输出单一 MD）
 - `npu-baseline-benchmark`（P2 无打点基线与 Pipeline 分段拆解）
 - `npu-profiling`（P4 Profiling 瓶颈诊断；默认复用 P2 的 `prof/baseline/`）
-- `npu-optimization-analysis`（P3 SLO 可行性与两层性能下界、P4 优化点分析、P4 实验复核；只分析/复核不执行）
+- `npu-optimization-analysis`（P3 硬件校准与 Roofline v2.0 三层下界、P4 优化点分析、P4 独立裁判复核；只分析/复核不执行）
 - `npu-op-optimize`（P5 两阶段优化：P5a 并行单点筛选（每项一个 Agent、一张独占空闲卡、同一冻结基线）、P6 安全红线、P4 实验复核、P5b 串行叠加；含 Warm-start 环境变量组、融合算子、逐项实验小报告与侵入性候选清单）
 - `npu-precision-compare`（P7 输出级精度对比与逐层对齐排查）
 
@@ -85,7 +85,7 @@ metadata:
 
 ## Instructions
 
-默认启用**多 Agent 协作模式**（架构师主控 + 子代理 A/B/C，详见 `references/multi-agent-workflow.md`）；若宿主环境不支持子代理、用户指定单 Agent、或仅执行轻量局部子阶段，则优雅降级为单 Agent 顺序执行并在 `<out_dir>/plan.md` 记录原因。
+默认启用**多 Agent 模式**（主控串行 + P5a 4-Expert 无损并行 + P4 独立裁判，见 `references/multi-agent-workflow.md`）；不支持子代理或轻量任务时降级为单 Agent，并在 `plan.md` 记录原因。
 
 ### 子任务分派（`task != end_to_end`）
 
@@ -126,14 +126,14 @@ metadata:
 2. **P1 调用链拆解** → 委派 `npu-pipeline-analysis`，产出 `<out_dir>/pipeline_breakdown.md`（含 Markdown 模型结构图 + 模型结构与算子 `file:line` 映射 + Markdown 调用流程图）；运行 `scripts/validate_artifacts.py --out-dir <out_dir> --stage P1` 时会把结构校验委托给 `npu-pipeline-analysis/scripts/check_pipeline_breakdown.py`，未通过不得进入 P2。
 3. **P2 无打点基线 + 分段拆解** → 委派 `npu-baseline-benchmark`：先在不打点条件下测权威基线（推理 warmup 1 次 + 3 次取平均并校验抖动 `<= 5%`；训练 1 个 20-step 任务、前 10 步 warmup、后 10 步取平均），写入 `<out_dir>/baseline.json`；再按 `<out_dir>/pipeline_breakdown.md` 的 `Tn` 打点位注入可开关打点，运行打点拆解并写入 `stage_breakdown`（**阶段最小粒度为模型组件维度**：推理拆 `preprocess` / `prompt_encode` / `image_encode`（如有）/ `dit_denoise` / `vae_decode` / `postprocess`；训练一级阶段为 `dataloader` / `forward` / `backward` / `optimizer` / `scheduler` / `zero_grad`（以及被 `s_per_step` 覆盖的可选 `preprocess` / `postprocess` / `save_io`），`forward` 内只拆 `forward.text_encode` / `forward.vae_encode` 或 `forward.vae_decode` / `forward.dit` / `forward.loss` 等模型组件，组件内部不再拆），导出 `<out_dir>/artifacts/probes.patch`（测完还原源码）；并在 P5 Warm-start / 环境变量组之前，按 P7.5 同口径采集 `<out_dir>/prof/baseline/` 与 `<out_dir>/prof/baseline/manifest.json`（`NPU_TUNE_PROBE=0`，同时用于 P3 `T_emp`、P4 分析与 P7.5 最终对照，不作性能数字）。
 4. **P3 SLO 可行性与 P4 Profiling / 优化点分析**
-   - **P3**：委派 `npu-optimization-analysis` 计算 `T_emp`（`step_trace_time.csv` 的 Computing + Communication）与 `T_hw`（Roofline 或 profiler 利用率回退），产出 `<out_dir>/slo_feasibility.md` 与 `<out_dir>/artifacts/slo_feasibility.json`；`infeasible` / `undetermined` 阻断 P5，`marginal` 必须写 `<out_dir>/agent/slo_decision.json` 并经用户批准；
+   - **P3**：委派 `npu-optimization-analysis` 先跑 `calibrate_hardware.py` 校准硬件，再计算 Roofline v2.0 三层下界（`T_emp` / `T_hw_achievable` / `T_hw`），产出 `<out_dir>/slo_feasibility.md` 与 `<out_dir>/artifacts/slo_feasibility.json`；`infeasible` / `undetermined` 阻断 P5，`marginal` 必须写 `<out_dir>/agent/slo_decision.json` 并经用户批准；
    - **P4 profiling**：委派 `npu-profiling` 直接分析 P2 的 `<out_dir>/prof/baseline/`（默认不得重采），产出 `<out_dir>/profiling_analysis.md`；
    - **P4 优化点**：委派 `npu-optimization-analysis` 结合 `repo` 源码、`profiling_analysis.md`、`pipeline_breakdown.md`、`baseline.json` 与 `experience_recall.json`，按代码逻辑 + profiling 双轨合并输出 `<out_dir>/optimization_analysis.md` 与 `<out_dir>/artifacts/optimization_analysis.json`（逐项代码证据/Profiling 证据、收益依据、置信度与回退方式；代码-only 项标 `pending_measurement`）。
 5. **P5 两阶段优化执行（P4 确定点，P5 做实验，P4 复核）** → 委派 `npu-op-optimize`：
-   - **P5a 并行单点筛选**：先完成 Warm-start 接入与环境变量组；再把 `artifacts/optimization_analysis.json` 的 `items[]` 拆成逐项实验队列，每个优化点一个独立 Agent、一个变量、**一张独立空闲 NPU 卡**；开工前用 `scripts/check_cards.py` 确认该卡无其他任务，同一实验的 control/candidate 必须同卡同输入，全部从 Warm-start 后的同一冻结基线出发；
+   - **P5a 并行筛选**：先跑 `plan_experts.py` 与 Layer 0 Warm-start，再按 Wave 1（单卡并行）/ Wave 2（多卡独占）由 `manage_worktree_lease.py` 托管 4-Expert 隔离单变量实验（同卡 AB/BA、冻结基线、`check_cards.py`）；
    - 每项输出 `<out_dir>/experiment_reports/<id>.md` 与 `<out_dir>/artifacts/experiment_reports.json`（性能、精度、抖动、`standalone_gain`、P6 安全门、预期符合性、建议）；每个优化点由 `npu-baseline-benchmark` 同口径测性能、由 `npu-precision-compare` 做精度门禁（`cosine >= 0.999`）；
    - 单点完成后立即执行 **P6 安全红线**（精度、显存/OOM、AICPU fallback、编译、运行时错误、依赖与回退），结果写入 `p6_gate`；P6 不通过的项不得进入 P4 `accept`；
-   - P5a 报告由**架构师/独立裁判**（与提案实施方 B 解耦）调用 `npu-optimization-analysis`（`analysis_scope=experiment_review`）逐项复核，输出 `<out_dir>/experiment_review.md` 与 `<out_dir>/artifacts/experiment_review.json`（`accept`（含 `partial_accept`）/ `retry` / `rollback` / `replan` / `inconclusive`）；
+   - P5a 报告由**架构师/独立裁判**（与 P5a 4-Expert 实施子 Agent 解耦）调用 `npu-optimization-analysis`（`analysis_scope=experiment_review`）逐项复核，输出 `<out_dir>/experiment_review.md` 与 `<out_dir>/artifacts/experiment_review.json`（`accept`（含 `partial_accept`）/ `retry` / `rollback` / `replan` / `inconclusive`）；
    - **P5b 串行叠加**：只有 `accept` 项才允许进入干净集成分支/worktree，按顺序逐个叠加；每叠加一个点复测 P2 全量性能并重跑 P6，记录 `stacked_gain` 与累计收益；失败则回退最后一个 patch，必要时二分定位；每轮叠加结束后运行 `scripts/sop_state.py next-round --out-dir <out_dir> --gain-pct <本轮净收益>`，若仍有显著提升且未达 `max_rounds` 则回到 P4 进行瓶颈迁移重剖析，连续停滞则进入 P7；
    - 穷尽无侵入后输出 `<out_dir>/invasive_candidates.md` 交用户决策。
 6. **P6 安全实施红线（贯穿 P5a/P5b 全程）**

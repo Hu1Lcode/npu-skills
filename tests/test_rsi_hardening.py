@@ -370,3 +370,29 @@ def test_experience_seed_entries_and_no_orphan_files():
             if p.name not in blob:
                 orphans.append(str(p.relative_to(ROOT)))
     assert orphans == [], f"发现未引用孤立文件: {orphans}"
+
+
+def test_no_legacy_architecture_remnants():
+    import re
+    banned = [
+        ("legacy_xiaodi", re.compile(r"小弟")),
+        ("legacy_subagent_abc", re.compile(r"子代理\s*A/B/C")),
+        ("legacy_handoff_abc", re.compile(r"handoff_[ABC]\b")),
+        ("legacy_impl_b", re.compile(r"实施方\s*B")),
+        ("legacy_two_layer_bound", re.compile(r"两层(?:性能)?下界")),
+        ("legacy_jitter_10_default", re.compile(r"jitter_threshold_pct[`'\"]?\s*[:=]?\s*(?:默认\s*)?`?10\b")),
+        ("legacy_jitter_gt_10", re.compile(r"抖动\s*[>≤<=]+\s*10%")),
+    ]
+    targets = [ROOT / "README.md"]
+    for sub in ("skills", "docs"):
+        for p in (ROOT / sub).rglob("*"):
+            if p.is_file() and "__pycache__" not in p.parts and p.suffix in {".md", ".py", ".json"}:
+                targets.append(p)
+    hits = []
+    for p in targets:
+        text = p.read_text(encoding="utf-8")
+        for label, pat in banned:
+            m = pat.search(text)
+            if m:
+                hits.append(f"{label} in {p.relative_to(ROOT)}: {m.group(0)!r}")
+    assert hits == [], "发现残留老版本设计描述:\n" + "\n".join(hits)

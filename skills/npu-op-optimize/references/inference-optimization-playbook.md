@@ -1,5 +1,8 @@
 # P5 · 推理优化手册：DiT / World Model（Ascend NPU）
 
+> **默认无损门禁（`lossless_only=true`）**：本手册保留量化、DiT/Attention Cache 等有损条目供背景参考，但 `plan_experts.py` 默认会将其自动拦截至 `deferred_lossy_items[]` 不予执行；仅在用户显式批准并传入 `--allow-lossy` 时才允许进入实验队列。
+
+
 本文件是 P5 的**候选池与决策规则**：给定 P4 的瓶颈证据，按图索骥挑优化点。来源为社区 `awesome-ascend-skills` 的 inference 系列与 cannbot `model-infer-optimize` 方法论，已按本技能"无侵入优先（环境变量 / 融合算子自动做，其余列清单）"原则重新分级。
 
 cosmos 类 World Model 的推理链路通常也是 `text/condition encoder → world model denoise/transform → decoder`，本手册的阶段顺序同样适用；具体算子与并行 API 以 cosmos-framework 的实际实现为准。
