@@ -4,7 +4,8 @@
 口径（与 docs/artifact-contracts.md 一致）：
   - 推理：1 次 warmup + 3 次测量，3 个 e2e_ms 取平均值作为基线；
   - 训练：1 个 20-step 任务，前 10 步 warmup，后 10 步逐 step 取平均值作为 s/step 基线；
-  - 抖动 = (max - min) / mean * 100%，超过阈值（默认 10%）时基线无效；
+  - 抖动 = (max - min) / mean * 100%，超过阈值（默认 5%）时基线无效；
+  - 同时输出 cv_pct（变异系数 = stdev/mean*100%）与 noise_floor_pct（max(jitter, 2*cv)），供 P4/P5 显著性对照；
   - 配对模式（--control + --candidate）：计算逐对相对收益、95% Student-t 置信区间、
     t 统计量、AB/BA 交替平衡性检查与 verdict_hint（pass / regression / inconclusive）。
 
@@ -20,7 +21,7 @@
         --candidate 94.0 95.0 93.8 94.6 --order AB,BA,AB,BA --label e2e_ms
 
     # 自定义阈值并写 JSON
-    python baseline_stats.py --values 2.64 2.66 2.63 --threshold 10 --json-out stats.json
+    python baseline_stats.py --values 2.64 2.66 2.63 --threshold 5 --json-out stats.json
 
 退出码: 0=有效, 1=无效/输入错误。
 """
@@ -45,7 +46,15 @@ def compute(values, threshold):
     if not values:
         raise ValueError("至少需要 1 个测量值")
     mean = statistics.fmean(values)
-    jitter = ((max(values) - min(values)) / mean * 100.0) if mean else float("inf")
+    stdev = statistics.stdev(values) if len(values) >= 2 else 0.0
+    if mean:
+        jitter = (max(values) - min(values)) / mean * 100.0
+        cv_pct = stdev / mean * 100.0
+        noise_floor_pct = max(jitter, 2.0 * cv_pct)
+    else:
+        jitter = float("inf")
+        cv_pct = float("inf")
+        noise_floor_pct = float("inf")
     return {
         "values": values,
         "count": len(values),
@@ -54,6 +63,8 @@ def compute(values, threshold):
         "min": min(values),
         "max": max(values),
         "jitter_pct": round(jitter, 3),
+        "cv_pct": round(cv_pct, 3),
+        "noise_floor_pct": round(noise_floor_pct, 3),
         "threshold_pct": threshold,
         "valid": jitter <= threshold,
     }
@@ -155,6 +166,8 @@ def compute_paired(
         "t_stat": t_stat,
         "t_crit_95": t_crit,
         "min_gain_pct": min_gain_pct,
+        "baseline_noise_floor_pct": control["noise_floor_pct"],
+        "effective_min_gain_pct": round(max(min_gain_pct, control["noise_floor_pct"]), 3),
         "higher_is_better": bool(higher_is_better),
         "order": order_tokens,
         "alternating_balanced": alternating_balanced,
@@ -220,7 +233,7 @@ def main():
                         help="配对模式指标越大越好（默认耗时类越小越好）")
     parser.add_argument("--label", default="metric", help="指标名，默认 metric")
     parser.add_argument("--unit", default="", help="单位（可选）")
-    parser.add_argument("--threshold", type=float, default=10.0, help="抖动阈值%%，默认 10")
+    parser.add_argument("--threshold", type=float, default=5.0, help="抖动阈值%%，默认 5")
     parser.add_argument("--json-out", default=None, help="结果写入 JSON 文件")
     args = parser.parse_args()
 

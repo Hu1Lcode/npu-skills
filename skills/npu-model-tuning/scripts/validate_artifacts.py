@@ -152,7 +152,7 @@ def check_baseline(payload, errors, warnings):
                 warnings.append(
                     f"baseline.mean_ms={mean} 与 3 次 e2e_ms 平均值 {expected:.3f} 差异超过 1%"
                 )
-            threshold = protocol.get("jitter_threshold_pct", 10)
+            threshold = protocol.get("jitter_threshold_pct", 5)
             jitter = (max(values) - min(values)) / expected * 100.0 if expected else float("inf")
             if jitter > threshold:
                 warnings.append(

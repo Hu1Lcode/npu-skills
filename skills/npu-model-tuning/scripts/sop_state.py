@@ -45,7 +45,7 @@ STATE_REQUIRED = {
 }
 DEFAULT_PROTOCOL = {
     "baseline_runs": 3,
-    "jitter_threshold_pct": 10,
+    "jitter_threshold_pct": 5,
     "inference": {
         "screen": {"warmup": "1 run", "denoise_steps": 5, "probe_enabled": False},
         "baseline": {"warmup_runs": 1, "measured_runs": 3, "denoise_steps": "launch script",
@@ -496,7 +496,7 @@ def main():
     init.add_argument("--precision", default="cosine>=0.999")
     init.add_argument("--precision-threshold", type=float, default=0.999)
     init.add_argument("--baseline-runs", type=int, default=3)
-    init.add_argument("--jitter-threshold-pct", type=float, default=10)
+    init.add_argument("--jitter-threshold-pct", type=float, default=5)
     init.add_argument("--entry", default=None)
     init.add_argument("--devices", default=None)
     init.add_argument("--profile-dir", default=None)

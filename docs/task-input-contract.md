@@ -84,7 +84,7 @@
 | `analysis_scope` | string | `both` | 仅 `optimization_analysis` 使用：`slo` / `optimization_points` / `both` / `experiment_review` |
 | `precision_threshold` | number | `0.999` | 默认 cosine 红线；用户可覆盖 |
 | `baseline_runs` | integer | `3` | 基线独立轮数；默认值来自统一协议 |
-| `jitter_threshold_pct` | number | `10` | 基线抖动阈值（百分比）；默认值来自统一协议 |
+| `jitter_threshold_pct` | number | `5` | 基线抖动阈值（百分比）；默认值来自统一协议 |
 
 各任务的 L3 要求：
 
@@ -113,7 +113,7 @@
 - 用户补齐后，必须重新运行输入检查，不能只在对话里确认后继续。
 - `mode` 未提供时，允许先分析启动脚本/入口代码，输出 `mode_suggestion`、`mode_evidence`、`mode_confidence`；但该建议**不是最终输入**，必须发给用户确认 `inference` 或 `training`。
 - `out_dir` 未提供时，可以给出默认建议 `<repo>/perf_reports/<YYYYMMDD>/`；必须经用户确认后才能作为正式 `out_dir`。
-- 标准默认值（`precision_threshold=0.999`、`baseline_runs=3`、`jitter_threshold_pct=10`、`allow_invasive=false`、`analysis_scope=both`）属于**已定义的契约值**，可直接采用并记录到 `defaults_applied`；`metric`、`target` 没有默认值。
+- 标准默认值（`precision_threshold=0.999`、`baseline_runs=3`、`jitter_threshold_pct=5`、`allow_invasive=false`、`analysis_scope=both`）属于**已定义的契约值**，可直接采用并记录到 `defaults_applied`；`metric`、`target` 没有默认值。
 - `target` 必须是绝对时间目标并使用 `<=`；用户给 `>= 1.20x` 这类相对加速比时必须请用户改填绝对时间值，加速比只能在报告中派生。
 
 ## 4. 共享输入检查器
@@ -151,7 +151,7 @@ python skills/npu-model-tuning/scripts/check_task_inputs.py \
     {"field": "mode", "layer": "L1", "reason": "必填输入缺失", "suggestion": "可运行 scan_pipeline.py 分析启动脚本后确认"}
   ],
   "questions": ["请确认运行模式：inference 还是 training？"],
-  "defaults_applied": {"precision_threshold": 0.999, "baseline_runs": 3, "jitter_threshold_pct": 10, "allow_invasive": false, "analysis_scope": "both"},
+  "defaults_applied": {"precision_threshold": 0.999, "baseline_runs": 3, "jitter_threshold_pct": 5, "allow_invasive": false, "analysis_scope": "both"},
   "errors": ["缺少 1 项必需输入"],
   "generated_at": "2026-12-01T00:00:00+00:00"
 }
@@ -190,7 +190,7 @@ python skills/npu-model-tuning/scripts/sop_state.py init \
   "analysis_scope": "both",
   "precision_threshold": 0.999,
   "baseline_runs": 3,
-  "jitter_threshold_pct": 10,
+  "jitter_threshold_pct": 5,
   "change_scope": "models/, pipelines/",
   "forbidden_techniques": ["修改模型结构"],
   "time_budget": "2d",

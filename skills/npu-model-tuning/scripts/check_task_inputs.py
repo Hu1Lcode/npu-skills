@@ -34,7 +34,7 @@ ANALYSIS_SCOPES = ("slo", "optimization_points", "both", "experiment_review")
 DEFAULTS = {
     "precision_threshold": 0.999,
     "baseline_runs": 3,
-    "jitter_threshold_pct": 10,
+    "jitter_threshold_pct": 5,
     "allow_invasive": False,
     "analysis_scope": "both",
 }

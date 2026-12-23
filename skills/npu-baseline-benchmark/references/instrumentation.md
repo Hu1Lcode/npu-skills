@@ -30,7 +30,7 @@ E2E 计时边界必须写清楚：是否包含模型加载、输入读取、toke
 jitter_pct = (max(e2e_ms) - min(e2e_ms)) / mean(e2e_ms) × 100%
 ```
 
-- 默认阈值 `10%`（可通过输入 `jitter_threshold_pct` 调整）。
+- 默认阈值 `5%`（并输出 `cv_pct` 与 `noise_floor_pct` 噪声地板）（可通过输入 `jitter_threshold_pct` 调整）。
 - `jitter_pct <= 阈值`：`baseline.valid = true`，可作为基线。
 - `jitter_pct > 阈值`：`baseline.valid = false`，报告中必须明确写“**该性能不能作为基线**”。先排查抢卡、降频/温度、首次编译、输入不一致、缓存状态，再重新采集；不得拿无效基线进入优化对比。
 - 3 次必须连续、同机同卡同配置完成，不能跨时段拼接。
@@ -47,7 +47,7 @@ jitter_pct = (max(e2e_ms) - min(e2e_ms)) / mean(e2e_ms) × 100%
     "warmup_runs": 1,
     "measured_runs": 3,
     "denoise_steps": 10,
-    "jitter_threshold_pct": 10,
+    "jitter_threshold_pct": 5,
     "probe_enabled": false
   },
   "runs": [
@@ -61,7 +61,7 @@ jitter_pct = (max(e2e_ms) - min(e2e_ms)) / mean(e2e_ms) × 100%
     "min_ms": 1228.7,
     "max_ms": 1240.2,
     "jitter_pct": 0.93,
-    "jitter_threshold_pct": 10,
+    "jitter_threshold_pct": 5,
     "valid": true
   },
   "stage_breakdown": {
@@ -106,7 +106,7 @@ jitter_pct = (max(e2e_ms) - min(e2e_ms)) / mean(e2e_ms) × 100%
     "total_steps": 20,
     "warmup_steps": 10,
     "measure_steps": 10,
-    "jitter_threshold_pct": 10,
+    "jitter_threshold_pct": 5,
     "probe_enabled": false
   },
   "step_times": [
@@ -127,7 +127,7 @@ jitter_pct = (max(e2e_ms) - min(e2e_ms)) / mean(e2e_ms) × 100%
     "min_s_per_step": 2.628,
     "max_s_per_step": 2.652,
     "jitter_pct": 0.91,
-    "jitter_threshold_pct": 10,
+    "jitter_threshold_pct": 5,
     "valid": true
   },
   "stage_breakdown": {

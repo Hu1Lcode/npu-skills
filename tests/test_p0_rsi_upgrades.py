@@ -303,3 +303,37 @@ def test_sop_state_next_round_lifecycle(tmp_path: Path):
     r3 = run_script(SOP_STATE, "next-round", "--out-dir", str(out_dir), "--gain-pct", "0.1")
     d3 = json.loads(r3.stdout)
     assert d3["action"] == "stop_stagnated" and d3["stagnation_rounds"] == 2
+
+
+def test_baseline_stats_default_5pct_and_noise_metrics():
+    # 6% jitter should fail under new default 5% threshold
+    bad = run_script(BASELINE_STATS, "--values", "97.0", "100.0", "103.0", "--label", "e2e_ms")
+    assert bad.returncode == 1
+    bad_data = json.loads(bad.stdout)
+    assert bad_data["threshold_pct"] == 5.0
+    assert bad_data["valid"] is False
+    assert bad_data["jitter_pct"] == 6.0
+    assert bad_data["cv_pct"] == 3.0
+    assert bad_data["noise_floor_pct"] == 6.0
+
+    # 2% jitter should pass and expose cv_pct / noise_floor_pct
+    ok = run_script(BASELINE_STATS, "--values", "99.0", "100.0", "101.0", "--label", "e2e_ms")
+    assert ok.returncode == 0
+    ok_data = json.loads(ok.stdout)
+    assert ok_data["threshold_pct"] == 5.0
+    assert ok_data["valid"] is True
+    assert ok_data["cv_pct"] == 1.0
+    assert ok_data["noise_floor_pct"] == 2.0
+
+    # Paired mode exposes baseline_noise_floor_pct and effective_min_gain_pct
+    paired = run_script(
+        BASELINE_STATS,
+        "--control", "100.0", "101.0", "99.0", "100.0",
+        "--candidate", "92.0", "93.0", "91.0", "92.0",
+        "--order", "AB,BA,AB,BA",
+    )
+    assert paired.returncode == 0
+    p_data = json.loads(paired.stdout)
+    assert "baseline_noise_floor_pct" in p_data
+    assert "effective_min_gain_pct" in p_data
+    assert p_data["effective_min_gain_pct"] >= p_data["min_gain_pct"]

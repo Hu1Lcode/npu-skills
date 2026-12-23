@@ -16,7 +16,7 @@
   "analysis_scope": "both",
   "precision_threshold": 0.999,
   "baseline_runs": 3,
-  "jitter_threshold_pct": 10,
+  "jitter_threshold_pct": 5,
   "change_scope": "",
   "forbidden_techniques": [],
   "time_budget": "",

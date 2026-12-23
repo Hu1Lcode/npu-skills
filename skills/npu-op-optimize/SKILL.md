@@ -77,7 +77,7 @@ P5 采用**两阶段验证**：
    - 按 `optimization_analysis.json` 的 `priority_rank` 为每个 `items[]` 建立独立实验；`warmstart=true` 的环境变量组作为 P5 前置基础项先成组实验，不参与后续 `priority_rank` 排队，融合算子逐个替换；
    - 每个实验 Agent 使用独立 worktree/代码副本、独立日志目录与独立 `ASCEND_OPP_CACHE`，禁止多个优化点混在同一轮；P5a 所有实验都从 **Warm-start 后的同一冻结基线** 出发；
    - 每个实验开工前运行 `npu-model-tuning/scripts/check_cards.py --devices <卡号> --json <out_dir>/artifacts/tests/<item_id>/cards_before.json`，退出码必须为 0，确认该卡 `process_count == 0` 且无其他任务；测试结束后再采 `cards_after.json`，确认无残留；
-   - 为每个实验写入 `experiment_spec`：改动点 `file:line`、patch、命令、独占卡号、性能协议（推理 1 warmup + 3 次测量；训练 20 step 前 10 warmup 后 10 步）、重复次数、抖动阈值（默认 10%）、精度阈值（默认 `cosine >= 0.999`）、P6 检查项、回退方式。
+   - 为每个实验写入 `experiment_spec`：改动点 `file:line`、patch、命令、独占卡号、性能协议（推理 1 warmup + 3 次测量；训练 20 step 前 10 warmup 后 10 步）、重复次数、抖动阈值（默认 5%）、精度阈值（默认 `cosine >= 0.999`）、P6 检查项、回退方式。
 4. **执行 P5a 并行单点实验并立即做 P6 安全红线**：
    - 每个实验按 `experiment_spec` 实施可开关、可回退的改动，先 `python -m py_compile` 校验；
    - 同一实验的 control 与 candidate 必须使用同一张卡、同一输入/seed、同一环境，按 P2 同口径成对测量；不同实验才允许并行，且各自独占不同卡；

@@ -20,7 +20,7 @@ metadata:
 分两步建立可信的性能零点：
 
 1. **无打点基线（权威数字）**：先不插入任何分段打点，按原始启动方式测量当前性能。
-   - **推理**：warmup 1 次，随后连续推理 3 次；把 3 次完整推理耗时全部列出，取**平均值**作为基线。3 次抖动（`(max - min) / mean × 100%`，默认阈值 `10%`）超限时明确判定“该性能不能作为基线”，排查后重测。
+   - **推理**：warmup 1 次，随后连续推理 3 次；把 3 次完整推理耗时全部列出，取**平均值**作为基线。3 次抖动（`(max - min) / mean × 100%`，默认阈值 `5%`）超限时明确判定“该性能不能作为基线”，排查后重测。
    - **训练**：运行 1 个 **20-step** 训练任务，前 **10 step** 作为 warmup，后 **10 step** 逐 step 列出耗时，取**平均值**作为单步（`s/step`）性能基线。
 2. **打点拆解（解释性数据）**：在 `pipeline_breakdown.md` 拆出的调用链与 `T1`/`T2`… 打点位上注入可开关同步计时器，对基线性能做阶段拆解，**重点覆盖 pipeline 各阶段**。阶段最小粒度为**模型组件维度**：推理为 `preprocess` / `prompt_encode`（text encoder）/ `image_encode`（如有）/ `dit_denoise`（DiT）/ `vae_decode`（VAE）/ `postprocess`；训练为 `dataloader` / `forward` / `backward` / `optimizer` / `scheduler` / `zero_grad`，若 `preprocess` / `postprocess` / `save_io` 在 step 内且被 `s_per_step` 覆盖则作为可选一级阶段单列，`forward` 内拆到 text_encode / VAE / DiT / loss 等组件级。**不再向组件内部（DiT 的 attention / FFN / block、VAE 内部层）继续拆**。打点会引入同步开销，阶段拆解只用于解释基线构成，不能替代无打点基线数字。
 
@@ -77,7 +77,7 @@ metadata:
    - 推理平均值 = 3 次 E2E 的算术平均；训练平均值 = 后 10 step 耗时的算术平均（换算为 `s/step`）。
 3. **Validate jitter（抖动有效性校验）**：运行
    `python scripts/baseline_stats.py --baseline <out_dir>/baseline.json --json-out <out_dir>/artifacts/baseline_stats.json`。
-   推理抖动 `(max - min) / mean × 100% <= 10%` 才有效；超限时必须在报告与结论中明确写出“**该性能不能作为基线**”，排查抢卡、降频、冷启动、数据缓存与随机性后重测，不得进入优化对比。训练同时记录后 10 步的抖动作为稳定性参考。
+   推理抖动 `(max - min) / mean × 100% <= 5%` 才有效（同时输出 `cv_pct` 与 `noise_floor_pct` 供 P4/P5 显著性对照）；超限时必须在报告与结论中明确写出“**该性能不能作为基线**”，排查抢卡、降频、冷启动、数据缓存与随机性后重测，不得进入优化对比。训练同时记录后 10 步的抖动作为稳定性参考。
 4. **Instrument and decompose（按调用链打点拆解）**：
    - 读取 `<out_dir>/pipeline_breakdown.md` 的阶段表与 `T1`/`T2`… 打点位；按 `references/instrumentation.md` 用 `scripts/stage_timer.py` 的 `StageTimer` 注入可开关打点，打点改动单独导出为 `<out_dir>/artifacts/probes.patch`，默认关闭；
    - 在**与无打点基线完全相同的配置**下以 `NPU_TUNE_PROBE=1` 运行一轮（推理可为 1 次完整流程；训练为 20 step、后 10 step 统计），产出 `<out_dir>/artifacts/stages.instrumented.json`；
@@ -95,7 +95,7 @@ metadata:
 |---|---|---|
 | `scripts/check_cards.py` | 测试前检查目标 NPU 卡是否空闲（进程表 + 利用率） | `--devices <ids>`, `--wait <sec>`, `--json <out>` |
 | `scripts/stage_timer.py` | 可开关同步分段计时器（`NPU_TUNE_PROBE=1` 启用），仅用于打点拆解阶段 | Python 模块导入 `StageTimer`，或直接执行自检 |
-| `scripts/baseline_stats.py` | 读取无打点基线，计算平均值与抖动并返回门禁退出码 | `--baseline <json>` 或 `--values <v...>`, `--threshold 10`, `--json-out <out>` |
+| `scripts/baseline_stats.py` | 读取无打点基线，计算平均值与抖动并返回门禁退出码 | `--baseline <json>` 或 `--values <v...>`, `--threshold 5`, `--json-out <out>` |
 | `<skills_root>/npu-model-tuning/scripts/route_task.py` | Step 0：读取 `input_check.json` 并强制召回任务相关经验 | `--task baseline_benchmark`, `--out-dir <dir>`, `--query`, `--force-recall` |
 | `<skills_root>/npu-model-tuning/scripts/harvest_experience.py` | R5：读取经验候选，去重后沉淀并生成 `experience_harvest.json` | `--out-dir <dir>`, `--candidates <json>`, `--store <dir>` |
 
@@ -116,7 +116,7 @@ python scripts/baseline_stats.py --baseline <out_dir>/baseline.json --json-out <
 1. check_cards.py --devices 0
 2. 不应用 probes：先跑 1 次 warmup，再连续跑 3 次完整推理，记录 3 个 e2e_ms
 3. 填写 <out_dir>/baseline.json（protocol.probe_enabled=false，runs 3 项）
-4. baseline_stats.py --baseline <out_dir>/baseline.json：平均值与抖动 ≤ 10% 才算有效
+4. baseline_stats.py --baseline <out_dir>/baseline.json：平均值与抖动 ≤ 5% 才算有效
 5. 应用 artifacts/probes.patch，NPU_TUNE_PROBE=1 再跑 1 次，按 pipeline_breakdown.md 的 Tn 采集各阶段
 6. 将 stage_breakdown 写入 baseline.json，生成 baseline_report.md，还原源码
 ```
@@ -145,7 +145,7 @@ python scripts/baseline_stats.py --baseline <out_dir>/baseline.json --json-out <
 
 | Error / 现象 | Cause | Solution |
 |---|---|---|
-| 3 次推理抖动 > 10%，`baseline_stats.py` 退出码为 1 | 其他进程抢卡、首次编译冷启动、电源降频或输入不一致 | 用 `check_cards.py` 排查；确认 warmup 已单独执行且 3 次配置一致后重测；仍超限则明确该结果不能作为基线 |
+| 3 次推理抖动 > 5%，`baseline_stats.py` 退出码为 1 | 其他进程抢卡、首次编译冷启动、电源降频或输入不一致 | 用 `check_cards.py` 排查；确认 warmup 已单独执行且 3 次配置一致后重测；仍超限则明确该结果不能作为基线 |
 | 训练拿不到后 10 步逐 step 时间 | 启动脚本只打印总耗时或未开 step 日志 | 使用训练框架自带 `s/step` / `iter_time` 日志；没有日志时用外层 step 计时，不要在基线阶段逐阶段同步打点 |
 | 各阶段耗时之和明显大于无打点 E2E | 打点同步打断异步流水，属于测量开销 | 以无打点 E2E 平均值为权威基线；阶段拆解只用于占比与瓶颈解释，并在报告注明 |
 | `check_cards.py` 报卡被占用但 HBM 很低 | 卡上有常驻进程或上下文占用 | 等待释放或切换至完全空闲的逻辑卡号 |

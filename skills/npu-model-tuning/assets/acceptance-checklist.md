@@ -31,7 +31,7 @@
 ## P0–P2
 
 - [ ] `env_info.json` 与 `model_info.json` 字段齐全；缺失项写 `unknown`。
-- [ ] `baseline.json` 为无打点基线：推理 1 次 warmup + 3 次测量取平均且抖动 ≤ 10%；训练 20 step（前 10 warmup）后 10 步取平均；`stage_breakdown` 为单独打点拆解，阶段粒度到模型组件维度（推理 `preprocess` / `prompt_encode` / `image_encode`（如有）/ `dit_denoise` / `vae_decode` / `postprocess`；训练 `dataloader` / `forward` / `backward` / `optimizer` / `scheduler` / `zero_grad`，且 `forward` 含 `forward.text_encode` / `forward.vae_encode`（或 `forward.vae_decode`）/ `forward.dit` / `forward.loss` 等模型组件子阶段），不得拆到组件内部。
+- [ ] `baseline.json` 为无打点基线：推理 1 次 warmup + 3 次测量取平均且抖动 ≤ 5%；训练 20 step（前 10 warmup）后 10 步取平均；`stage_breakdown` 为单独打点拆解，阶段粒度到模型组件维度（推理 `preprocess` / `prompt_encode` / `image_encode`（如有）/ `dit_denoise` / `vae_decode` / `postprocess`；训练 `dataloader` / `forward` / `backward` / `optimizer` / `scheduler` / `zero_grad`，且 `forward` 含 `forward.text_encode` / `forward.vae_encode`（或 `forward.vae_decode`）/ `forward.dit` / `forward.loss` 等模型组件子阶段），不得拆到组件内部。
 - [ ] `prof/baseline/manifest.json` 的 profiler 配置、rank、warmup、active/denoise steps、输入规格已记录。
 - [ ] `probes.patch` 可开关，测试后源码已还原。
 

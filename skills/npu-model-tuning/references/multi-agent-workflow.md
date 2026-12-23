@@ -149,7 +149,7 @@ agent/
   "goal": {"mode": "inference", "metric": "e2e_ms", "target": "<= 800", "precision": "cosine>=0.999"},
   "protocol": {
     "baseline_runs": 3,
-    "jitter_threshold_pct": 10,
+    "jitter_threshold_pct": 5,
     "inference": {
       "screen": {"warmup": "1 run", "denoise_steps": 5, "probe_enabled": false},
       "baseline": {"warmup_runs": 1, "measured_runs": 3, "denoise_steps": "launch script", "probe_enabled": false},
@@ -180,7 +180,7 @@ agent/
     "target": "<= 800",
     "precision_threshold": 0.999,
     "baseline_runs": 3,
-    "jitter_threshold_pct": 10,
+    "jitter_threshold_pct": 5,
     "change_scope": "models/, pipelines/",
     "forbidden_techniques": [],
     "time_budget": "2d",
@@ -250,7 +250,7 @@ agent/
 
 **任务**
 1. 先读 `references/pipeline-analysis.md`、`references/instrumentation.md`，再读 `agent/experience_recall.json` 中的 `code-reading` 经验，带着这些假设追调用链，并在 handoff 里记录哪些经验有用/不适用。然后从启动脚本追到真实执行路径：先定位 pipeline 类/函数及其 `__call__`/`forward`/`train_step`，再找 pipeline 对每个模型组件（text_encoder / DiT / VAE / 条件编码器）的调用点，最后进入模型定义记录类/forward/关键算子位置。产出 `pipeline_breakdown.md`：调用链表 + **模型结构图 + 模型结构与调用映射表** + Markdown 调用流程图（标注 T1/T2… 打点位置）。
-2. **先跑无打点基线**：推理执行 1 次 warmup 后连续跑 3 次完整流程，`baseline.json` 的 `runs[]` 记录 3 个 `e2e_ms`，取平均值作为基线；抖动 `(max-min)/mean ≤ 10%` 才有效，否则明确“该性能不能作为基线”并重测。训练跑 1 个 20-step 任务，前 10 步 warmup，`step_times[]` 记录后 10 步逐 step 耗时，取平均值作为 `s_per_step` 基线。基线阶段 `protocol.probe_enabled=false`，禁止启用 `StageTimer`。
+2. **先跑无打点基线**：推理执行 1 次 warmup 后连续跑 3 次完整流程，`baseline.json` 的 `runs[]` 记录 3 个 `e2e_ms`，取平均值作为基线；抖动 `(max-min)/mean ≤ 5%` 才有效，否则明确“该性能不能作为基线”并重测。训练跑 1 个 20-step 任务，前 10 步 warmup，`step_times[]` 记录后 10 步逐 step 耗时，取平均值作为 `s_per_step` 基线。基线阶段 `protocol.probe_enabled=false`，禁止启用 `StageTimer`。
 3. 设计打点方案：按 `pipeline_breakdown.md` 的 `Tn` 打点位，**最小粒度为模型组件维度**——扩散模型覆盖 `preprocess` / `prompt_encode` / `image_encode`（如有）/ `dit_denoise` 总时间 / `dit_step` 单步（5 步预热后）/ `vae_decode` / `postprocess`；训练覆盖单步内一级 `dataloader` / `forward` / `backward` / `optimizer` / `scheduler` / `zero_grad`，并且 **`forward` 必须拆出 `forward.text_encode` / `forward.vae_encode`（或 `forward.vae_decode`）/ `forward.dit` / `forward.loss` 等模型组件子阶段**（这些组件是训练侧主要优化点，不能只报 `forward` 总数；独立的音频/视觉等条件编码器按模型组件继续列出，组件内部不再拆）。生成 `artifacts/probes.patch`（打点代码只在 patch 里，默认关闭）。
 4. **再跑打点拆解**：在相同配置下以 `NPU_TUNE_PROBE=1` 运行一轮，阶段均值/占比写入 `baseline.json` 的 `stage_breakdown`；阶段总和不等于无打点 E2E 属正常，报告中说明。用 `scripts/baseline_stats.py` 校验无打点基线的平均值与抖动并留档。
 5. **P2 基线 profile**：在 P5 Warm-start / 环境变量组之前，按 P7.5 同口径采集 `prof/baseline/`（`NPU_TUNE_PROBE=0`，Level1 + PipeUtilization，主 rank，同 warmup/active 步数与输入），写 `manifest.json`。该快照同时供 P3 `T_emp`、P4 分析与 P7.5 最终对照使用，是唯一标准采集点，不作为性能数字。
@@ -294,11 +294,11 @@ agent/
        "command": "bash run.sh ...",
        "protocol": {
          "screen": "P2/P7 筛选口径（推理 warmup 1 轮 / 5-step；训练 warmup 20 / 10-step）",
-         "baseline": "无打点：推理 1 次 warmup + 3 次测量取平均、E2E 抖动≤10%；训练 20 step（前 10 warmup）后 10 步取平均；打点拆解另跑",
+         "baseline": "无打点：推理 1 次 warmup + 3 次测量取平均、E2E 抖动≤5%；训练 20 step（前 10 warmup）后 10 步取平均；打点拆解另跑",
          "final": "与基线同一步数的完整 pipeline / 原始启动脚本；训练完整任务"
        },
        "repeats": 3,
-       "jitter_threshold_pct": 10,
+       "jitter_threshold_pct": 5,
        "precision_threshold": {"cosine": 0.999}
      }
    }
@@ -325,7 +325,7 @@ agent/
    - control：P5a 为 Warm-start 后冻结基线（不含本候选）；P5b 为当前已集成栈（不含本点）
    - candidate：control + 本候选 patch
    - **强制使用 AB/BA 交替配对块**（如 `AB,BA` 或 `AB,BA,AB,BA`），并用 `baseline_stats.py --control ... --candidate ... --order AB,BA,...` 自动计算 95% Student-t 置信区间与 `significant`；未通过显著性且达重试上限时标记 `inconclusive`。
-3. 性能：按 `references/instrumentation.md` 口径——先测无打点基线：推理 1 次 warmup + 3 次完整测量，报 3 次原始值、平均值与抖动（要求 ≤ 10%）；训练 20 step（前 10 warmup）后 10 步逐 step 值、平均值与抖动。打点拆解只用于阶段占比，不得替代无打点基线；定稿复测必须与基线同协议（相同 denoise steps / 20-step 训练口径）。可用 `scripts/baseline_stats.py` 校验平均值与抖动并留档。
+3. 性能：按 `references/instrumentation.md` 口径——先测无打点基线：推理 1 次 warmup + 3 次完整测量，报 3 次原始值、平均值与抖动（要求 ≤ 5%）；训练 20 step（前 10 warmup）后 10 步逐 step 值、平均值与抖动。打点拆解只用于阶段占比，不得替代无打点基线；定稿复测必须与基线同协议（相同 denoise steps / 20-step 训练口径）。可用 `scripts/baseline_stats.py` 校验平均值与抖动并留档。
 4. 精度：保存候选输出，用 `compare_outputs.py` 与参考输出对比；主判据统一 `cosine ≥ 0.999`；训练也用固定 batch 前向输出的 cosine 作主判据，loss/grad norm 作为辅助监控。
 5. **P6 安全红线**（每个单点测试完成后立即执行，结果写入 `result.json` 的 `p6_gate`）：检查精度是否受影响；检查显存峰值/OOM、AICPU fallback/编译、运行时错误/日志、依赖/回退可用性。任一项失败必须如实记录，不得建议 accept；失败细节与建议一并交 B 和架构师。P5b 每叠加一个点同样重跑这组检查。
 6. 产出 `result.json`：
@@ -339,7 +339,7 @@ agent/
      "cards_before": "artifacts/tests/O2/cards_before.json",
      "cards_after": "artifacts/tests/O2/cards_after.json",
      "protocol": {"warmup_runs": 1, "measured_runs": 3, "denoise_steps": 10,
-                  "jitter_threshold_pct": 10, "probe_enabled": false, "dit_step_warmup": 5},
+                  "jitter_threshold_pct": 5, "probe_enabled": false, "dit_step_warmup": 5},
      "control": {
        "runs": [{"run": 1, "e2e_ms": 1230.0}, {"run": 2, "e2e_ms": 1238.0}, {"run": 3, "e2e_ms": 1229.0}],
        "e2e_ms_mean": 1232.33, "e2e_ms_jitter_pct": 0.7,
