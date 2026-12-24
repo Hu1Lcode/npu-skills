@@ -50,5 +50,25 @@
     }
   ],
   "conclusion": "<一句话结论；数字必须与 final_report.md 一致>",
-  "generated_at": "<YYYY-MM-DDTHH:MM:SS+00:00>"
+  "generated_at": "<YYYY-MM-DDTHH:MM:SS+00:00>",
+  "roofline": {
+    "chip": null,
+    "slo_state": null,
+    "t_emp_ms": null,
+    "t_hw_achievable_ms": null,
+    "t_hw_ms": null,
+    "theoretical_max_speedup": null,
+    "achievable_max_speedup": null,
+    "theoretical_max_iters_per_s": null,
+    "final_roofline_attainment_pct": null,
+    "final_achievable_attainment_pct": null,
+    "limiting_resource": null,
+    "limiting_stage": null,
+    "hardware_peak": {
+      "cube_peak_tflops": null,
+      "vector_peak_tflops": null,
+      "peak_hbm_bandwidth_gbps": null,
+      "comm_bandwidth_gbps": null
+    }
+  }
 }

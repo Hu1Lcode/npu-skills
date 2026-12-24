@@ -708,6 +708,14 @@ def check_stage(out_dir, stage, errors, warnings, repo=None):
             require_file(out_dir, relative, errors)
         summary = load_json(os.path.join(out_dir, "final_summary.json"), errors, warnings, "final_summary.json")
         check_final_summary(summary, errors)
+        if os.path.exists(os.path.join(out_dir, "artifacts", "slo_feasibility.json")):
+            if isinstance(summary, dict) and not isinstance(summary.get("roofline"), dict):
+                warnings.append("final_summary.json 缺少 roofline 理论最大值摘要字段")
+            report_md_path = os.path.join(out_dir, "final_report.md")
+            if os.path.exists(report_md_path):
+                rmd = open(report_md_path, "r", encoding="utf-8").read()
+                if "Roofline" not in rmd or "T_hw" not in rmd:
+                    warnings.append("final_report.md 缺少 Roofline 理论最大值 / T_hw 对比表（见 report-template.md 第 8 节）")
         index = load_json(os.path.join(out_dir, "patches/index.json"), errors, warnings, "patches/index.json")
         if isinstance(index, list):
             for item in index:
@@ -723,6 +731,9 @@ def check_stage(out_dir, stage, errors, warnings, repo=None):
                     html_text = handle.read()
                 if not html_text.strip() or "<html" not in html_text.lower() or "</html>" not in html_text.lower():
                     errors.append("final_report.html 非有效完整 HTML 文档（缺少 <html>/</html> 或内容为空）")
+                elif os.path.exists(os.path.join(out_dir, "artifacts", "slo_feasibility.json")):
+                    if "Roofline" not in html_text or "T_hw" not in html_text:
+                        errors.append("final_report.html 缺少 Roofline 理论最大值 / T_hw 展示（请使用 finalize_deliverables.py 生成）")
             except OSError as exc:
                 errors.append(f"无法读取 final_report.html: {exc}")
         else:

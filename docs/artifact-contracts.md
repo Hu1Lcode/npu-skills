@@ -188,7 +188,7 @@
 
 ### `final_summary.json`
 - 必备字段：`schema_version`、`model`、`mode`、`baseline`、`final`、`precision`、`p7_5`、`patches`、`conclusion`、`generated_at`。
-- `baseline`/`final` 使用与 `baseline.json` 相同的推理或训练口径；`p7_5` 含 `manifest_match` 与四态计数；数字必须与 `final_report.md` 第 7/8 节一致。
+- `baseline`/`final` 使用与 `baseline.json` 相同的推理或训练口径；推荐附 `roofline`（`t_emp_ms`、`t_hw_achievable_ms`、`t_hw_ms`、`theoretical_max_speedup`、`final_roofline_attainment_pct`、`hardware_peak`）；`p7_5` 含 `manifest_match` 与四态计数；数字必须与 `final_report.md` 第 7/8 节及 `final_report.html` 一致。
 - 模板：`skills/npu-model-tuning/assets/final-summary-template.json`。
 
 ### `optimization_verification.md`

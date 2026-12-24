@@ -217,6 +217,18 @@ vae_decode  [T7/T8]  VAE decoder
 | 训练：吞吐 samples/s | ... | ... | +Z% |
 | 显存峰值（资源观测） | ... | ... | ... |
 
+- **Roofline v2.0 理论最大值与达成率对比（必写，来源 `artifacts/slo_feasibility.json`）**：
+  | 性能档位 | 时延 / 步时 (ms) | 等效吞吐 (iter/s) | 相对基线加速比 | 物理理论达成率 (`T_hw / T`) | 距物理极限剩余空间 |
+  |---|---:|---:|---:|---:|---:|
+  | Baseline（调优前基线） | ... | ... | 1.00x | ...% | ... ms |
+  | Final（优化后实测） | ... | ... | ...x | ...% | ... ms |
+  | `T_emp`（经验下界） | ... | ... | ...x | ...% | ... ms |
+  | `T_hw_achievable`（工程可达最优） | ... | ... | ...x | ...% | ... ms |
+  | `T_hw`（物理理论极限） | ... | ... | ...x | 100.0% | 0.00 ms |
+
+  - 芯片理论峰值 vs 实测校准：Cube `<spec>` / `<measured>` TFLOPS、Vector `<spec>` / `<measured>` TFLOPS、HBM `<spec>` / `<measured>` GB/s、互联 `<spec>` / `<measured>` GB/s（异常需注明原因）；
+  - 主导限制资源 / 阶段：`<limiting_resource>` / `<limiting_stage>`；若 `T_hw` 为 `estimated`，说明是否缺少 `model_info.json` 理论 FLOPs/bytes。
+
 - 阶段耗时对比（打点开启，基线 vs 优化后，同口径）：
   | 阶段 | 基线平均时间 (ms) | 基线占比 (%) | 优化后平均时间 (ms) | 优化后占比 (%) | 变化 | 占总降幅 |
   |---|---|---|---|---|---|---|
@@ -263,6 +275,6 @@ vae_decode  [T7/T8]  VAE decoder
 - 精度影响必须写具体数值（主判据 `cosine ≥ 0.999`），不能只写"通过"；`max_abs_diff` 等辅助指标不作为通过门槛。
 - 每个已采纳优化点都必须有 **Profiling 复核**状态（`verified` / `mechanism_verified` / `time_only` / `failed`）；`failed` 项不得写成有效优化，`time_only` 必须给出 P7 同卡成对性能证据；`failed` 非零时不得生成 P8 报告。
 - 第 7 节必须给出 P7.5 的 baseline vs final profile 总览和生效矩阵摘要；profiling run 不能用作性能数字，性能数字必须来自同口径非 profiling 复测。
-- P8 必须同时产出 `final_summary.json`，其基线/最终指标、精度、P7.5 四态计数与 `final_report.md` 第 7/8 节逐项一致。
+- P8 必须同时产出 `final_summary.json`（含 `roofline` 理论最大值字段），其基线/最终指标、Roofline 理论极限/达成率、精度、P7.5 四态计数与 `final_report.md` 第 7/8 节及 `final_report.html` 逐项一致。
 - 侵入性候选（环境变量与融合算子以外的改动）只列清单，明确写"待用户决策"，按预期收益从高到低排序，不写成已实施。
 - 报告最后一节必须是"优化后 vs 基线对比"；产物索引和复现命令放在该节末尾。

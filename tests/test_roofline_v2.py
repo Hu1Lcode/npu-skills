@@ -238,3 +238,10 @@ def test_kernel_roofline_fixes_all_three_v1_bugs(tmp_path: Path):
     assert abs(payload["bounds"]["T_hw"]["value_ms"] - 160.0) < 0.01
     assert any("AICPU" in d for d in payload["roofline_diagnosis"]["recommended_directions"])
 
+
+
+def test_calibrate_hardware_vector_bench_uses_chained_fma():
+    src = (ROOT / "skills" / "npu-optimization-analysis" / "scripts" / "calibrate_hardware.py").read_text(encoding="utf-8")
+    assert "inner_steps" in src
+    assert "2.0 * vnumel * inner_steps" in src
+    assert "silu(vx)" not in src

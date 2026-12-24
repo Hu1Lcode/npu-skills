@@ -1,12 +1,16 @@
 #!/usr/bin/env python3
 """生成离线自包含 HTML 总报告（final_report.html）并按白名单清理临时实验产物。
 
-默认交付物保留白名单：
-  - final_report.html                      （离线自包含总体报告）
-  - 14 份各阶段 Markdown 详细报告（如存在）
-  - prof/final/                            （最优性能 Profiling 目录）
-  - patches/                               （默认保留；传 --no-keep-patches 可一并移除）
+核心呈现：
+  - 顶部 KPI（Baseline / Final / 加速比 / Roofline 理论极限 T_hw / 理论上限达成率 / 精度门禁 / Patch 数）
+  - 第 1 节：性能对比与 Roofline v2.0 理论最大值（三层下界条形图、理论最大加速比/吞吐/达成率总表、
+    芯片硬件理论峰值 vs 实测校准表、分段 Roofline 理论上限表、6 桶诊断与优化建议）
+  - 第 2 节：14 份各阶段 Markdown 详细报告索引表 + 可折叠 final_report.md 原文
+  - 第 3 节：4-Expert 无损多 Agent 优化摘要（含拦截的有损项）
+  - 第 4 节：最优性能 Profiling（prof/final/）与 Baseline vs Final 指标对比
+  - 可选：Cost Ledger 成本账本
 
+默认保留白名单：final_report.html + 阶段 MD 报告 + prof/final/ + patches/（--no-keep-patches 可一并移除）。
 仅使用 Python 标准库；零外部 CDN 依赖。
 """
 from __future__ import annotations
@@ -15,6 +19,7 @@ import argparse
 import html
 import json
 import os
+import re
 import shutil
 import sys
 from datetime import datetime, timezone
@@ -94,6 +99,85 @@ def _extract_metric_value(obj: Any, *keys: str) -> float | None:
     return None
 
 
+def _parse_bound_from_md(md_text: str, bound_name: str) -> float | None:
+    if not md_text:
+        return None
+    pat = re.compile(rf"`?{re.escape(bound_name)}`?[^\n|]*\|\s*`?([0-9]+(?:\.[0-9]+)?)\s*(?:ms)?`?", re.I)
+    m = pat.search(md_text)
+    if not m:
+        return None
+    try:
+        return float(m.group(1))
+    except ValueError:
+        return None
+
+
+def _extract_roofline(
+    slo: dict[str, Any],
+    final_summary: dict[str, Any],
+    slo_md: str,
+) -> dict[str, Any]:
+    """3 级回退提取 Roofline 数据：slo_feasibility.json -> final_summary['roofline'] -> slo_feasibility.md。"""
+    bounds = slo.get("bounds") if isinstance(slo.get("bounds"), dict) else {}
+    rf_sum = final_summary.get("roofline") if isinstance(final_summary.get("roofline"), dict) else {}
+
+    t_emp = _extract_metric_value(bounds.get("T_emp"), "value_ms")
+    if t_emp is None:
+        t_emp = _extract_metric_value(rf_sum, "t_emp_ms", "T_emp_ms")
+    if t_emp is None:
+        t_emp = _parse_bound_from_md(slo_md, "T_emp")
+
+    t_hw_ach = _extract_metric_value(bounds.get("T_hw_achievable"), "value_ms")
+    if t_hw_ach is None:
+        t_hw_ach = _extract_metric_value(rf_sum, "t_hw_achievable_ms", "T_hw_achievable_ms")
+    if t_hw_ach is None:
+        t_hw_ach = _parse_bound_from_md(slo_md, "T_hw_achievable")
+
+    t_hw = _extract_metric_value(bounds.get("T_hw"), "value_ms")
+    if t_hw is None:
+        t_hw = _extract_metric_value(rf_sum, "t_hw_ms", "T_hw_ms")
+    if t_hw is None:
+        t_hw = _parse_bound_from_md(slo_md, "T_hw")
+
+    verdict = slo.get("verdict") if isinstance(slo.get("verdict"), dict) else {}
+    hw = slo.get("hardware") if isinstance(slo.get("hardware"), dict) else {}
+    spec = hw.get("spec") if isinstance(hw.get("spec"), dict) else {}
+    ach = hw.get("achievable") if isinstance(hw.get("achievable"), dict) else {}
+    cal = hw.get("calibration") if isinstance(hw.get("calibration"), dict) else {}
+    ratios = cal.get("ratios") if isinstance(cal.get("ratios"), dict) else {}
+    if not spec and isinstance(rf_sum.get("hardware_peak"), dict):
+        spec = rf_sum["hardware_peak"]
+
+    t_hw_info = bounds.get("T_hw") if isinstance(bounds.get("T_hw"), dict) else {}
+    t_hw_method = t_hw_info.get("method") or rf_sum.get("method") or "-"
+    t_hw_status = t_hw_info.get("status") or rf_sum.get("status") or "-"
+
+    stage_bounds = slo.get("stage_bounds") if isinstance(slo.get("stage_bounds"), list) else []
+    diag = slo.get("roofline_diagnosis") if isinstance(slo.get("roofline_diagnosis"), dict) else {}
+    bound_profile = diag.get("bound_profile") if isinstance(diag.get("bound_profile"), dict) else {}
+    directions = diag.get("recommended_directions") if isinstance(diag.get("recommended_directions"), list) else []
+
+    return {
+        "chip": hw.get("chip") or rf_sum.get("chip") or "-",
+        "dtype": hw.get("dtype") or "-",
+        "slo_state": verdict.get("state") or rf_sum.get("slo_state") or "-",
+        "limiting_resource": verdict.get("limiting_resource") or rf_sum.get("limiting_resource") or "-",
+        "limiting_stage": verdict.get("limiting_stage") or rf_sum.get("limiting_stage") or "-",
+        "t_emp": t_emp,
+        "t_hw_ach": t_hw_ach,
+        "t_hw": t_hw,
+        "t_hw_method": t_hw_method,
+        "t_hw_status": t_hw_status,
+        "spec": spec,
+        "ach": ach,
+        "cal_status": cal.get("status") or "-",
+        "ratios": ratios,
+        "stage_bounds": stage_bounds,
+        "bound_profile": bound_profile,
+        "directions": directions,
+    }
+
+
 def _bar_row(label: str, value_ms: float | None, max_ms: float, color: str, note: str = "") -> str:
     if value_ms is None or max_ms <= 0:
         return ""
@@ -112,6 +196,7 @@ def build_html_report(out_dir: str, keep_patches: bool = True) -> str:
     final_summary = _load_json(os.path.join(out_dir, "final_summary.json")) or {}
     baseline_doc = _load_json(os.path.join(out_dir, "baseline.json")) or {}
     slo = _load_json(os.path.join(out_dir, "artifacts", "slo_feasibility.json")) or {}
+    slo_md = _load_text(os.path.join(out_dir, "slo_feasibility.md"))
     expert_plan = _load_json(os.path.join(out_dir, "artifacts", "expert_plan.json")) or {}
     prof_compare = _load_json(os.path.join(out_dir, "artifacts", "profile_compare.json")) or {}
     cost_ledger = _load_json(os.path.join(out_dir, "artifacts", "cost_ledger.json")) or {}
@@ -125,19 +210,41 @@ def build_html_report(out_dir: str, keep_patches: bool = True) -> str:
     else:
         model_name = model_raw or slo.get("model") or "-"
     mode = final_summary.get("mode") or baseline_doc.get("mode") or slo.get("mode") or expert_plan.get("mode") or "-"
+    tput_unit = "steps/s" if mode == "training" else "runs/s"
 
-    # Baseline & Final latency extraction (normalized to ms where possible)
-    base_ms = _extract_metric_value(final_summary.get("baseline"), "value_ms", "mean_ms", "value")
+    # Baseline & Final latency extraction (all schema variants)
+    base_obj_sum = final_summary.get("baseline")
+    base_ms = _extract_metric_value(base_obj_sum, "value_ms", "mean_ms", "e2e_ms_mean", "value")
+    if base_ms is None and isinstance(base_obj_sum, dict):
+        s_step = _extract_metric_value(base_obj_sum, "s_per_step_mean")
+        if s_step is not None:
+            base_ms = s_step * 1000.0
+    if base_ms is None:
+        base_ms = _extract_metric_value(final_summary, "baseline_ms", "baseline_p2_ms")
     if base_ms is None:
         base_obj = baseline_doc.get("baseline") if isinstance(baseline_doc.get("baseline"), dict) else {}
         base_ms = _extract_metric_value(base_obj, "mean_ms")
-        if base_ms is None and _extract_metric_value(base_obj, "mean_s_per_step") is not None:
-            base_ms = _extract_metric_value(base_obj, "mean_s_per_step") * 1000.0
+        if base_ms is None:
+            s_step = _extract_metric_value(base_obj, "mean_s_per_step")
+            if s_step is not None:
+                base_ms = s_step * 1000.0
     if base_ms is None:
         base_ms = _extract_metric_value(slo.get("baseline"), "value_ms", "value")
 
-    final_ms = _extract_metric_value(final_summary.get("final"), "value_ms", "mean_ms", "value")
-    speedup = _extract_metric_value(final_summary.get("final"), "speedup")
+    final_obj_sum = final_summary.get("final")
+    final_ms = _extract_metric_value(final_obj_sum, "value_ms", "mean_ms", "e2e_ms_mean", "value")
+    if final_ms is None and isinstance(final_obj_sum, dict):
+        s_step = _extract_metric_value(final_obj_sum, "s_per_step_mean")
+        if s_step is not None:
+            final_ms = s_step * 1000.0
+    if final_ms is None:
+        final_ms = _extract_metric_value(final_summary, "final_ms")
+
+    best_ms = _extract_metric_value(final_obj_sum, "best_ms")
+    if best_ms is None:
+        best_ms = _extract_metric_value(final_summary, "final_best_ms")
+
+    speedup = _extract_metric_value(final_obj_sum, "speedup")
     if speedup is None and base_ms and final_ms and final_ms > 0:
         speedup = base_ms / final_ms
 
@@ -145,19 +252,19 @@ def build_html_report(out_dir: str, keep_patches: bool = True) -> str:
     if base_ms and final_ms and base_ms > 0:
         gain_pct = (base_ms - final_ms) / base_ms * 100.0
 
-    # Precision
+    # Precision (supports precision.cosine and precision.value)
     prec_obj = final_summary.get("precision") if isinstance(final_summary.get("precision"), dict) else {}
     prec_pass = prec_obj.get("pass")
     if prec_pass is None:
         prec_pass = prec_obj.get("passed")
     prec_label = "PASS" if prec_pass is True else ("FAIL" if prec_pass is False else "N/A")
     prec_cls = "ok" if prec_pass is True else ("bad" if prec_pass is False else "muted")
-    prec_cos = _extract_metric_value(prec_obj, "cosine")
+    prec_cos = _extract_metric_value(prec_obj, "cosine", "value")
 
     # Patches count
     patches_raw = final_summary.get("patches")
     if isinstance(patches_raw, list):
-        patch_count = len(patches_raw)
+        patch_count: Any = len(patches_raw)
     elif isinstance(patches_raw, dict):
         patch_count = patches_raw.get("count")
         if patch_count is None and isinstance(patches_raw.get("applied"), list):
@@ -171,17 +278,31 @@ def build_html_report(out_dir: str, keep_patches: bool = True) -> str:
         else:
             patch_count = "-"
 
-    # Roofline v2.0 3-tier bounds
-    bounds = slo.get("bounds") if isinstance(slo.get("bounds"), dict) else {}
-    t_emp = _extract_metric_value(bounds.get("T_emp"), "value_ms")
-    t_hw_ach = _extract_metric_value(bounds.get("T_hw_achievable"), "value_ms")
-    t_hw = _extract_metric_value(bounds.get("T_hw"), "value_ms")
-    verdict = slo.get("verdict") if isinstance(slo.get("verdict"), dict) else {}
-    slo_state = verdict.get("state") or "-"
+    # Roofline v2.0 theoretical maximum metrics
+    rf = _extract_roofline(slo, final_summary, slo_md)
+    t_emp = rf["t_emp"]
+    t_hw_ach = rf["t_hw_ach"]
+    t_hw = rf["t_hw"]
 
+    theo_max_speedup = (base_ms / t_hw) if (base_ms and t_hw and t_hw > 0) else None
+    ach_max_speedup = (base_ms / t_hw_ach) if (base_ms and t_hw_ach and t_hw_ach > 0) else None
+    theo_max_tput = (1000.0 / t_hw) if (t_hw and t_hw > 0) else None
+    final_hw_att = (t_hw / final_ms * 100.0) if (t_hw and final_ms and final_ms > 0) else None
+    final_ach_att = (t_hw_ach / final_ms * 100.0) if (t_hw_ach and final_ms and final_ms > 0) else None
+
+    # Theoretical KPI cards
+    rf_kpi_val = _fmt_num(t_hw, " ms") if t_hw is not None else "未产出"
+    rf_kpi_sub = (
+        f'理论最大 {theo_max_speedup:.2f}x · {theo_max_tput:.3f} {tput_unit}'
+        if (theo_max_speedup and theo_max_tput is not None)
+        else ("请运行 P3 compute_slo_bounds.py" if t_hw is None else f"method={rf['t_hw_method']}")
+    )
+    att_kpi_val = f"{final_hw_att:.1f}%" if final_hw_att is not None else "-"
+    att_kpi_sub = f"工程可达达成率 {final_ach_att:.1f}%" if final_ach_att is not None else "物理 T_hw / Final 实测"
+
+    # Visual bars
     vals_for_max = [v for v in (base_ms, final_ms, t_emp, t_hw_ach, t_hw) if v is not None and v > 0]
     max_ms = max(vals_for_max) if vals_for_max else 0.0
-
     bars_html = "".join([
         _bar_row("Baseline（优化前实测）", base_ms, max_ms, "#3b82f6"),
         _bar_row(
@@ -189,24 +310,137 @@ def build_html_report(out_dir: str, keep_patches: bool = True) -> str:
             final_ms,
             max_ms,
             "#10b981",
-            f"加速 {speedup:.2f}x / 提速 {gain_pct:.2f}%" if speedup and gain_pct is not None else "",
+            (f"加速 {speedup:.2f}x / 提速 {gain_pct:.2f}%" if speedup and gain_pct is not None else "")
+            + (f"（best {_fmt_num(best_ms, ' ms')}）" if best_ms is not None else ""),
         ),
         _bar_row("T_emp（经验下界 · Computing + Comm）", t_emp, max_ms, "#06b6d4"),
-        _bar_row("T_hw_achievable（工程可达下界 · 含 CPU）", t_hw_ach, max_ms, "#f59e0b"),
-        _bar_row("T_hw（理论硬件下界 · 纯 Roofline）", t_hw, max_ms, "#22c55e"),
+        _bar_row(
+            "T_hw_achievable（工程可达最优 · 含 CPU）",
+            t_hw_ach,
+            max_ms,
+            "#f59e0b",
+            f"工程最大加速 {ach_max_speedup:.2f}x" if ach_max_speedup else "",
+        ),
+        _bar_row(
+            "T_hw（物理理论极限 · Roofline）",
+            t_hw,
+            max_ms,
+            "#22c55e",
+            f"理论最大加速 {theo_max_speedup:.2f}x（{rf['t_hw_status']} / {rf['t_hw_method']}）"
+            if theo_max_speedup else "",
+        ),
     ]) or '<p class="muted">暂无可用的性能与 Roofline 数值。</p>'
 
+    # Theoretical maximum summary table
+    def _tier_row(label: str, ms_val: float | None, badge: str = "") -> str:
+        if ms_val is None or ms_val <= 0:
+            return f'<tr><td>{_esc(label)} {badge}</td><td class="mono">-</td><td class="mono">-</td><td class="mono">-</td><td class="mono">-</td><td class="mono">-</td></tr>'
+        tput = 1000.0 / ms_val
+        sp = f"{base_ms / ms_val:.2f}x" if base_ms else "-"
+        att = f"{t_hw / ms_val * 100.0:.1f}%" if t_hw else "-"
+        gap = f"{ms_val - t_hw:.2f} ms" if (t_hw is not None and ms_val >= t_hw) else ("0.00 ms" if t_hw is not None else "-")
+        return (
+            f'<tr><td>{_esc(label)} {badge}</td>'
+            f'<td class="mono">{_fmt_num(ms_val, " ms")}</td>'
+            f'<td class="mono">{tput:.3f} {tput_unit}</td>'
+            f'<td class="mono">{sp}</td>'
+            f'<td class="mono">{att}</td>'
+            f'<td class="mono">{gap}</td></tr>'
+        )
+
+    theo_table_html = (
+        '<h3>理论最大性能与达成率对比总表（Roofline Theoretical Maximum）</h3>'
+        '<table><thead><tr>'
+        f'<th>性能档位</th><th>时延 / 步时 (ms)</th><th>等效吞吐 ({tput_unit})</th>'
+        '<th>相对基线加速比</th><th>物理理论达成率 (T_hw / T)</th><th>距物理极限剩余空间</th>'
+        '</tr></thead><tbody>'
+        + _tier_row("Baseline（调优前基线）", base_ms)
+        + _tier_row("Final（当前最优实测）", final_ms, '<span class="pill ok">实测</span>')
+        + _tier_row("T_emp（经验下界）", t_emp, '<span class="pill info">经验</span>')
+        + _tier_row("T_hw_achievable（工程可达最优）", t_hw_ach, '<span class="pill warn">可达</span>')
+        + _tier_row("T_hw（物理理论极限）", t_hw, '<span class="pill ok">理论最大</span>')
+        + '</tbody></table>'
+        + f'<p class="muted">主导限制资源：<code class="mono">{_esc(rf["limiting_resource"])}</code> · 主导受限阶段：<code class="mono">{_esc(rf["limiting_stage"])}</code> · 计算方式：<code class="mono">{_esc(rf["t_hw_method"])}</code>（状态：<code class="mono">{_esc(rf["t_hw_status"])}</code>）</p>'
+    )
+
+    # Hardware theoretical peaks vs calibrated table
+    hw_table_html = ""
+    spec = rf["spec"]
+    ach = rf["ach"]
+    ratios = rf["ratios"]
+    if spec or ach:
+        hw_dims = [
+            ("Cube 峰值算力 (TFLOPS)", "cube_peak_tflops", "cube_tflops", "cube"),
+            ("Vector 峰值算力 (TFLOPS)", "vector_peak_tflops", "vector_tflops", "vector"),
+            ("HBM 显存带宽 (GB/s)", "peak_hbm_bandwidth_gbps", "hbm_bandwidth_gbps", "hbm"),
+            ("互联带宽 (GB/s)", "comm_bandwidth_gbps", "comm_bandwidth_gbps", "comm"),
+        ]
+        rows = []
+        for label, s_key, a_key, r_key in hw_dims:
+            s_val = spec.get(s_key)
+            a_val = ach.get(a_key)
+            r_val = ratios.get(r_key)
+            if s_val is None and a_val is None:
+                continue
+            r_str = f"{r_val * 100.0:.1f}%" if isinstance(r_val, (int, float)) else "-"
+            status_pill = '<span class="pill ok">正常</span>'
+            if isinstance(r_val, (int, float)) and (r_val < 0.50 or r_val > 1.35):
+                status_pill = '<span class="pill bad">异常</span>'
+            elif r_val is None:
+                status_pill = '<span class="pill muted">规格表</span>'
+            rows.append(
+                f'<tr><td>{_esc(label)}</td>'
+                f'<td class="mono">{_fmt_num(s_val)}</td>'
+                f'<td class="mono">{_fmt_num(a_val)}</td>'
+                f'<td class="mono">{r_str}</td>'
+                f'<td>{status_pill}</td></tr>'
+            )
+        if rows:
+            hw_table_html = (
+                f'<h3>芯片硬件理论峰值 vs 实测校准（{_esc(rf["chip"])} / {_esc(rf["dtype"])} · 状态: {_esc(rf["cal_status"])}）</h3>'
+                '<table><thead><tr><th>硬件维度</th><th>理论规格峰值</th><th>实测 / 可达峰值</th><th>实测/规格比</th><th>状态</th></tr></thead>'
+                f'<tbody>{"".join(rows)}</tbody></table>'
+            )
+
+    # Piecewise stage_bounds table
+    stage_bounds_html = ""
+    if rf["stage_bounds"]:
+        sb_rows = "".join(
+            f'<tr><td class="mono bold">{_esc(s.get("stage"))}</td>'
+            f'<td class="mono">{_fmt_num(s.get("t_cube_ms"))}</td>'
+            f'<td class="mono">{_fmt_num(s.get("t_vec_ms"))}</td>'
+            f'<td class="mono">{_fmt_num(s.get("t_hbm_ms"))}</td>'
+            f'<td class="mono">{_fmt_num(s.get("t_comm_ms"))}</td>'
+            f'<td class="mono">{_fmt_num(s.get("t_spec_ms"))}</td>'
+            f'<td class="mono">{_fmt_num(s.get("t_achievable_ms"))}</td>'
+            f'<td class="mono">{_fmt_num(s.get("actual_ms"))}</td>'
+            f'<td class="mono">{_fmt_num(s.get("headroom_ms"))}</td>'
+            f'<td class="mono">{_esc(s.get("limiting_resource"))}</td></tr>'
+            for s in rf["stage_bounds"]
+            if isinstance(s, dict)
+        )
+        if sb_rows:
+            stage_bounds_html = (
+                '<h3>分段 Roofline 理论上限（Piecewise Stage Bounds）</h3>'
+                '<table><thead><tr>'
+                '<th>组件阶段</th><th>Cube (ms)</th><th>Vector (ms)</th><th>HBM (ms)</th><th>Comm (ms)</th>'
+                '<th>理论物理下界</th><th>工程可达下界</th><th>实测耗时</th><th>优化空间</th><th>受限维</th>'
+                f'</tr></thead><tbody>{sb_rows}</tbody></table>'
+            )
+
     # Roofline 6-bucket diagnosis
-    diag = slo.get("roofline_diagnosis") if isinstance(slo.get("roofline_diagnosis"), dict) else {}
-    bp = diag.get("bound_profile") if isinstance(diag.get("bound_profile"), dict) else {}
     bucket_html = ""
-    if bp:
+    if rf["bound_profile"]:
         cells = "".join(
             f'<div class="mini-card"><div class="mono bold">{_esc(k)}</div>'
             f'<div class="val">{_fmt_num(v, "%")}</div></div>'
-            for k, v in bp.items()
+            for k, v in rf["bound_profile"].items()
         )
-        bucket_html = f'<h3>Roofline v2.0 6 桶诊断</h3><div class="mini-grid">{cells}</div>'
+        dir_html = (
+            '<ul class="list">' + "".join(f'<li>{_esc(d)}</li>' for d in rf["directions"]) + '</ul>'
+            if rf["directions"] else ""
+        )
+        bucket_html = f'<h3>Roofline v2.0 6 桶诊断</h3><div class="mini-grid">{cells}</div>{dir_html}'
 
     # 4-Expert section
     expert_html = ""
@@ -230,14 +464,14 @@ def build_html_report(out_dir: str, keep_patches: bool = True) -> str:
             for d in deferred
         )
         expert_html = (
-            f'<section class="card">'
-            f'<h2>3. 4-Expert 无损多 Agent 优化摘要</h2>'
-            f'<div class="pill-row">'
+            '<section class="card">'
+            '<h2>3. 4-Expert 无损多 Agent 优化摘要</h2>'
+            '<div class="pill-row">'
             f'<span class="pill ok">lossless_only={_esc(expert_plan.get("lossless_only", True))}</span>'
             f'<span class="pill info">活跃专家: {_esc(", ".join(active_ex) or "-")}</span>'
             f'<span class="pill muted">已裁剪: {_esc(", ".join(str(x) for x in pruned_ex) or "无")}</span>'
             f'<span class="pill warn">拦截有损项: {len(deferred)}</span>'
-            f'</div>'
+            '</div>'
             + (
                 f'<table><thead><tr><th>顺序</th><th>Layer</th><th>ID</th><th>优化项</th><th>专家</th><th>精度门禁</th></tr></thead>'
                 f'<tbody>{stack_rows}</tbody></table>'
@@ -264,8 +498,8 @@ def build_html_report(out_dir: str, keep_patches: bool = True) -> str:
                 for k in numeric_keys[:12]
             )
             prof_delta_html = (
-                f'<h3>Baseline vs Final Profile 指标对比</h3>'
-                f'<table><thead><tr><th>指标</th><th>Baseline</th><th>Final</th><th>Delta</th></tr></thead>'
+                '<h3>Baseline vs Final Profile 指标对比</h3>'
+                '<table><thead><tr><th>指标</th><th>Baseline</th><th>Final</th><th>Delta</th></tr></thead>'
                 f'<tbody>{rows}</tbody></table>'
             )
 
@@ -274,8 +508,7 @@ def build_html_report(out_dir: str, keep_patches: bool = True) -> str:
     present_md_count = 0
     for stage, fname, desc in STAGE_REPORTS:
         fpath = os.path.join(out_dir, fname)
-        exists = os.path.isfile(fpath)
-        if exists:
+        if os.path.isfile(fpath):
             present_md_count += 1
             size = _fmt_size(os.path.getsize(fpath))
             link = f'<a href="{_esc(fname)}">{_esc(fname)}</a>'
@@ -295,7 +528,6 @@ def build_html_report(out_dir: str, keep_patches: bool = True) -> str:
 
     # Best-performance profiling directory
     prof_final_dir = os.path.join(out_dir, "prof", "final")
-    prof_files_html = ""
     if os.path.isdir(prof_final_dir):
         items = []
         for root, _, files in os.walk(prof_final_dir):
@@ -326,11 +558,10 @@ def build_html_report(out_dir: str, keep_patches: bool = True) -> str:
         )
         if rows:
             cost_html = (
-                '<section class="card"><h2>6. 成本账本摘要（Cost Ledger）</h2>'
+                '<section class="card"><h2>5. 成本账本摘要（Cost Ledger）</h2>'
                 f'<table><thead><tr><th>指标</th><th>数值</th></tr></thead><tbody>{rows}</tbody></table></section>'
             )
 
-    # Full final_report.md collapsible
     conclusion_raw = final_summary.get("conclusion")
     conclusion_text = conclusion_raw if isinstance(conclusion_raw, str) else json.dumps(conclusion_raw, ensure_ascii=False) if conclusion_raw else ""
     md_details_html = (
@@ -365,22 +596,24 @@ def build_html_report(out_dir: str, keep_patches: bool = True) -> str:
     }}
     * {{ box-sizing: border-box; }}
     body {{ margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; background: var(--bg); color: var(--fg); line-height: 1.55; }}
-    .wrap {{ max-width: 1120px; margin: 0 auto; padding: 24px 16px 48px; display: flex; flex-direction: column; gap: 18px; }}
+    .wrap {{ max-width: 1160px; margin: 0 auto; padding: 24px 16px 48px; display: flex; flex-direction: column; gap: 18px; }}
     header.card {{ border-top: 4px solid var(--accent); }}
     .card {{ background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 18px 20px; }}
     h1 {{ margin: 4px 0 6px; font-size: 22px; }}
     h2 {{ margin: 0 0 12px; font-size: 16px; border-bottom: 1px solid var(--border); padding-bottom: 8px; }}
-    h3 {{ margin: 14px 0 8px; font-size: 14px; color: var(--muted); }}
+    h3 {{ margin: 16px 0 8px; font-size: 14px; color: var(--muted); }}
     p {{ margin: 6px 0; }}
     a {{ color: var(--accent); text-decoration: none; }}
     a:hover {{ text-decoration: underline; }}
     .mono {{ font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12.5px; }}
     .bold {{ font-weight: 600; }}
     .muted {{ color: var(--muted); font-size: 13px; }}
-    .kpi-grid {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 12px; margin-top: 12px; }}
+    .kpi-grid {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; margin-top: 12px; }}
     .kpi {{ background: var(--sub); border: 1px solid var(--border); border-radius: 10px; padding: 12px 14px; }}
+    .kpi.highlight {{ border-color: var(--accent); }}
     .kpi .k {{ font-size: 12px; color: var(--muted); }}
-    .kpi .v {{ font-size: 19px; font-weight: 700; margin-top: 3px; font-variant-numeric: tabular-nums; }}
+    .kpi .v {{ font-size: 18px; font-weight: 700; margin-top: 3px; font-variant-numeric: tabular-nums; }}
+    .kpi .s {{ font-size: 12px; color: var(--muted); margin-top: 2px; }}
     .pill-row {{ display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }}
     .pill {{ display: inline-block; padding: 2px 9px; border-radius: 999px; font-size: 12px; font-weight: 600; }}
     .pill.ok {{ background: var(--ok-bg); color: var(--ok-fg); }}
@@ -412,24 +645,29 @@ def build_html_report(out_dir: str, keep_patches: bool = True) -> str:
       <div class="pill-row">
         <span class="pill info">Ascend NPU · npu-skills</span>
         <span class="pill muted">mode: {_esc(mode)}</span>
-        <span class="pill muted">SLO: {_esc(slo_state)}</span>
+        <span class="pill muted">SLO: {_esc(rf["slo_state"])}</span>
         <span class="pill ok">阶段 MD: {present_md_count}/{len(STAGE_REPORTS)}</span>
       </div>
       <h1>Ascend NPU 性能调优总体报告 · {_esc(model_name)}</h1>
-      <p class="muted">本文件为离线自包含 HTML 总报告（零外部依赖），汇总端到端核心指标、Roofline v2.0 下界、4-Expert 无损优化轨迹、各阶段 Markdown 详细报告链接与最优性能 Profiling。</p>
+      <p class="muted">本文件为离线自包含 HTML 总报告（零外部依赖），汇总端到端实测指标、<strong>Roofline v2.0 理论最大值与达成率</strong>、4-Expert 无损优化轨迹、各阶段 Markdown 详细报告链接与最优性能 Profiling。</p>
       <div class="kpi-grid">
         <div class="kpi"><div class="k">Baseline 基线</div><div class="v">{_fmt_num(base_ms, " ms")}</div></div>
-        <div class="kpi"><div class="k">Final 最优性能</div><div class="v">{_fmt_num(final_ms, " ms")}</div></div>
-        <div class="kpi"><div class="k">端到端加速比</div><div class="v">{f"{speedup:.2f}x" if speedup else "-"}</div></div>
-        <div class="kpi"><div class="k">精度门禁</div><div class="v"><span class="pill {prec_cls}">{_esc(prec_label)}</span>{f" <span class='mono muted'>cos={prec_cos:.4f}</span>" if prec_cos is not None else ""}</div></div>
+        <div class="kpi"><div class="k">Final 最优实测</div><div class="v">{_fmt_num(final_ms, " ms")}</div><div class="s">{f"best {_fmt_num(best_ms, ' ms')}" if best_ms is not None else ""}</div></div>
+        <div class="kpi"><div class="k">端到端加速比</div><div class="v">{f"{speedup:.2f}x" if speedup else "-"}</div><div class="s">{f"降幅 {gain_pct:.2f}%" if gain_pct is not None else ""}</div></div>
+        <div class="kpi highlight"><div class="k">Roofline 理论极限 (T_hw)</div><div class="v">{_esc(rf_kpi_val)}</div><div class="s">{_esc(rf_kpi_sub)}</div></div>
+        <div class="kpi highlight"><div class="k">理论上限达成率</div><div class="v">{_esc(att_kpi_val)}</div><div class="s">{_esc(att_kpi_sub)}</div></div>
+        <div class="kpi"><div class="k">精度门禁</div><div class="v"><span class="pill {prec_cls}">{_esc(prec_label)}</span></div><div class="s">{f"cos={prec_cos:.4f}" if prec_cos is not None else ""}</div></div>
         <div class="kpi"><div class="k">已固化 Patch</div><div class="v">{_esc(patch_count)}</div></div>
       </div>
       {f'<p style="margin-top:12px;"><strong>总评结论：</strong>{_esc(conclusion_text)}</p>' if conclusion_text else ''}
     </header>
 
     <section class="card">
-      <h2>1. 性能对比与 Roofline v2.0 三层下界</h2>
+      <h2>1. 性能对比与 Roofline v2.0 理论最大值（Theoretical Maximum）</h2>
       {bars_html}
+      {theo_table_html}
+      {hw_table_html}
+      {stage_bounds_html}
       {bucket_html}
     </section>
 
@@ -510,7 +748,6 @@ def _execute_prune(out_dir: str, removed: list[str]) -> list[str]:
             os.unlink(target)
         deleted.append(rel)
 
-    # If prof/ exists and is now completely empty, remove it cleanly
     prof_dir = os.path.join(out_dir, "prof")
     if os.path.isdir(prof_dir) and not os.listdir(prof_dir):
         os.rmdir(prof_dir)
@@ -538,9 +775,6 @@ def finalize(
             handle.write(html_content)
         if not os.path.isfile(html_path) or os.path.getsize(html_path) == 0:
             raise RuntimeError("final_report.html 生成失败或为空，已中止清理")
-    else:
-        # Ensure dry_run preview lists final_report.html as kept even if not written yet
-        pass
 
     kept, removed = _plan_prune(out_dir, keep_patches=keep_patches)
     if "final_report.html" not in kept:

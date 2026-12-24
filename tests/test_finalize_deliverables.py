@@ -245,3 +245,91 @@ def test_validate_p8_checks_final_report_html(tmp_path: Path):
     d3 = json.loads(v3.stdout)
     assert not any("final_report.html" in e for e in d3["errors"]), d3
     assert not any("final_report.html" in w for w in d3["warnings"]), d3
+
+
+def test_finalize_renders_roofline_theoretical_max_and_stage_bounds(tmp_path: Path):
+    out = tmp_path / "rf_full"
+    _build_full_out_dir(out)
+    # Enrich slo_feasibility.json with hardware spec/calibration & stage_bounds
+    _write_json(
+        out / "artifacts" / "slo_feasibility.json",
+        {
+            "schema_version": "2.0",
+            "mode": "inference",
+            "hardware": {
+                "chip": "Ascend910C",
+                "dtype": "bf16",
+                "spec": {"cube_peak_tflops": 376.0, "vector_peak_tflops": 24.0, "peak_hbm_bandwidth_gbps": 1600.0},
+                "achievable": {"cube_tflops": 244.74, "vector_tflops": 18.2, "hbm_bandwidth_gbps": 1222.2},
+                "calibration": {"status": "ok", "ratios": {"cube": 0.6509, "vector": 0.7583, "hbm": 0.7639}},
+            },
+            "bounds": {
+                "T_emp": {"value_ms": 780.0},
+                "T_hw_achievable": {"value_ms": 500.0},
+                "T_hw": {"value_ms": 400.0, "method": "roofline", "status": "estimated"},
+            },
+            "verdict": {"state": "feasible", "limiting_resource": "compute", "limiting_stage": "dit"},
+            "stage_bounds": [
+                {
+                    "stage": "dit", "t_cube_ms": 300.0, "t_vec_ms": 40.0, "t_hbm_ms": 200.0,
+                    "t_comm_ms": 50.0, "t_spec_ms": 350.0, "t_achievable_ms": 420.0,
+                    "actual_ms": 600.0, "headroom_ms": 180.0, "limiting_resource": "compute",
+                }
+            ],
+            "roofline_diagnosis": {
+                "bound_profile": {"cube_compute": 50.0, "memory_bound": 25.0},
+                "recommended_directions": ["优化融合算子"],
+            },
+        },
+    )
+    # Also verify alternate final_summary schema (e2e_ms_mean + precision.value)
+    _write_json(
+        out / "final_summary.json",
+        {
+            "schema_version": "2.0",
+            "model": "MiniMax-H3",
+            "mode": "inference",
+            "baseline": {"e2e_ms_mean": 1000.0},
+            "final": {"e2e_ms_mean": 800.0, "best_ms": 760.0},
+            "precision": {"passed": True, "value": 0.9999},
+            "p7_5": {"status": "ok"},
+            "patches": [],
+            "conclusion": "done",
+            "generated_at": "2026-12-24T00:00:00Z",
+        },
+    )
+    subprocess.run([sys.executable, str(FINALIZE), "--out-dir", str(out)], check=True, capture_output=True)
+    html_text = (out / "final_report.html").read_text(encoding="utf-8")
+    assert "Roofline 理论极限 (T_hw)" in html_text
+    assert "400.00 ms" in html_text
+    assert "2.50x" in html_text  # theoretical max speedup = 1000 / 400
+    assert "50.0%" in html_text  # attainment = 400 / 800
+    assert "Ascend910C" in html_text
+    assert "分段 Roofline 理论上限" in html_text
+    assert "优化融合算子" in html_text
+    assert "cos=0.9999" in html_text
+
+    # Hand-crafted HTML omitting Roofline/T_hw fails P8 validation when slo_feasibility.json exists
+    (out / "final_report.md").write_text(
+        "\n".join(f"## {i}. 标题" for i in range(1, 9)) + "\nP7.5 优化后 vs 基线 Roofline T_hw\n",
+        encoding="utf-8",
+    )
+    (out / "final_report.html").write_text("<html><body>no metrics</body></html>", encoding="utf-8")
+    v = subprocess.run([sys.executable, str(VALIDATE), "--out-dir", str(out), "--stage", "P8"], capture_output=True, text=True)
+    res = json.loads(v.stdout)
+    assert any("Roofline" in e for e in res["errors"]), res
+
+
+def test_finalize_roofline_fallback_to_final_summary_and_md(tmp_path: Path):
+    out = tmp_path / "rf_fallback"
+    _build_full_out_dir(out)
+    # Remove slo_feasibility.json to test fallback to slo_feasibility.md
+    (out / "artifacts" / "slo_feasibility.json").unlink()
+    (out / "slo_feasibility.md").write_text(
+        "| `T_emp` | `800 ms` |\n| `T_hw_achievable` | `550 ms` |\n| `T_hw` | `450 ms` |\n",
+        encoding="utf-8",
+    )
+    subprocess.run([sys.executable, str(FINALIZE), "--out-dir", str(out)], check=True, capture_output=True)
+    html_text = (out / "final_report.html").read_text(encoding="utf-8")
+    assert "450.00 ms" in html_text
+    assert "550.00 ms" in html_text

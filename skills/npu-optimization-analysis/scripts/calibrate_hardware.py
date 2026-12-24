@@ -157,20 +157,27 @@ def run_npu_microbench(dtype: str = "bf16", device_index: int = 0) -> dict:
     copy_sec = (time.perf_counter() - t0) / iters
     hbm_gbps = (2.0 * numel * a.element_size()) / copy_sec / 1e9
 
-    # 3. Vector elementwise (64M elems: silu + add)
-    vnumel = 64 * 1024 * 1024
-    vx = torch.randn(vnumel, dtype=dt, device=dev)
-    vy = torch.randn(vnumel, dtype=dt, device=dev)
+    # 3. Vector compute-bound microbench (L2/UB-resident 1M elems, chained FMA to avoid HBM ceiling)
+    vnumel = 1024 * 1024
+    inner_steps = 32
+    alpha = 1.0001
+    beta = 0.0001
+    vx = torch.randn(vnumel, dtype=torch.float32, device=dev)
+    def _vec_kernel(x):
+        acc = x
+        for _ in range(inner_steps):
+            acc = acc * alpha + beta
+        return acc
     for _ in range(5):
-        _ = torch.nn.functional.silu(vx) + vy
+        _ = _vec_kernel(vx)
     torch.npu.synchronize()
     t0 = time.perf_counter()
     for _ in range(iters):
-        _ = torch.nn.functional.silu(vx) + vy
+        _ = _vec_kernel(vx)
     torch.npu.synchronize()
     vec_sec = (time.perf_counter() - t0) / iters
-    # Approximate 5 vector ops per element (exp/add/div/mul/add)
-    vec_tflops = (5.0 * vnumel) / vec_sec / 1e12
+    # 2 FLOPs (mul + add) per element per inner FMA step -> ~16 FLOP/byte arithmetic intensity
+    vec_tflops = (2.0 * vnumel * inner_steps) / vec_sec / 1e12
 
     return {
         "cube_tflops": round(cube_tflops, 3),
