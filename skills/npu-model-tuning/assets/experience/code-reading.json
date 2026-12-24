@@ -1,86 +1,5 @@
 [
   {
-    "id": "code-20260101-000001",
-    "category": "code",
-    "title": "diffusers 扩散 pipeline：先找 text_encoder / transformer(DiT) / vae 三个属性",
-    "symptom": "面对 diffusers 风格仓库，不知道调用链从哪里进入、阶段怎么切",
-    "action": "从 pipeline 类（如 *Pipeline）的 __call__ 入手，定位 self.text_encoder、self.transformer/self.unet、self.vae 的调用点；再看 encode_prompt、denoising loop、vae.decode",
-    "evidence": {
-      "source": "diffusers 代码结构经验",
-      "detail": "大多数 diffusers pipeline 沿用该结构；自研 pipeline 可能重命名"
-    },
-    "confidence": "observed",
-    "tags": [
-      "diffusers",
-      "pipeline",
-      "dit",
-      "vae",
-      "call-chain"
-    ],
-    "applies_to": {
-      "model_types": [
-        "DiT",
-        "VAE",
-        "diffusion"
-      ],
-      "frameworks": [
-        "diffusers"
-      ]
-    },
-    "caveats": [
-      "不要按类名猜，实际以启动脚本和 __call__ 为准"
-    ],
-    "source_run": "",
-    "created_at": "2026-01-01",
-    "last_verified": "2026-12-04",
-    "usage": {
-      "applied": 1,
-      "success": 1,
-      "failed": 0
-    },
-    "notes": [
-      "Qwen-Image 2.1 Turbo P1 调用链拆解验证：diffusers pipeline 的 text_encoder/transformer/vae 三段定位有效"
-    ]
-  },
-  {
-    "id": "code-20260101-000002",
-    "category": "code",
-    "title": "自研框架从启动脚本 main() 和配置构建处追执行路径",
-    "symptom": "cosmos-framework 等自研框架没有标准 Pipeline 类，按目录结构很难判断真实执行路径",
-    "action": "先读启动脚本的环境变量和 python 入口；从 main()/build_model()/load_checkpoint() 追到实际 forward/train_step；不要按框架名字猜结构",
-    "evidence": {
-      "source": "自研框架调优经验",
-      "detail": "启动脚本是调用链的唯一可靠起点"
-    },
-    "confidence": "observed",
-    "tags": [
-      "custom-framework",
-      "cosmos-framework",
-      "call-chain",
-      "launch-script"
-    ],
-    "applies_to": {
-      "model_types": [
-        "any"
-      ],
-      "frameworks": [
-        "cosmos-framework",
-        "any"
-      ]
-    },
-    "caveats": [
-      "配置可能有多层继承，注意实际生效值"
-    ],
-    "source_run": "",
-    "created_at": "2026-01-01",
-    "last_verified": "2026-01-01",
-    "usage": {
-      "applied": 0,
-      "success": 0,
-      "failed": 0
-    }
-  },
-  {
     "id": "code-20260101-000003",
     "category": "code",
     "title": "CUDA 风格代码在 NPU 上先找 .cuda() / torch.cuda.* / device='cuda'",
@@ -117,7 +36,184 @@
       "applied": 0,
       "success": 0,
       "failed": 0
-    }
+    },
+    "sub_category": "migration_audit",
+    "sop_phases": [
+      "P0",
+      "P1"
+    ],
+    "expert_role": null,
+    "edit_layer": null,
+    "precision_impact": "n/a",
+    "polarity": "positive"
+  },
+  {
+    "id": "code-20261125-000003",
+    "category": "code",
+    "title": "手工迁移 BEVDet 类模型的检查清单（transfer_to_npu / NPUDataParallel / local-rank / CUDA-only 模块 / >6D matmul）",
+    "symptom": "mmcv/mmdet3d 模型在 NPU 上跑不起来，卡在 device、DDP、local_rank 或算子维度。",
+    "action": "1) train/test 入口加 `import torch_npu; from torch_npu.contrib import transfer_to_npu`；2) 把 `MMDataParallel/MMDistributedDataParallel` 换成 `mmcv.device.npu.NPUDataParallel/NPUDistributedDataParallel`，`model.npu()`；3) 加 `--local-rank` 参数；4) 删除/注释 CUDA-only 模块（如 BEVDetTRT/DAL）；5) 调整 mmcv/mmseg 版本断言；6) `bev_pool_v2`→`mx_driving.point.bev_pool_v3`；7) matmul 前把 >6D 张量 reshape 成 5D。",
+    "evidence": {
+      "source": "DrivingSDK/docs/zh/migration_tuning/model_migration.md",
+      "detail": "文档以 BEVDet 为例逐项给出传统手工迁移步骤：transfer_to_npu、NPUDataParallel/NPUDistributedDataParallel、--local-rank、删除 CUDA-only 模块、mmcv/mmseg 版本断言、bev_pool_v3、matmul 维度适配。"
+    },
+    "confidence": "observed",
+    "tags": [
+      "migration",
+      "bevdet",
+      "mmcv",
+      "npudataparallel",
+      "matmul"
+    ],
+    "applies_to": {
+      "model_types": [
+        "BEV",
+        "point-cloud",
+        "autonomous-driving"
+      ],
+      "frameworks": [
+        "DrivingSDK",
+        "PyTorch",
+        "torch_npu",
+        "mmcv"
+      ],
+      "hardware": [
+        "Ascend910"
+      ],
+      "software": {}
+    },
+    "caveats": [
+      "步骤只保证可运行，不代表性能最优；迁移后再按 model_optimization 优化",
+      "删除 CUDA 模块前确认运行时不会走该分支"
+    ],
+    "source_run": "DrivingSDK/docs/zh/migration_tuning/model_migration.md",
+    "created_at": "2026-11-25",
+    "last_verified": "2026-11-25",
+    "usage": {
+      "applied": 0,
+      "success": 0,
+      "failed": 0
+    },
+    "sub_category": "migration_audit",
+    "sop_phases": [
+      "P0",
+      "P1"
+    ],
+    "expert_role": null,
+    "edit_layer": null,
+    "precision_impact": "n/a",
+    "polarity": "positive"
+  },
+  {
+    "id": "code-20261125-000004",
+    "category": "code",
+    "title": "先读模型 README 的『变更说明』和『FAQ』：往往直接列出瓶颈算子和环境坑",
+    "symptom": "面对几十个 model_examples 不知道哪些优化已被验证；重复踩 FAQ 中的环境问题。",
+    "action": "把每个模型的『变更说明』当作优化历史索引：出现『瓶颈算子优化』『训练脚本优化』『FA 替换』『hostbound』『性能优化』就回查对应 patch/README；FAQ 先收集环境错误模式（版本断言、libGL、HCCL、OOM），再开始跑模型。",
+    "evidence": {
+      "source": "DrivingSDK/model_examples/PointTransformerV3/README.md",
+      "detail": "PointTransformerV3 变更说明直接列出 hostbound 优化、Hilbert SFC、NpuFusedAdam、sort AICPU 修复；UniAD 变更说明提到消除 free time、FA 替换；Sparse4D 变更说明记录 Patcher 2.0/A5 适配。"
+    },
+    "confidence": "observed",
+    "tags": [
+      "readme",
+      "changelog",
+      "faq",
+      "code-reading",
+      "optimization-history"
+    ],
+    "applies_to": {
+      "model_types": [
+        "any"
+      ],
+      "frameworks": [
+        "DrivingSDK",
+        "any"
+      ],
+      "hardware": [
+        "Ascend910"
+      ],
+      "software": {}
+    },
+    "caveats": [
+      "变更说明通常不给完整实现细节，需结合 patch/代码确认",
+      "不同版本差异大，按 commit id 对齐"
+    ],
+    "source_run": "DrivingSDK/model_examples/PointTransformerV3/README.md",
+    "created_at": "2026-11-25",
+    "last_verified": "2026-11-25",
+    "usage": {
+      "applied": 0,
+      "success": 0,
+      "failed": 0
+    },
+    "sub_category": "migration_audit",
+    "sop_phases": [
+      "P0",
+      "P1"
+    ],
+    "expert_role": null,
+    "edit_layer": null,
+    "precision_impact": "n/a",
+    "polarity": "positive"
+  },
+  {
+    "id": "code-20261125-000007",
+    "category": "code",
+    "title": "NPU 适配搜索关键词：CUDA 风格 API、mmcv DDP、bev_pool、flash_attn、torch.linalg",
+    "symptom": "接手新仓库不知道哪些代码需要迁移，容易漏掉 CPU 回退和自定义 CUDA 算子。",
+    "action": "全局搜索 `.cuda()`、`torch.cuda`、`device='cuda'`、`pin_memory`、`cuda.amp`、`nccl`、`MMDataParallel/MMDistributedDataParallel`、`flash_attn`、`torch_scatter`、`bev_pool_v2`、`MultiScaleDeformableAttn`、`torch.linalg`、`.item()`/`.cpu()`/`.npu()`；把结果分成『必须改』『import-only 可 skip』『可换 mx_driving/torch_npu 算子』三类。",
+    "evidence": {
+      "source": "DrivingSDK/docs/zh/migration_tuning/model_migration.md",
+      "detail": "model_migration 和 model_optimization 文档覆盖 transfer_to_npu、NPUDataParallel、bev_pool_v2→v3、matmul 维度、CPU 回退和同步点；patcher 文档覆盖 flash_attn/torch_scatter 等 import-only 模块。"
+    },
+    "confidence": "observed",
+    "tags": [
+      "search",
+      "cuda",
+      "mmcv",
+      "torch-linalg",
+      "cpu-fallback",
+      "code-reading"
+    ],
+    "applies_to": {
+      "model_types": [
+        "BEV",
+        "point-cloud",
+        "autonomous-driving"
+      ],
+      "frameworks": [
+        "DrivingSDK",
+        "PyTorch",
+        "torch_npu",
+        "mmcv"
+      ],
+      "hardware": [
+        "Ascend910"
+      ],
+      "software": {}
+    },
+    "caveats": [
+      "搜索结果要结合执行路径判断，不是所有 CUDA 分支都会走到",
+      "import-only 的 CUDA 模块可以用 skip_import，不一定要改源码"
+    ],
+    "source_run": "DrivingSDK/docs/zh/migration_tuning/model_migration.md",
+    "created_at": "2026-11-25",
+    "last_verified": "2026-11-25",
+    "usage": {
+      "applied": 0,
+      "success": 0,
+      "failed": 0
+    },
+    "sub_category": "migration_audit",
+    "sop_phases": [
+      "P1",
+      "P4"
+    ],
+    "expert_role": null,
+    "edit_layer": null,
+    "precision_impact": "n/a",
+    "polarity": "positive"
   },
   {
     "id": "code-20261125-000001",
@@ -161,7 +257,15 @@
       "applied": 0,
       "success": 0,
       "failed": 0
-    }
+    },
+    "sub_category": "patch_mechanism",
+    "sop_phases": [
+      "P1"
+    ],
+    "expert_role": null,
+    "edit_layer": null,
+    "precision_impact": "n/a",
+    "polarity": "positive"
   },
   {
     "id": "code-20261125-000002",
@@ -207,99 +311,16 @@
       "applied": 0,
       "success": 0,
       "failed": 0
-    }
-  },
-  {
-    "id": "code-20261125-000003",
-    "category": "code",
-    "title": "手工迁移 BEVDet 类模型的检查清单（transfer_to_npu / NPUDataParallel / local-rank / CUDA-only 模块 / >6D matmul）",
-    "symptom": "mmcv/mmdet3d 模型在 NPU 上跑不起来，卡在 device、DDP、local_rank 或算子维度。",
-    "action": "1) train/test 入口加 `import torch_npu; from torch_npu.contrib import transfer_to_npu`；2) 把 `MMDataParallel/MMDistributedDataParallel` 换成 `mmcv.device.npu.NPUDataParallel/NPUDistributedDataParallel`，`model.npu()`；3) 加 `--local-rank` 参数；4) 删除/注释 CUDA-only 模块（如 BEVDetTRT/DAL）；5) 调整 mmcv/mmseg 版本断言；6) `bev_pool_v2`→`mx_driving.point.bev_pool_v3`；7) matmul 前把 >6D 张量 reshape 成 5D。",
-    "evidence": {
-      "source": "DrivingSDK/docs/zh/migration_tuning/model_migration.md",
-      "detail": "文档以 BEVDet 为例逐项给出传统手工迁移步骤：transfer_to_npu、NPUDataParallel/NPUDistributedDataParallel、--local-rank、删除 CUDA-only 模块、mmcv/mmseg 版本断言、bev_pool_v3、matmul 维度适配。"
     },
-    "confidence": "observed",
-    "tags": [
-      "migration",
-      "bevdet",
-      "mmcv",
-      "npudataparallel",
-      "matmul"
+    "sub_category": "patch_mechanism",
+    "sop_phases": [
+      "P1",
+      "P5a"
     ],
-    "applies_to": {
-      "model_types": [
-        "perception",
-        "BEV",
-        "any"
-      ],
-      "frameworks": [
-        "DrivingSDK",
-        "PyTorch",
-        "torch_npu",
-        "mmcv"
-      ],
-      "hardware": [
-        "Ascend910"
-      ],
-      "software": {}
-    },
-    "caveats": [
-      "步骤只保证可运行，不代表性能最优；迁移后再按 model_optimization 优化",
-      "删除 CUDA 模块前确认运行时不会走该分支"
-    ],
-    "source_run": "DrivingSDK/docs/zh/migration_tuning/model_migration.md",
-    "created_at": "2026-11-25",
-    "last_verified": "2026-11-25",
-    "usage": {
-      "applied": 0,
-      "success": 0,
-      "failed": 0
-    }
-  },
-  {
-    "id": "code-20261125-000004",
-    "category": "code",
-    "title": "先读模型 README 的『变更说明』和『FAQ』：往往直接列出瓶颈算子和环境坑",
-    "symptom": "面对几十个 model_examples 不知道哪些优化已被验证；重复踩 FAQ 中的环境问题。",
-    "action": "把每个模型的『变更说明』当作优化历史索引：出现『瓶颈算子优化』『训练脚本优化』『FA 替换』『hostbound』『性能优化』就回查对应 patch/README；FAQ 先收集环境错误模式（版本断言、libGL、HCCL、OOM），再开始跑模型。",
-    "evidence": {
-      "source": "DrivingSDK/model_examples/PointTransformerV3/README.md",
-      "detail": "PointTransformerV3 变更说明直接列出 hostbound 优化、Hilbert SFC、NpuFusedAdam、sort AICPU 修复；UniAD 变更说明提到消除 free time、FA 替换；Sparse4D 变更说明记录 Patcher 2.0/A5 适配。"
-    },
-    "confidence": "observed",
-    "tags": [
-      "readme",
-      "changelog",
-      "faq",
-      "code-reading",
-      "optimization-history"
-    ],
-    "applies_to": {
-      "model_types": [
-        "any"
-      ],
-      "frameworks": [
-        "DrivingSDK",
-        "any"
-      ],
-      "hardware": [
-        "Ascend910"
-      ],
-      "software": {}
-    },
-    "caveats": [
-      "变更说明通常不给完整实现细节，需结合 patch/代码确认",
-      "不同版本差异大，按 commit id 对齐"
-    ],
-    "source_run": "DrivingSDK/model_examples/PointTransformerV3/README.md",
-    "created_at": "2026-11-25",
-    "last_verified": "2026-11-25",
-    "usage": {
-      "applied": 0,
-      "success": 0,
-      "failed": 0
-    }
+    "expert_role": null,
+    "edit_layer": null,
+    "precision_impact": "n/a",
+    "polarity": "positive"
   },
   {
     "id": "code-20261125-000005",
@@ -345,7 +366,16 @@
       "applied": 0,
       "success": 0,
       "failed": 0
-    }
+    },
+    "sub_category": "patch_mechanism",
+    "sop_phases": [
+      "P1",
+      "P5a"
+    ],
+    "expert_role": null,
+    "edit_layer": null,
+    "precision_impact": "n/a",
+    "polarity": "positive"
   },
   {
     "id": "code-20261125-000006",
@@ -392,54 +422,16 @@
       "applied": 0,
       "success": 0,
       "failed": 0
-    }
-  },
-  {
-    "id": "code-20261125-000007",
-    "category": "code",
-    "title": "NPU 适配搜索关键词：CUDA 风格 API、mmcv DDP、bev_pool、flash_attn、torch.linalg",
-    "symptom": "接手新仓库不知道哪些代码需要迁移，容易漏掉 CPU 回退和自定义 CUDA 算子。",
-    "action": "全局搜索 `.cuda()`、`torch.cuda`、`device='cuda'`、`pin_memory`、`cuda.amp`、`nccl`、`MMDataParallel/MMDistributedDataParallel`、`flash_attn`、`torch_scatter`、`bev_pool_v2`、`MultiScaleDeformableAttn`、`torch.linalg`、`.item()`/`.cpu()`/`.npu()`；把结果分成『必须改』『import-only 可 skip』『可换 mx_driving/torch_npu 算子』三类。",
-    "evidence": {
-      "source": "DrivingSDK/docs/zh/migration_tuning/model_migration.md",
-      "detail": "model_migration 和 model_optimization 文档覆盖 transfer_to_npu、NPUDataParallel、bev_pool_v2→v3、matmul 维度、CPU 回退和同步点；patcher 文档覆盖 flash_attn/torch_scatter 等 import-only 模块。"
     },
-    "confidence": "observed",
-    "tags": [
-      "search",
-      "cuda",
-      "mmcv",
-      "torch-linalg",
-      "cpu-fallback",
-      "code-reading"
+    "sub_category": "patch_mechanism",
+    "sop_phases": [
+      "P5a",
+      "P5b"
     ],
-    "applies_to": {
-      "model_types": [
-        "any"
-      ],
-      "frameworks": [
-        "DrivingSDK",
-        "PyTorch",
-        "torch_npu",
-        "mmcv"
-      ],
-      "hardware": [
-        "Ascend910"
-      ],
-      "software": {}
-    },
-    "caveats": [
-      "搜索结果要结合执行路径判断，不是所有 CUDA 分支都会走到",
-      "import-only 的 CUDA 模块可以用 skip_import，不一定要改源码"
-    ],
-    "source_run": "DrivingSDK/docs/zh/migration_tuning/model_migration.md",
-    "created_at": "2026-11-25",
-    "last_verified": "2026-11-25",
-    "usage": {
-      "applied": 0,
-      "success": 0,
-      "failed": 0
-    }
+    "expert_role": null,
+    "edit_layer": null,
+    "precision_impact": "n/a",
+    "polarity": "positive"
   },
   {
     "id": "code-20261125-000008",
@@ -486,7 +478,168 @@
       "applied": 0,
       "success": 0,
       "failed": 0
-    }
+    },
+    "sub_category": "patch_mechanism",
+    "sop_phases": [
+      "P1",
+      "P5a"
+    ],
+    "expert_role": null,
+    "edit_layer": null,
+    "precision_impact": "n/a",
+    "polarity": "positive"
+  },
+  {
+    "id": "code-20260101-000001",
+    "category": "code",
+    "title": "diffusers 扩散 pipeline：先找 text_encoder / transformer(DiT) / vae 三个属性",
+    "symptom": "面对 diffusers 风格仓库，不知道调用链从哪里进入、阶段怎么切",
+    "action": "从 pipeline 类（如 *Pipeline）的 __call__ 入手，定位 self.text_encoder、self.transformer/self.unet、self.vae 的调用点；再看 encode_prompt、denoising loop、vae.decode",
+    "evidence": {
+      "source": "diffusers 代码结构经验",
+      "detail": "大多数 diffusers pipeline 沿用该结构；自研 pipeline 可能重命名"
+    },
+    "confidence": "observed",
+    "tags": [
+      "diffusers",
+      "pipeline",
+      "dit",
+      "vae",
+      "call-chain"
+    ],
+    "applies_to": {
+      "model_types": [
+        "DiT",
+        "VAE",
+        "diffusion"
+      ],
+      "frameworks": [
+        "diffusers"
+      ]
+    },
+    "caveats": [
+      "不要按类名猜，实际以启动脚本和 __call__ 为准"
+    ],
+    "source_run": "",
+    "created_at": "2026-01-01",
+    "last_verified": "2026-12-04",
+    "usage": {
+      "applied": 1,
+      "success": 1,
+      "failed": 0
+    },
+    "notes": [
+      "Qwen-Image 2.1 Turbo P1 调用链拆解验证：diffusers pipeline 的 text_encoder/transformer/vae 三段定位有效"
+    ],
+    "sub_category": "pipeline_structure",
+    "sop_phases": [
+      "P1",
+      "P2"
+    ],
+    "expert_role": null,
+    "edit_layer": null,
+    "precision_impact": "n/a",
+    "polarity": "positive"
+  },
+  {
+    "id": "code-20260101-000002",
+    "category": "code",
+    "title": "自研框架从启动脚本 main() 和配置构建处追执行路径",
+    "symptom": "cosmos-framework 等自研框架没有标准 Pipeline 类，按目录结构很难判断真实执行路径",
+    "action": "先读启动脚本的环境变量和 python 入口；从 main()/build_model()/load_checkpoint() 追到实际 forward/train_step；不要按框架名字猜结构",
+    "evidence": {
+      "source": "自研框架调优经验",
+      "detail": "启动脚本是调用链的唯一可靠起点"
+    },
+    "confidence": "observed",
+    "tags": [
+      "custom-framework",
+      "cosmos-framework",
+      "call-chain",
+      "launch-script"
+    ],
+    "applies_to": {
+      "model_types": [
+        "any"
+      ],
+      "frameworks": [
+        "cosmos-framework",
+        "any"
+      ]
+    },
+    "caveats": [
+      "配置可能有多层继承，注意实际生效值"
+    ],
+    "source_run": "",
+    "created_at": "2026-01-01",
+    "last_verified": "2026-01-01",
+    "usage": {
+      "applied": 0,
+      "success": 0,
+      "failed": 0
+    },
+    "sub_category": "pipeline_structure",
+    "sop_phases": [
+      "P1"
+    ],
+    "expert_role": null,
+    "edit_layer": null,
+    "precision_impact": "n/a",
+    "polarity": "positive"
+  },
+  {
+    "id": "code-20260101-000004",
+    "category": "code",
+    "title": "扩散模型优先拆 text_encoder / DiT / VAE 三段",
+    "symptom": "端到端时延高，但不知道时间花在哪个子模型",
+    "action": "先分别在 prompt 编码与图像编码、DiT 去噪循环、VAE decode 三处打点；确认占比最高的阶段后再针对性 profiling",
+    "evidence": {
+      "source": "npu-model-tuning 初始经验",
+      "detail": "扩散 pipeline 常见结构；阶段占比因模型和分辨率差异很大"
+    },
+    "confidence": "observed",
+    "tags": [
+      "diffusion",
+      "timing",
+      "dit",
+      "vae"
+    ],
+    "applies_to": {
+      "model_types": [
+        "DiT",
+        "VAE",
+        "diffusion"
+      ],
+      "frameworks": [
+        "diffusers",
+        "cosmos-framework",
+        "any"
+      ]
+    },
+    "caveats": [
+      "打点前必须 synchronize，否则测到的是下发耗时",
+      "DiT 去噪要同时记录总耗时和单步时间（5 步预热后逐 step 采集）"
+    ],
+    "source_run": "",
+    "created_at": "2026-01-01",
+    "last_verified": "2026-12-04",
+    "usage": {
+      "applied": 1,
+      "success": 1,
+      "failed": 0
+    },
+    "notes": [
+      "Qwen-Image 2.1 Turbo P2 阶段拆分验证：DiT 82.70% / VAE 14.20% / text encoder 2.39%"
+    ],
+    "sub_category": "pipeline_structure",
+    "sop_phases": [
+      "P1",
+      "P2"
+    ],
+    "expert_role": null,
+    "edit_layer": null,
+    "precision_impact": "n/a",
+    "polarity": "positive"
   },
   {
     "id": "code-20261125-000009",
@@ -534,132 +687,15 @@
       "applied": 0,
       "success": 0,
       "failed": 0
-    }
-  },
-  {
-    "id": "code-20261203-971148",
-    "category": "code",
-    "title": "MiniMind 训练脚本没有 --max_steps：按 batch_size×20 构造样本子集把 1 epoch 限制为 20 step",
-    "symptom": "train_pretrain.py 只按 epoch 循环，缺少 --max_steps 参数，无法直接满足训练基线要求的 20-step 协议。",
-    "action": "从原始 JSONL 取前 batch_size×20 条样本（batch_size=32 → 640 条）生成 pretrain_20step_subset.jsonl，使用 --epochs 1 --data_path subset 运行；不修改 batch、优化器、并行策略与精度配置，并在 baseline.json protocol.subset_note 记录该限制方式。",
-    "evidence": {
-      "source": "/home/wjh/minimind/perf_reports/20261202/baseline.json",
-      "detail": "640 条子集 + batch_size=32 + epochs=1 产生 20 step；后 10 步平均 0.224229 s/step，抖动 3.41%，验证子集方式可复现 20-step 协议。"
     },
-    "confidence": "verified",
-    "tags": [
-      "minimind",
-      "training-baseline",
-      "20-step",
-      "data-subset"
+    "sub_category": "pipeline_structure",
+    "sop_phases": [
+      "P1",
+      "P2"
     ],
-    "applies_to": {
-      "model_types": [
-        "decoder-only-llm"
-      ],
-      "frameworks": [
-        "PyTorch",
-        "torch_npu"
-      ],
-      "hardware": [
-        "Ascend910"
-      ],
-      "software": {}
-    },
-    "caveats": [
-      "子集只用于性能基线，不代表完整训练收敛行为",
-      "不同 batch_size 需要重新计算子集行数"
-    ],
-    "source_run": "20261202 MiniMind P1+P2 rerun",
-    "created_at": "2026-12-03",
-    "last_verified": "2026-12-03",
-    "usage": {
-      "applied": 0,
-      "success": 0,
-      "failed": 0
-    }
-  },
-  {
-    "id": "code-20261204-be00d2",
-    "category": "code",
-    "title": "Qwen-Image 2.1 DiT 的共享 modulation 在每个 block 重复 select/tanh",
-    "symptom": "DiT 每个 denoise step 对 32 个 block 重复做相同的 modulation 行选择和 gate tanh，SelectV2+Tanh 占 kernel 时间约 5.3%",
-    "action": "在 QwenImage21Transformer2DModel.forward 的 block 循环外预计算 _select_modulation_rows 结果和 tanh(gate)，block 内复用",
-    "evidence": {
-      "detail": "transformer_qwenimage21.py:965 只计算一次 modulation；631-647 每个 block 重复 4 次 _select_modulation_rows 与 2 次 tanh；profiling SelectV2 3.364% + Tanh 1.932%"
-    },
-    "confidence": "hypothesis",
-    "tags": [
-      "qwen-image",
-      "dit",
-      "modulation",
-      "select",
-      "tanh",
-      "fusion"
-    ],
-    "applies_to": {
-      "model_types": [
-        "DiT"
-      ],
-      "frameworks": [
-        "diffusers"
-      ],
-      "hardware": [
-        "Ascend910"
-      ],
-      "software": {}
-    },
-    "caveats": [
-      "尚未在 P5 实测，需验证 block 间 modulation 相同且精度 bit-exact"
-    ],
-    "source_run": "/mnt/sfs_turbo/wjh/qwen-image-21-turbo/perf_reports/20261204",
-    "created_at": "2026-12-04",
-    "last_verified": "2026-12-04",
-    "usage": {
-      "applied": 0,
-      "success": 0,
-      "failed": 0
-    }
-  },
-  {
-    "id": "code-20261204-c1ecc1",
-    "category": "code",
-    "title": "Qwen-Image 2.1 VAE tile blend 的 Python 逐行循环会产生数万次 aclnnMuls",
-    "symptom": "VAE tiled_decode 的 blend_v/blend_h 每个 tile 边界 64 次 Python 循环，host API 数量异常",
-    "action": "将 blend_v/blend_h 改为张量切片一次性权重斜坡 lerp；检查 aclnnMuls/aclnnAdd 调用数是否下降",
-    "evidence": {
-      "detail": "autoencoder_kl_qwenimage21.py:1363-1378；本次 profile aclnnMuls 33,536 次 / 780.935 ms，device Muls 33,273 kernel；约 229 次 blend 调用 × 64 次循环"
-    },
-    "confidence": "hypothesis",
-    "tags": [
-      "qwen-image",
-      "vae",
-      "tiled_decode",
-      "blend",
-      "host-overhead"
-    ],
-    "applies_to": {
-      "model_types": [
-        "VAE"
-      ],
-      "frameworks": [
-        "diffusers"
-      ],
-      "hardware": [
-        "Ascend910"
-      ],
-      "software": {}
-    },
-    "caveats": [
-      "尚未在 P5 实测，需验证输出 cosine >= 0.999 与边界权重一致"
-    ],
-    "source_run": "/mnt/sfs_turbo/wjh/qwen-image-21-turbo/perf_reports/20261204",
-    "created_at": "2026-12-04",
-    "last_verified": "2026-12-04",
-    "usage": {
-      "applied": 0,
-      "success": 0,
-      "failed": 0
-    }
+    "expert_role": null,
+    "edit_layer": null,
+    "precision_impact": "n/a",
+    "polarity": "positive"
   }
 ]

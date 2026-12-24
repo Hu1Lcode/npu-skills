@@ -60,6 +60,21 @@ TASK_CATEGORIES = {
     "precision_compare": ["optimization", "device"],
 }
 CONFIDENCES = ("verified", "observed", "hypothesis")
+SUB_CATEGORIES = {
+    "code": ("pipeline_structure", "patch_mechanism", "migration_audit"),
+    "device": ("env_dependency", "card_and_baseline", "profiler_and_roofline", "distributed_runtime", "compiler_and_dtype"),
+    "optimization": ("layer0_warmstart", "layer1_cpu_host", "layer2_npu_compute", "layer3_comm_parallel", "layer4_memory_graph", "lossy_deferred"),
+}
+EXPERT_ROLES = ("warmstart", "cpu_host", "npu_compute", "comm_parallel", "memory_graph")
+PRECISION_IMPACTS = ("lossless", "op_approx", "lossy", "n/a")
+SUB_TO_LAYER = {
+    "layer0_warmstart": ("warmstart", 0),
+    "layer1_cpu_host": ("cpu_host", 1),
+    "layer2_npu_compute": ("npu_compute", 2),
+    "layer3_comm_parallel": ("comm_parallel", 3),
+    "layer4_memory_graph": ("memory_graph", 4),
+    "lossy_deferred": ("npu_compute", 2),
+}
 
 
 def canonical_category(value, fallback=None):
@@ -226,7 +241,8 @@ def _passes_hard_scope(entry, soc_version=None, cann_version=None, torch_npu_ver
 
 
 def score_entry(entry, terms, model_type=None, framework=None, query=None,
-                soc_version=None, cann_version=None, torch_npu_version=None, mode=None):
+                soc_version=None, cann_version=None, torch_npu_version=None, mode=None,
+                expert_role=None, phase=None):
     title = str(entry.get("title", "")).lower()
     symptom = str(entry.get("symptom", "")).lower()
     action = str(entry.get("action", "")).lower()
@@ -278,6 +294,10 @@ def score_entry(entry, terms, model_type=None, framework=None, query=None,
     if torch_npu_version and applies.get("torch_npu_versions") and _scope_matches(applies.get("torch_npu_versions"), torch_npu_version):
         if "any" not in [str(x).lower() for x in applies.get("torch_npu_versions", [])]:
             score += 2.0
+    if expert_role and entry.get("expert_role") == expert_role:
+        score += 4.0
+    if phase and phase in (entry.get("sop_phases") or []):
+        score += 2.5
     confidence = entry.get("confidence", "observed")
     score += {"verified": 3.0, "observed": 1.0, "hypothesis": 0.0}.get(confidence, 0.0)
     if entry.get("last_verified"):
@@ -326,7 +346,8 @@ def format_entry(entry, index):
 def search_entries(store, categories=None, query=None, model_type=None, framework=None,
                    tag=None, confidence=None, limit=10, include_all=False,
                    soc_version=None, cann_version=None, torch_npu_version=None,
-                   mode=None, polarity=None):
+                   mode=None, polarity=None, expert_role=None, sub_category=None,
+                   phase=None, lossless_only=False):
     """按多个类别合并检索经验；供 CLI 与统一路由脚本复用。"""
     if categories is None:
         categories = list(CATEGORY_FILES)
@@ -359,6 +380,14 @@ def search_entries(store, categories=None, query=None, model_type=None, framewor
             continue
         if polarity and entry.get("polarity", "positive") != polarity:
             continue
+        if expert_role and entry.get("expert_role") != expert_role:
+            continue
+        if sub_category and entry.get("sub_category") != sub_category:
+            continue
+        if phase and phase not in (entry.get("sop_phases") or []):
+            continue
+        if lossless_only and entry.get("precision_impact") == "lossy":
+            continue
         score = score_entry(
             entry,
             terms,
@@ -369,6 +398,8 @@ def search_entries(store, categories=None, query=None, model_type=None, framewor
             cann_version=cann_version,
             torch_npu_version=torch_npu_version,
             mode=mode,
+            expert_role=expert_role,
+            phase=phase,
         )
         if terms and score <= 0 and not include_all:
             continue
@@ -398,6 +429,10 @@ def cmd_search(args):
         torch_npu_version=args.torch_npu_version,
         mode=args.mode,
         polarity=args.polarity,
+        expert_role=args.expert_role,
+        sub_category=args.sub_category,
+        phase=args.phase,
+        lossless_only=args.lossless_only,
     )
     if args.json:
         with open(args.json, "w", encoding="utf-8") as handle:
@@ -444,6 +479,22 @@ def build_entry(args):
         entry["error_patterns"] = [item.strip() for item in args.error_patterns.split(",") if item.strip()]
     if args.failure_boundary:
         entry["failure_boundary"] = args.failure_boundary
+    if args.sub_category:
+        entry["sub_category"] = args.sub_category
+    if args.phases:
+        entry["sop_phases"] = [p.strip() for p in args.phases.split(",") if p.strip()]
+    if args.expert_role:
+        entry["expert_role"] = args.expert_role
+    if args.edit_layer is not None:
+        entry["edit_layer"] = args.edit_layer
+    elif entry.get("sub_category") in SUB_TO_LAYER:
+        r_auto, l_auto = SUB_TO_LAYER[entry["sub_category"]]
+        entry.setdefault("expert_role", r_auto)
+        entry["edit_layer"] = l_auto
+    if args.precision_impact:
+        entry["precision_impact"] = args.precision_impact
+    else:
+        entry["precision_impact"] = "lossless" if args.category == "optimization" else "n/a"
     return entry
 
 
@@ -527,18 +578,34 @@ def cmd_update(args):
 def cmd_stats(args):
     entries = load_entries(args.store)
     by_category = {}
+    by_sub_category = {}
+    by_expert_role = {}
+    by_precision = {}
+    by_polarity = {}
     by_confidence = {}
     top_tags = {}
     for entry in entries:
         category = entry.get("category", "?")
+        sub = entry.get("sub_category", "unclassified")
+        role = entry.get("expert_role") or "none"
+        prec = entry.get("precision_impact", "n/a")
+        pol = entry.get("polarity", "positive")
         confidence = entry.get("confidence", "?")
         by_category[category] = by_category.get(category, 0) + 1
+        by_sub_category[sub] = by_sub_category.get(sub, 0) + 1
+        by_expert_role[role] = by_expert_role.get(role, 0) + 1
+        by_precision[prec] = by_precision.get(prec, 0) + 1
+        by_polarity[pol] = by_polarity.get(pol, 0) + 1
         by_confidence[confidence] = by_confidence.get(confidence, 0) + 1
         for tag in entry.get("tags", []):
             top_tags[tag] = top_tags.get(tag, 0) + 1
     print(f"store: {args.store}")
     print(f"total: {len(entries)}")
     print("by category:", json.dumps(by_category, ensure_ascii=False))
+    print("by sub_category:", json.dumps(dict(sorted(by_sub_category.items())), ensure_ascii=False))
+    print("by expert_role:", json.dumps(dict(sorted(by_expert_role.items())), ensure_ascii=False))
+    print("by precision_impact:", json.dumps(dict(sorted(by_precision.items())), ensure_ascii=False))
+    print("by polarity:", json.dumps(dict(sorted(by_polarity.items())), ensure_ascii=False))
     print("by confidence:", json.dumps(by_confidence, ensure_ascii=False))
     print("top tags:", json.dumps(sorted(top_tags.items(), key=lambda kv: -kv[1])[:20], ensure_ascii=False))
     return 0
@@ -565,6 +632,10 @@ def main():
     search.add_argument("--torch-npu-version", default=None, help="硬作用域过滤：torch_npu 版本前缀")
     search.add_argument("--mode", choices=("inference", "training"), default=None, help="硬作用域过滤：运行模式")
     search.add_argument("--polarity", choices=("positive", "anti_pattern"), default=None, help="按正/负经验筛选")
+    search.add_argument("--expert-role", choices=EXPERT_ROLES, default=None, help="按 4-Expert/warmstart 角色筛选")
+    search.add_argument("--sub-category", default=None, help="按二级子分类筛选")
+    search.add_argument("--phase", default=None, help="按 SOP 阶段筛选，如 P2/P3/P5a")
+    search.add_argument("--lossless-only", action="store_true", help="排除 precision_impact=lossy 的有损经验")
     search.add_argument("--all", action="store_true", help="即使 query 无命中，也列出经验")
     search.add_argument("--json", default=None)
 
@@ -587,6 +658,11 @@ def main():
     add.add_argument("--modes", default=None, help="逗号分隔适用模式：inference,training")
     add.add_argument("--polarity", choices=("positive", "anti_pattern"), default="positive")
     add.add_argument("--failure-boundary", default=None, help="负样本触发条件与边界说明")
+    add.add_argument("--sub-category", default=None, help="二级子分类")
+    add.add_argument("--expert-role", choices=EXPERT_ROLES, default=None, help="归属专家角色（optimization 推荐）")
+    add.add_argument("--edit-layer", type=int, choices=(0, 1, 2, 3, 4), default=None, help="对应叠加层 0..4")
+    add.add_argument("--phases", default=None, help="逗号分隔适用 SOP 阶段，如 P4,P5a")
+    add.add_argument("--precision-impact", choices=PRECISION_IMPACTS, default=None, help="精度影响：lossless/op_approx/lossy/n/a")
     add.add_argument("--caveats", default=None, help="分号分隔")
     add.add_argument("--error-patterns", default=None)
     add.add_argument("--source-run", default=None)

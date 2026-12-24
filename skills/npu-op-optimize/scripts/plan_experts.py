@@ -455,6 +455,25 @@ def build_plan(
 
     signals = _extract_roofline_signals(slo)
     raw_items = analysis.get("items", []) if analysis and isinstance(analysis.get("items"), list) else []
+    recall_path = os.path.join(out_dir, "agent", "experience_recall.json")
+    recalled_by_role: dict[str, list[str]] = {r: [] for r in EXPERT_ORDER}
+    if os.path.isfile(recall_path):
+        try:
+            with open(recall_path, "r", encoding="utf-8") as handle:
+                recalled_entries = json.load(handle)
+            if isinstance(recalled_entries, list):
+                for entry in recalled_entries:
+                    if not isinstance(entry, dict):
+                        continue
+                    if not allow_lossy and entry.get("precision_impact") == "lossy":
+                        continue
+                    er = entry.get("expert_role")
+                    eid = entry.get("id")
+                    if isinstance(er, str) and er in recalled_by_role and isinstance(eid, str):
+                        if eid not in recalled_by_role[er]:
+                            recalled_by_role[er].append(eid)
+        except (OSError, json.JSONDecodeError):
+            pass
 
     deferred_lossy: list[dict[str, Any]] = []
     routed_items: dict[str, list[dict[str, Any]]] = {role: [] for role in EXPERT_ORDER}
@@ -526,6 +545,7 @@ def build_plan(
             "activation_reason": act_reason,
             "prune_reason": prune_reason,
             "item_ids": [it["id"] for it in items_for_role],
+            "recalled_experience_ids": recalled_by_role.get(role, []),
             "items": items_for_role if active else [],
         }
 
