@@ -20,11 +20,11 @@
 ### A. AICPU 占比高（典型 30%–80%）
 - **证据**：`kernel_details.csv` 中 `Task Type=AICPU` 的 kernel 总时长远超 AICore/AIV。
 - **原因**：算子没落到 AI Core——常见于自定义 Python/numpy 逻辑、float64 运算、torch_npu 未实现的算子落到 CPU 侧、复杂 host 侧循环、动态 shape 导致无法编译。
-- **修复（只有环境变量/融合算子自动实施，其余列清单）**：
-  1. float64 → float32（NPU 对 float64 支持差；RoPE / 位置编码里的 float64 尤其致命）——代码改动，列清单。
-  2. 把热点原语换成 `torch_npu` 融合算子（attention/RMSNorm/RoPE/FFN，见 `fusion-op-catalog.md`）——无侵入自动项；先按 P1 模型结构与调用映射定位到具体 `file:line`，并注意融合可能引入舍入误差，必须做精度对比。
-  3. 把逐元素 Python 循环改为向量化 torch 操作——代码改动，列清单。
-  4. 若某算子确实未实现，考虑自定义算子或换等价表达——有侵入，列清单。
+- **修复（4-Expert 无损带开关自动实测；有损/架构级/自定义 C++ 算子列清单）**：
+  1. float64 → float32（NPU 对 float64 支持差；RoPE / 位置编码里的 float64 尤其致命）——`npu_compute` 带开关在 P5a 实测并过 P6 精度门禁。
+  2. 把热点原语换成 `torch_npu` 融合算子（attention/RMSNorm/RoPE/FFN，覆盖 DiT 与 VAE 等全组件）——`npu_compute` 自动项，必须定位 `file:line` 并过精度对比。
+  3. 把逐元素 Python 循环改为向量化 torch 操作——`cpu_host` / `npu_compute` 带开关在 P5a 实测。
+  4. 若某算子确实未实现，自定义 C++/AscendC 编译算子列入 `invasive_candidates.md`。
 - **案例**：OpenWAM AICPU ~73.3% → 换融合算子 + float64→float32 后 step 15.79→3.02 s/step。
 
 ### B. 首步/首次推理特别慢
@@ -34,8 +34,8 @@
 
 ### C. Host-bound / 下发开销大（算子多、单步 time 碎片化、CPU 忙）
 - **证据**：host 侧 CPU 占用高；kernel 都很小但数量极多；profiler 显示大量小 task 间隙、`enqueue/dequeue` 多。
-- **修复**：`TASK_QUEUE_ENABLE=2`（二级流水下发；旧版本不支持时再试 1）、`CPU_AFFINITY_CONF=2`（细粒度绑核；环境变量，自动）；算子融合减少数量（融合算子，自动）；`torch.compile` / torchair / 图模式（有侵入，列清单）。
-- **注意**：图模式/编译属有侵入，先列清单验证收益与兼容性。
+- **修复**：`TASK_QUEUE_ENABLE=2`（二级流水下发；旧版本不支持时再试 1）、`CPU_AFFINITY_CONF=2`（细粒度绑核；Layer 0 自动）；算子融合减少数量（Layer 2 自动）；消除 Host 同步点 `.item`/`.cpu`/`nonzero`（Layer 1 自动）；`ACLGraph` / `torch.compile(npugraph_ex)` 静态图捕获（Layer 4 带开关在 P5a 实测）。
+- **注意**：静态图捕获固定放在 Layer 4 最后叠加，避免上游算子变更触发重复重捕。
 
 ### D. 数据加载 / 预处理拖慢（训练 step 有空泡）
 - **证据**：dataloader 段耗时高；设备利用率周期性掉 0；step time 抖动大；worker 处理时间低于空闲间隔。

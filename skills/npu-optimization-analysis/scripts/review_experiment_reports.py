@@ -15,7 +15,17 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import sys
+
+OOM_COUPLING_RE = re.compile(
+    r"\boom\b|out of memory|expandable_segments|fragmentation|allocator|aclrtmalloc|显存不足|碎片",
+    re.I,
+)
+BOUNDARY_COUPLING_RE = re.compile(
+    r"offload|staging|boundary|resident|hook|边界|整块搬运|卸载",
+    re.I,
+)
 from datetime import datetime, timezone
 
 
@@ -36,6 +46,53 @@ def fmt_expected(value):
     if isinstance(value, list) and len(value) == 2:
         return f"{value[0]}% ~ {value[1]}%"
     return "待测量"
+
+
+def _detect_compound_coupling(item, report):
+    expected = item.get('expected_gain_pct')
+    upper = None
+    if isinstance(expected, list) and len(expected) == 2 and number(expected[1]):
+        upper = float(expected[1])
+    is_high_potential = (upper is not None and upper >= 10.0) or item.get('high_potential') is True
+    if not is_high_potential:
+        return None
+    precision = report.get('precision') if isinstance(report.get('precision'), dict) else {}
+    if precision.get('checked') is True and precision.get('passed') is False:
+        return None
+    p6 = report.get('p6_gate') if isinstance(report.get('p6_gate'), dict) else {}
+    parts = [
+        str(report.get('failure_reason') or ''),
+        str(report.get('notes') or ''),
+        str(report.get('recommendation') or ''),
+        str(report.get('compound_hint') or ''),
+        str(p6.get('notes') or ''),
+    ]
+    for imp in p6.get('other_impacts') or []:
+        if isinstance(imp, dict):
+            parts.append(str(imp.get('name') or ''))
+            parts.append(str(imp.get('detail') or ''))
+    text = ' '.join(parts)
+    explicit_hint = str(report.get('compound_hint') or '').strip()
+    trigger = None
+    if explicit_hint or report.get('coupling_detected') is True:
+        trigger = 'explicit_coupling'
+    elif OOM_COUPLING_RE.search(text):
+        trigger = 'oom_or_allocator_coupling'
+    elif BOUNDARY_COUPLING_RE.search(text):
+        trigger = 'boundary_or_offload_coupling'
+    if not trigger:
+        return None
+    default_pairing = (
+        '搭配 expandable_segments:True / VAE 常驻省显存 / 选择性重计算配对复测'
+        if trigger == 'oom_or_allocator_coupling'
+        else '排查请求边界 offload/staging Hook 与常驻层配置后配对复测'
+    )
+    return {
+        'source_item_id': item.get('id'),
+        'high_potential_upper_pct': upper,
+        'trigger': trigger,
+        'suggested_pairing': explicit_hint or default_pairing,
+    }
 
 
 def review_one(item, report, max_retries=2, min_accept_gain_pct=1.0):
@@ -71,9 +128,18 @@ def review_one(item, report, max_retries=2, min_accept_gain_pct=1.0):
     status = report.get("status")
     review["report_status"] = status
     if status == "blocked":
+        coupling = _detect_compound_coupling(item, report)
         review["verdict"] = "replan"
-        review["reason"] = f"实验被阻塞：{report.get('failure_reason') or '未说明原因'}；原方案不可行或依赖不满足"
-        review["next_action"] = "replan"
+        if coupling:
+            review["compound_replan"] = coupling
+            review["next_action"] = "compound_replan"
+            review["reason"] = (
+                f"高潜项被耦合阻塞（{coupling['trigger']}）：{report.get('failure_reason') or '未说明原因'}；"
+                f"晋升至下一轮配对组合实验：{coupling['suggested_pairing']}"
+            )
+        else:
+            review["reason"] = f"实验被阻塞：{report.get('failure_reason') or '未说明原因'}；原方案不可行或依赖不满足"
+            review["next_action"] = "replan"
         return review
     if status == "inconclusive":
         review["verdict"] = "inconclusive"
@@ -81,7 +147,16 @@ def review_one(item, report, max_retries=2, min_accept_gain_pct=1.0):
         review["next_action"] = "inconclusive"
         return review
     if status == "failed":
-        if retry_count >= max_retries:
+        coupling = _detect_compound_coupling(item, report)
+        if coupling and (retry_count >= max_retries or coupling["trigger"] == "oom_or_allocator_coupling"):
+            review["verdict"] = "replan"
+            review["compound_replan"] = coupling
+            review["next_action"] = "compound_replan"
+            review["reason"] = (
+                f"高潜项失败并命中耦合（{coupling['trigger']}）：{report.get('failure_reason') or '未说明原因'}；"
+                f"晋升至下一轮配对组合实验：{coupling['suggested_pairing']}"
+            )
+        elif retry_count >= max_retries:
             review["verdict"] = "replan"
             review["reason"] = (
                 f"实验失败且已达重试上限 ({retry_count}/{max_retries})："
@@ -133,9 +208,19 @@ def review_one(item, report, max_retries=2, min_accept_gain_pct=1.0):
         review["next_action"] = "retry"
         return review
     if p6_gate.get("passed") is not True:
-        review["verdict"] = "retry"
-        review["reason"] = "P6 安全红线未通过（非精度项），修复影响后重测；无法修复则回滚"
-        review["next_action"] = "retry"
+        coupling = _detect_compound_coupling(item, report)
+        if coupling and (retry_count >= max_retries or coupling["trigger"] == "explicit_coupling"):
+            review["verdict"] = "replan"
+            review["compound_replan"] = coupling
+            review["next_action"] = "compound_replan"
+            review["reason"] = (
+                f"高潜项 P6 非精度项触发耦合（{coupling['trigger']}），"
+                f"晋升至下一轮配对组合实验：{coupling['suggested_pairing']}"
+            )
+        else:
+            review["verdict"] = "retry"
+            review["reason"] = "P6 安全红线未通过（非精度项），修复影响后重测；无法修复则回滚"
+            review["next_action"] = "retry"
         return review
     if not number(actual):
         review["verdict"] = "retry"
@@ -143,6 +228,16 @@ def review_one(item, report, max_retries=2, min_accept_gain_pct=1.0):
         review["next_action"] = "retry"
         return review
     if actual < 0:
+        coupling = _detect_compound_coupling(item, report)
+        if coupling:
+            review["verdict"] = "replan"
+            review["compound_replan"] = coupling
+            review["next_action"] = "compound_replan"
+            review["reason"] = (
+                f"高潜项单测退化 {actual}% 但命中耦合（{coupling['trigger']}），"
+                f"晋升至下一轮配对组合实验而非直接丢弃：{coupling['suggested_pairing']}"
+            )
+            return review
         review["verdict"] = "rollback"
         review["reason"] = f"实际收益 {actual}% 为负，回滚该改动"
         review["next_action"] = "rollback"
@@ -249,9 +344,23 @@ def write_markdown(path, payload):
         "- `accept`：进入 P5b 串行叠加候选；每叠加一个点都要重新跑 P2 性能与 P6 安全门，最终以全栈复测为准；",
         "- `retry`：按修改后的实验方案返回 P5a 再测；P6 非精度项失败的先修复影响；",
         "- `rollback`：恢复原实现，记录到 `optimization_ledger.md`；",
-        "- `replan`：回到 P4 优化点分析，修正或替换该优化点。",
+        "- `replan`：回到 P4 优化点分析，修正或替换该优化点（`compound_replan` 自动进入下一轮配对组合侦察）。",
         "",
     ]
+    compound_list = payload.get("compound_replan_candidates") or []
+    if compound_list:
+        lines += [
+            "## 5. 高潜耦合复盘派生候选（Compound Replan）",
+            "",
+            "| 源优化点 | 预期上限 | 耦合类型 | 建议配对策略 |",
+            "|---|---:|---|---|",
+        ]
+        for c in compound_list:
+            up = f"{c['high_potential_upper_pct']}%" if c.get("high_potential_upper_pct") is not None else "-"
+            lines.append(
+                f"| `{c.get('source_item_id', '-')}` | {up} | `{c.get('trigger', '-')}` | {str(c.get('suggested_pairing', '')).replace('|', '/')} |"
+            )
+        lines.append("")
     with open(path, "w", encoding="utf-8") as handle:
         handle.write("\n".join(lines))
 
@@ -303,6 +412,9 @@ def main():
         )
         for item in items if isinstance(item, dict)
     ]
+    compound_candidates = [
+        item["compound_replan"] for item in reviews if isinstance(item.get("compound_replan"), dict)
+    ]
     summary = {
         "total": len(reviews),
         "accept": sum(1 for item in reviews if item["verdict"] == "accept"),
@@ -310,6 +422,7 @@ def main():
         "retry": sum(1 for item in reviews if item["verdict"] == "retry"),
         "rollback": sum(1 for item in reviews if item["verdict"] == "rollback"),
         "replan": sum(1 for item in reviews if item["verdict"] == "replan"),
+        "compound_replan": len(compound_candidates),
         "inconclusive": sum(1 for item in reviews if item["verdict"] == "inconclusive"),
         "p6_failed": sum(1 for item in reviews if item["report_status"] == "completed" and item["p6_passed"] is not True),
         "non_completed": sum(1 for item in reviews if item["report_status"] != "completed"),
@@ -321,6 +434,7 @@ def main():
         "experiment_reports_ref": "artifacts/experiment_reports.json",
         "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "summary": summary,
+        "compound_replan_candidates": compound_candidates,
         "reviews": reviews,
     }
     out_json = args.json or os.path.join(args.out_dir, "artifacts", "experiment_review.json")

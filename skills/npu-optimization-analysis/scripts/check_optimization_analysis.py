@@ -26,6 +26,8 @@ CONFIDENCES = {"high", "medium", "low"}
 INTRUSIONS = {"none", "low", "medium", "high"}
 EFFORTS = {"low", "medium", "high"}
 EVIDENCE_TYPES = {"profiling", "stage", "experience", "code"}
+EXPERT_ROLES = {"cpu_host", "npu_compute", "comm_parallel", "memory_graph"}
+COVERAGE_STATUSES = {"has_candidates", "verified_clean"}
 REQUIRED = {
     "schema_version", "mode", "baseline_ref", "profile_ref", "pipeline_ref",
     "profiling_analysis_ref", "summary", "items", "do_not_pursue",
@@ -67,7 +69,7 @@ def check_gain(value, label, errors, allow_none=False):
         errors.append(f"{label} 上限不能超过 100（热点占比 × 消除比例）")
 
 
-def check_payload(payload):
+def check_payload(payload, require_component_coverage=False):
     errors = []
     if not isinstance(payload, dict):
         return ["optimization_analysis.json 顶层必须是对象"]
@@ -192,6 +194,20 @@ def check_payload(payload):
             errors.append(f"items[{index}].dependencies 必须是数组")
         if not isinstance(item.get("rollback"), str) or not item.get("rollback").strip():
             errors.append(f"items[{index}].rollback 不能为空")
+        if "expert_role" in item and item.get("expert_role") not in EXPERT_ROLES:
+            errors.append(f"items[{index}].expert_role 非法: {item.get('expert_role')!r}")
+        if "stage_gain_pct" in item:
+            check_gain(item.get("stage_gain_pct"), f"items[{index}].stage_gain_pct", errors, allow_none=True)
+        if "round" in item:
+            rn = item.get("round")
+            if not isinstance(rn, int) or isinstance(rn, bool) or not (1 <= rn <= 3):
+                errors.append(f"items[{index}].round 必须是 1..3 的整数: {rn!r}")
+        if "compound_of" in item:
+            cof = item.get("compound_of")
+            if not isinstance(cof, list) or not all(isinstance(x, str) and x.strip() for x in cof):
+                errors.append(f"items[{index}].compound_of 必须是非空字符串数组")
+        if "auto_execute" in item and not isinstance(item.get("auto_execute"), bool):
+            errors.append(f"items[{index}].auto_execute 必须是布尔值")
 
     for index, item in enumerate(do_not_pursue, 1):
         if not isinstance(item, dict):
@@ -240,6 +256,35 @@ def check_payload(payload):
     )
     if summary.get("confidence") not in CONFIDENCES:
         errors.append(f"summary.confidence 非法: {summary.get('confidence')!r}")
+    coverage = payload.get("component_coverage")
+    if coverage is None:
+        if require_component_coverage:
+            errors.append("缺少 component_coverage 组件覆盖矩阵")
+    elif not isinstance(coverage, list):
+        errors.append("component_coverage 必须是数组")
+    else:
+        for ci, entry in enumerate(coverage, 1):
+            if not isinstance(entry, dict):
+                errors.append(f"component_coverage[{ci}] 不是对象")
+                continue
+            for key in ("component", "stage", "share_pct", "status"):
+                if key not in entry:
+                    errors.append(f"component_coverage[{ci}] 缺少 {key}")
+            st = entry.get("status")
+            if st not in COVERAGE_STATUSES:
+                errors.append(f"component_coverage[{ci}].status 非法: {st!r}")
+            elif st == "has_candidates":
+                iids = entry.get("item_ids")
+                if not isinstance(iids, list) or not iids:
+                    errors.append(f"component_coverage[{ci}] has_candidates 时 item_ids 必须非空")
+                else:
+                    unknown = [x for x in iids if x not in seen_ids]
+                    if unknown:
+                        errors.append(f"component_coverage[{ci}].item_ids 包含不存在的 ID: {unknown}")
+            elif st == "verified_clean":
+                evr = str(entry.get("evidence_ref") or "").strip()
+                if not evr or not (re.search(r":\d+", evr) or evr.startswith("external:")):
+                    errors.append(f"component_coverage[{ci}] verified_clean 必须提供 file:line 或 external: 的 evidence_ref")
     return errors
 
 
@@ -259,6 +304,7 @@ def main():
     parser = argparse.ArgumentParser(description="校验优化点分析产物")
     parser.add_argument("--out-dir", required=True)
     parser.add_argument("--json", default=None)
+    parser.add_argument("--require-component-coverage", action="store_true")
     args = parser.parse_args()
     json_path = os.path.join(args.out_dir, "artifacts", "optimization_analysis.json")
     report_path = os.path.join(args.out_dir, "optimization_analysis.md")
@@ -267,7 +313,7 @@ def main():
         errors.append(f"缺少文件: {json_path}")
     else:
         try:
-            errors.extend(check_payload(load_json(json_path)))
+            errors.extend(check_payload(load_json(json_path), require_component_coverage=args.require_component_coverage))
         except (OSError, json.JSONDecodeError) as exc:
             errors.append(f"optimization_analysis.json 无法解析: {exc}")
     errors.extend(check_report(report_path))

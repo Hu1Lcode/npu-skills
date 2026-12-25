@@ -94,7 +94,7 @@ P5 采用**两阶段验证**：
    - 最终性能与最终交付以串行叠加后的全栈复测为准，P5a 的并行结果只用于筛选。
 7. **输出优化候选清单（机器可读 + 人类可读）**：
    - 将已实施/待实施的无侵入项与所有侵入性候选同步写入 `<out_dir>/artifacts/optimization_candidates.json`：`non_invasive` 项必须附 `experiment_spec`（patch、command、protocol、repeats、jitter_threshold_pct、precision_threshold），`invasive_pending_decision` 项只列不改；`priority_rank` 唯一且按预期收益升序；
-   - 无侵入项穷尽后，将结构改写、并行范式、图模式、量化、Attention Cache / 稀疏注意力、多流预取、VAE patch parallel 等改动按 `assets/invasive-candidates-template.md` 写入 `<out_dir>/invasive_candidates.md`，按预期收益降序交用户决策后再实施；两份清单内容必须一致。
+   - 4-Expert 无损可开关项（含 Host 同步消除、静态缓存、DataLoader 调优、全组件融合与 FP16 `FRACTAL_NZ` 预转、组件常驻、`npu_prefetch`、Layer 4 静态图捕获）均在 P5a 自动实测；仅**有损方案**（量化/DiT Cache/有损稀疏/剪枝）、**改变分布式启动拓扑或 `world_size`** 与**自定义 C++/AscendC 编译算子**按 `assets/invasive-candidates-template.md` 写入 `<out_dir>/invasive_candidates.md`，交用户决策后再实施。
    - **批准后二阶段执行**：用户批准某项侵入性优化后，须先落盘 `<out_dir>/agent/invasive_decision.json`（为每个 `approved_ids` 绑定 `gate_tier` 与 `metrics`）；训练侧若单项提速引发 OOM，作为右删失显存约束记录，优先尝试与省显存策略（选择性重计算 / Ulysses SP / offload）**配对组合**后再复测；若引入自定义 Triton-Ascend / AscendC 算子，P6 须挂接 `mssanitizer`（memcheck/racecheck/synccheck），超时即判未通过。
 8. **Summarize（R4 结果摘要）**：写 `<out_dir>/agent/result_summary.md`（模板见 `<skills_root>/npu-model-tuning/assets/result-summary-template.md`），汇总 P5a 实验数量与状态分布、P6 通过/失败数量、P4 `accept`/`retry`/`rollback`/`replan` 数量、P5b 已叠加/已回退数量、经验使用情况与输出件路径；明确说明 P5 只产出实验报告与叠加台账，`accept` / `retry` / `rollback` / `replan` 由 P4 `npu-optimization-analysis` 复核。
 9. **Harvest experience（R5 经验回收）**：复盘本次执行，把实测有效/负收益/精度失败的优化手法与适用条件写入 `<out_dir>/agent/experience_candidates.json`（成功项附性能与精度证据）；无经验时写 `[]`。运行 `python <skills_root>/npu-model-tuning/scripts/harvest_experience.py --out-dir <out_dir>`，生成 `<out_dir>/agent/experience_harvest.json`（`updated` / `partial` / `no_update`；`rejected` 必须修正后重跑），并把结果补进 `agent/result_summary.md` 第 6 节，不得跳过。
@@ -153,7 +153,7 @@ P5b：仅把 accept 项按顺序叠加到干净集成分支
 ## Limitations
 
 - 默认开启无损门禁（`lossless_only=true`），不自动执行量化（W8A8/FP8/INT8）、DiT Cache（TeaCache/TaylorSeer/PAB）或有损稀疏/剪枝；
-- 不自动实施侵入性架构改动（需先输出 `<out_dir>/invasive_candidates.md` 经用户确认）；
+- 不自动实施有损方案、改变分布式启动拓扑/`world_size` 或自定义 C++/AscendC 编译算子（需输出 `<out_dir>/invasive_candidates.md` 经用户确认）；
 - 融合算子并非默认全开：收益取决于热点占比，且可能因 dtype/累加顺序引入舍入误差，必须逐点测性能与精度；
 - P5 只负责实验与报告，不自行判定 `accept`；实验是否符合预期由 P4 `npu-optimization-analysis` 复核（`accept` / `retry` / `rollback` / `replan`）；
 - 每个实验必须单变量、独立环境、独占空闲卡；多优化点混合实验无法归因，报告无效；

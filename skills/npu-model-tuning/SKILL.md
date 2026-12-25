@@ -128,14 +128,14 @@ metadata:
 4. **P3 SLO 可行性与 P4 Profiling / 优化点分析**
    - **P3**：委派 `npu-optimization-analysis` 先跑 `calibrate_hardware.py` 校准硬件，再计算 Roofline v2.0 三层下界（`T_emp` / `T_hw_achievable` / `T_hw`），产出 `<out_dir>/slo_feasibility.md` 与 `<out_dir>/artifacts/slo_feasibility.json`；`infeasible` / `undetermined` 阻断 P5，`marginal` 必须写 `<out_dir>/agent/slo_decision.json` 并经用户批准；
    - **P4 profiling**：委派 `npu-profiling` 直接分析 P2 的 `<out_dir>/prof/baseline/`（默认不得重采），产出 `<out_dir>/profiling_analysis.md`；
-   - **P4 优化点**：委派 `npu-optimization-analysis` 结合 `repo` 源码、`profiling_analysis.md`、`pipeline_breakdown.md`、`baseline.json` 与 `experience_recall.json`，按代码逻辑 + profiling 双轨合并输出 `<out_dir>/optimization_analysis.md` 与 `<out_dir>/artifacts/optimization_analysis.json`（逐项代码证据/Profiling 证据、收益依据、置信度与回退方式；代码-only 项标 `pending_measurement`）。
+   - **P4 优化点**：委派 `npu-optimization-analysis` 用 `plan_p4_scouts.py` 并发派发 4 个只读专家全组件（`>=5%`）深扫，按双轨阈值（全局 `>=max(2%,noise)` 或阶段 `>=10%`）合并输出 `optimization_analysis.{md,json}`；Round 2/3 先采 `prof/round_<k>/` 对比迁移热点。
 5. **P5 两阶段优化执行（P4 确定点，P5 做实验，P4 复核）** → 委派 `npu-op-optimize`：
    - **P5a 并行筛选**：先跑 `plan_experts.py` 与 Layer 0 Warm-start，再按 Wave 1（单卡并行）/ Wave 2（多卡独占）由 `manage_worktree_lease.py` 托管 4-Expert 隔离单变量实验（同卡 AB/BA、冻结基线、`check_cards.py`）；
    - 每项输出 `<out_dir>/experiment_reports/<id>.md` 与 `<out_dir>/artifacts/experiment_reports.json`（性能、精度、抖动、`standalone_gain`、P6 安全门、预期符合性、建议）；每个优化点由 `npu-baseline-benchmark` 同口径测性能、由 `npu-precision-compare` 做精度门禁（`cosine >= 0.999`）；
    - 单点完成后立即执行 **P6 安全红线**（精度、显存/OOM、AICPU fallback、编译、运行时错误、依赖与回退），结果写入 `p6_gate`；P6 不通过的项不得进入 P4 `accept`；
    - P5a 报告由**架构师/独立裁判**（与 P5a 4-Expert 实施子 Agent 解耦）调用 `npu-optimization-analysis`（`analysis_scope=experiment_review`）逐项复核，输出 `<out_dir>/experiment_review.md` 与 `<out_dir>/artifacts/experiment_review.json`（`accept`（含 `partial_accept`）/ `retry` / `rollback` / `replan` / `inconclusive`）；
-   - **P5b 串行叠加**：只有 `accept` 项才允许进入干净集成分支/worktree，按顺序逐个叠加；每叠加一个点复测 P2 全量性能并重跑 P6，记录 `stacked_gain` 与累计收益；失败则回退最后一个 patch，必要时二分定位；每轮叠加结束后运行 `scripts/sop_state.py next-round --out-dir <out_dir> --gain-pct <本轮净收益>`，若仍有显著提升且未达 `max_rounds` 则回到 P4 进行瓶颈迁移重剖析，连续停滞则进入 P7；
-   - 穷尽无侵入后输出 `<out_dir>/invasive_candidates.md` 交用户决策。
+   - **P5b 串行叠加**：仅 `accept` 项按 Layer 0→4 叠加并复测 P2+P6；每轮结束调 `sop_state.py next-round`（硬上限 `max_rounds=3`），未达 SLO 且距 `T_hw_achievable >=10%` 则重采 `prof/round_<k>/` 增量深扫（高潜 `>=10%` 耦合失败自动派生 `compound_replan`），否则收敛进 P7；
+   - 有损/改拓扑/自定义 C++ 算子写入 `invasive_candidates.md` 交用户决策。
 6. **P6 安全实施红线（贯穿 P5a/P5b 全程）**
    - 每个单点 P5a 实验完成后、进入 P4 复核前必须通过 P6：精度 `cosine >= 0.999`、显存峰值/OOM、AICPU fallback、编译/重编译、运行时错误/日志、依赖与回退可用性；结果写入实验报告 `p6_gate`；
    - P5b 每叠加一个 `accept` patch，都必须重新跑 P6；任何一步失败立即回退最后一个 patch，并记录到 `optimization_ledger.md`；

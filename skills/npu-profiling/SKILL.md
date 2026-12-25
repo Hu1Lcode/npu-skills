@@ -52,7 +52,8 @@ metadata:
    `python <skills_root>/npu-model-tuning/scripts/route_task.py --task profiling --out-dir <out_dir> --query "<模型类型/AICPU/HCCL/Hostbound>"`。
    该脚本读取 `agent/input_check.json`，按 task 映射召回 `device` 与 `optimization` 类典型瓶颈经验，写入 `<out_dir>/agent/experience_recall.json` 与 `agent/route.json`；上游已有召回结果时复用（`--force-recall` 可刷新）。无命中时写入空数组 `[]` 并标记 `no_match`，**不得跳过**。经验仅作候选假设，须以当前 trace 实证为准。
 1. **Run profiler collection（SOP P4 默认复用 P2 快照；仅独立采集或补充采集时执行）**：
-   - **SOP P4**：若 `<out_dir>/prof/baseline/` 存在，直接分析该快照，**不得重新采集**；P2 已按 P7.5 同口径落盘，重采会破坏 baseline/final 的可比性；
+   - **SOP P4（Round 1）**：若 `<out_dir>/prof/baseline/` 存在，直接分析该快照，**不得覆盖 `prof/baseline/`**；
+   - **SOP P4（Round 2/3 中间重采，最多 3 轮）**：当 `sop_state.py next-round` 返回 `continue` 且指定 `required_profile_dir=prof/round_<k>` 时，在当前 P5b 集成栈按同口径采集 `<out_dir>/prof/round_<k>/` 与 `manifest.json`（`purpose="round_<k>"`），运行 `profile_compare.py --baseline <out_dir>/prof/baseline --final <out_dir>/prof/round_<k> --json <out_dir>/artifacts/profile_compare_round_<k>.json` 暴露瓶颈迁移后的新热点，绝不覆盖 `prof/baseline/`；
    - **独立分析模式**：直接使用用户提供的已有 `<out_dir>/prof/`（或 `--profile-dir`），不要求上卡；
    - **独立采集模式或补充采集**：使用 `torch_npu.profiler` 包住目标流水线，推理默认仅采主 rank 且 denoise steps 降为 **5 步**；训练采 **3–5 个 step**（避免产生 GB 级 trace）；开启 `ProfilerActivity.CPU + NPU` 与 `_ExperimentalConfig(profiler_level=Level1, aic_metrics=PipeUtilization)`；同步运行 `scripts/npu_monitor.py` 记录 `npu-smi`，并在 `<out_dir>/prof/manifest.json` 记录命令、步数与版本；
    - **补充采集门禁**：仅当 `step_trace_time.csv` / `kernel_details.csv` 缺失、数据明显不完整，或单卡 profile 显示 `Communication(Not Overlapped) > 10%`、step 抖动 > 5% 且无法解释、多卡扩展明显非线性/疑似慢卡时启用；默认单 rank，全 rank 采集必须经用户确认，并在 `profiling_analysis.md` 记录 `profile_scope` 与 `supplement_reason`。

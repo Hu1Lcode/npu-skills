@@ -22,7 +22,11 @@
 
 > `来源` 只能写 `both` / `code_logic` / `profiling`；`待测量` 项必须排在所有已量化项之后。环境变量组作为 P5 Warm-start 基础项时，在 JSON item 标 `warmstart=true`，P5 先成组测量、不参与后续 `priority_rank` 排队。
 
-## 3. 逐项依据
+## 3. 组件覆盖矩阵与逐项依据
+
+| 组件 | 阶段 | 占比 (%) | 覆盖状态 (`has_candidates` / `verified_clean`) | 候选 ID / 已核验 `file:line` 证据 |
+|---|---|---:|---|---|
+| `<component>` | `<stage>` | `<pct>%` | `<status>` | `<item_ids or file:line>` |
 
 ### OA-01 · `<优化点名称>`
 

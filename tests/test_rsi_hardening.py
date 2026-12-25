@@ -382,6 +382,8 @@ def test_no_legacy_architecture_remnants():
         ("legacy_two_layer_bound", re.compile(r"两层(?:性能)?下界")),
         ("legacy_jitter_10_default", re.compile(r"jitter_threshold_pct[`'\"]?\s*[:=]?\s*(?:默认\s*)?`?10\b")),
         ("legacy_jitter_gt_10", re.compile(r"抖动\s*[>≤<=]+\s*10%")),
+        ("legacy_only_env_fusion_1", re.compile(r"只自动做\*{0,2}环境变量与融合算子")),
+        ("legacy_only_env_fusion_2", re.compile(r"只自动实施\*{0,2}无侵入\*{0,2}项——环境变量")),
     ]
     targets = [ROOT / "README.md"]
     for sub in ("skills", "docs"):

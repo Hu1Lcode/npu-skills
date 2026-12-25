@@ -44,14 +44,14 @@
 
 ## 3. 数据加载与 Host 侧
 
-先排除数据空泡，再谈计算优化。注意：**除环境变量外，数据加载相关改动（`num_workers`、`pin_memory`、prefetch、DataLoader 代码等）一律按 P5b 列清单交用户决策**；只有 `OMP_NUM_THREADS` / `MKL_NUM_THREADS`、`CPU_AFFINITY_CONF` 这类环境变量可归入 P5a 环境变量组。
+先排除数据空泡，再谈计算优化。DataLoader 与 Host 调度无损改动（`num_workers`、`pin_memory`、`prefetch_factor`、`persistent_workers`、异步 H2D 预取）均属于 `cpu_host`（Layer 1）职责，带开关可回退时直接在 P5a 自动实测；只有改变 global batch / 分布式拓扑或涉及有损数据采样的改动才列 `invasive_candidates.md`。
 
 | 现象 | 候选 | 处理 |
 |---|---|---|
-| dataloader 段高、设备周期性掉 0 | `num_workers`↑、`pin_memory`、`prefetch_factor`、`persistent_workers` | 均属 P5b 配置/代码改动，交用户决策；先测 CPU/内存是否成为新瓶颈 |
-| 每 step 有固定 H2D 等待 | 预取、批量 H2D、数据常驻 device、`/dev/shm` 缓存 | 代码/配置改动，列 P5b |
-| CPU 预处理重、线程抢占 | `OMP_NUM_THREADS` / `MKL_NUM_THREADS`、`CPU_AFFINITY_CONF` | 环境变量组，成组测量 |
-| 小 batch 导致调度开销大 | 增大 batch / 梯度累积、融合小算子 | 受显存限制；记录全局 batch，启动参数/代码改动按 P5b 列清单 |
+| dataloader 段高、设备周期性掉 0 | `num_workers`↑、`pin_memory`、`prefetch_factor`、`persistent_workers` | `cpu_host`（Layer 1）带开关在 P5a 自动实测；注意监测 CPU/内存争抢 |
+| 每 step 有固定 H2D 等待 | 预取、批量 H2D、数据常驻 device、`/dev/shm` 缓存 | `cpu_host`（Layer 1）无损可回退项可在 P5a 自动实测 |
+| CPU 预处理重、线程抢占 | `OMP_NUM_THREADS` / `MKL_NUM_THREADS`、`CPU_AFFINITY_CONF` | Layer 0 环境变量组，成组测量 |
+| 小 batch 导致调度开销大 | 融合小算子（P5a 自动）；增大 batch / 梯度累积（改训练语义） | 融合小算子进 P5a；改变 global batch 列 `invasive_candidates.md` |
 
 ## 4. 并行策略（中/高侵入）
 

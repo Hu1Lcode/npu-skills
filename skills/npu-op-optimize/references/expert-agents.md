@@ -69,6 +69,17 @@
 
 ---
 
+## P4 前置只读侦察职责（4-Expert P4 Scouts）
+
+同一批 4 个无损领域专家在 **P4 优化点分析阶段**即以**只读并发模式**进场（由 `npu-optimization-analysis/scripts/plan_p4_scouts.py plan` 分配组件矩阵与经验 ID），分别扫描 `>= 5%` 的全部必扫组件（DiT / VideoVAE / AudioVAE / TextEncoder / Host），消除单 Agent 注意力饱和漏扫次级组件的问题：
+
+- 输出文件：`<out_dir>/artifacts/p4_scouts/scout_<expert_role>.json`
+- 必填结构：`{"expert_role": "<role>", "audited_components": [{"component": "...", "stage": "...", "status": "has_candidates|verified_clean", "evidence_ref": "file:line|external:...", "notes": "..."}], "items": [...], "do_not_pursue": [...]}`
+- 双轨立项阈值：全局预期上限 `>= max(2.0%, noise_floor_pct)` **或** 所属 `>= 5%` 组件内阶段收益 `>= 10.0%`；合并与覆盖校验由 `plan_p4_scouts.py merge --write-md` 执行。
+- Round 2/3（最多 3 轮）自动携带 `prof/round_<k>/` 迁移新热点与 `experiment_review.json` 中的 `compound_replan_candidates` 高潜耦合种子，排除已评估旧项。
+
+---
+
 ## Sub-Agent Prompt 模板（可直接复制派发）
 
 ```text

@@ -609,6 +609,27 @@ def check_stage(out_dir, stage, errors, warnings, repo=None):
                 errors.append("缺少文件: artifacts/experiment_review.json")
         else:
             require_file(out_dir, "profiling_analysis.md", errors)
+            state_obj = None
+            st_file = os.path.join(out_dir, "agent", "state.json")
+            if os.path.exists(st_file):
+                try:
+                    with open(st_file, "r", encoding="utf-8") as sh:
+                        state_obj = json.load(sh)
+                except (OSError, json.JSONDecodeError):
+                    state_obj = None
+            it_info = state_obj.get("iteration", {}) if isinstance(state_obj, dict) else {}
+            if isinstance(it_info, dict) and int(it_info.get("round", 1) or 1) >= 2 and it_info.get("required_profile_dir"):
+                r_num = int(it_info["round"])
+                req_manifest = os.path.join(out_dir, it_info["required_profile_dir"], "manifest.json")
+                if not os.path.exists(req_manifest):
+                    errors.append(f"Round {r_num} 缺少中间重采 profiling manifest: {it_info['required_profile_dir']}/manifest.json")
+                else:
+                    m_data = load_json(req_manifest, errors, warnings, os.path.basename(req_manifest))
+                    if isinstance(m_data, dict):
+                        require_keys(m_data, MANIFEST_REQUIRED, os.path.basename(req_manifest), errors)
+                        allowed_purposes = {f"round_{r_num}", "intermediate", "round"}
+                        if m_data.get("purpose") not in allowed_purposes:
+                            errors.append(f"{req_manifest} purpose 应为 {sorted(allowed_purposes)} 之一，实际 {m_data.get('purpose')!r}")
             if scope in ("optimization_points", "both"):
                 require_file(out_dir, "optimization_analysis.md", errors, warnings)
                 if os.path.exists(os.path.join(out_dir, "artifacts", "optimization_analysis.json")):
@@ -658,6 +679,31 @@ def check_stage(out_dir, stage, errors, warnings, repo=None):
     elif stage == "P7":
         check_frozen_files(out_dir, errors, warnings)
         check_invasive_decision(out_dir, errors, warnings)
+        st_file = os.path.join(out_dir, "agent", "state.json")
+        if os.path.exists(st_file):
+            try:
+                with open(st_file, "r", encoding="utf-8") as sh:
+                    st_data = json.load(sh)
+            except (OSError, json.JSONDecodeError):
+                st_data = None
+            if isinstance(st_data, dict) and isinstance(st_data.get("iteration"), dict):
+                it = st_data["iteration"]
+                rn = int(it.get("round", 1) or 1)
+                mr = int(it.get("max_rounds", 3) or 3)
+                if rn > 3 or mr > 3:
+                    errors.append(f"多轮迭代超出硬上限 3 轮: round={rn}, max_rounds={mr}")
+                if it.get("converged") is False:
+                    errors.append("多轮迭代尚未收敛（state.json iteration.converged=false），禁止提前进入 P7")
+                elif (
+                    st_data.get("input", {}).get("task") == "end_to_end"
+                    and rn == 1
+                    and not it.get("rounds_history")
+                    and not it.get("stop_reason")
+                ):
+                    warnings.append(
+                        "进入 P7 前未记录 sop_state.py next-round 收敛结论"
+                        "（未达 SLO 且距 Roofline T_hw_achievable >=10% 时应自动进入 Round 2 增量深扫，最多 3 轮）"
+                    )
         require_file(out_dir, "stack_verification.md", errors)
         require_file(out_dir, "patches/stack_verify.json", errors)
         stack = load_json(os.path.join(out_dir, "patches/stack_verify.json"), errors, warnings, "stack_verify.json")

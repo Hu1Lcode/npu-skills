@@ -93,10 +93,9 @@ python <skills_root>/npu-model-tuning/scripts/check_task_inputs.py \
    - `T_hw` 缺失时仍写 JSON，`status=undetermined`，并在报告中说明缺少的理论计算量/访存量或硬件峰值；
    - 按 `assets/slo-feasibility-template.md` 写 `<out_dir>/slo_feasibility.md`，数字必须与 JSON 一致。
 3. **优化点分析（`analysis_scope` 包含 `optimization_points` 时）**：
-   - **代码逻辑审查**：按 `references/code-optimization-playbook.md`，沿 `pipeline_breakdown.md` 的 stage 顺序逐个阶段读 `repo` 源码，检查 `dataloader` / `preprocess` / `forward`（含 text encoder、DiT、VAE）/ `backward` / `optimizer` / `scheduler` / `zero_grad` / `postprocess` / `save_io` 的冗余操作、NPU 不亲和操作与并行机会，每条记录具体 `file:line`（如 `model/norm.py:42`，不能写 `unknown`）、代码事实与候选动作；
-   - **Profiling 热点审查**：以 `profiling_analysis.md` 的 Top-N 热点、Task Type 占比与阶段归属为证据，以 `baseline.json` 的 `stage_breakdown` 做阶段占比交叉验证；重点核对 AICPU、`transpose`/`transdata`/`cast` 算子族、FlashAttention/MatMul 饱和度、计算/通信暴露与算子下发问题；
-   - **合并去重**：两条来源合并为一份 `items[]`，按 `analysis_track=both` > 量化项 > `pending_measurement` 的顺序排序；`both` 项用 `expected_gain_pct=[下限, 上限]` + `profiling_share_x_elimination`；只有代码证据的项写 `expected_gain_pct=null`、`gain_basis=pending_measurement`、必填 `measurement_plan`，不能编造区间，但必须有把握说明收益来源且 `confidence>=medium`；只有 profiling 热点但无法定位代码的放入 `do_not_pursue[]`；
-   - 单算子 `>=5%` 门槛同样适用于代码-only 项；预计收益上限不足 step 时间 5% 且无法与同类项聚合的微优化不立项；
+   - **4-Expert 并发只读侦察 & 组件覆盖矩阵**：先运行 `python scripts/plan_p4_scouts.py plan --out-dir <out_dir> --world-size <N>` 生成 `artifacts/p4_scouts/scout_plan.{json,md}`，并行派发 4 个只读侦察专家（`cpu_host` / `npu_compute` / `comm_parallel` / `memory_graph`），逐一覆盖占比 `>=5%` 的全部组件（DiT/TextEncoder/VideoVAE/AudioVAE/Host）并输出 `artifacts/p4_scouts/scout_<role>.json`；再运行 `python scripts/plan_p4_scouts.py merge --out-dir <out_dir> --write-md` 校验覆盖矩阵（无候选须提供 `verified_clean` + `file:line` 证据）并合并成 `optimization_analysis.json`；
+   - **Profiling 热点与算子族审查**：以 `profiling_analysis.md` 与 `profile_summary.py` 输出的 `op_families`（`layout_format`/`dtype_cast`/`host_sync`/`aicpu`）长尾聚合为证据，按 `baseline.json` 的 `stage_breakdown` 交叉验证；Round 2/3（最多 3 轮）自动消费 `prof/round_<k>/` 迁移新热点与 `compound_replan_candidates`；
+   - **双轨立项阈值**：量化项满足 **全局上限 `>= max(2.0%, noise_floor_pct)`** **或** **占比 `>=5%` 组件内阶段收益 `>=10%`** 即可立项；代码-only 项标 `gain_basis=pending_measurement`、`expected_gain_pct=null`、必填 `measurement_plan` 且 `confidence>=medium`；无法定位 `file:line` 或低于双轨门槛的放入 `do_not_pursue[]`；
    - 每个优化点记录 `confidence`、`intrusion`、`effort`、`risk`、`dependencies`、`rollback` 与精度影响/验证方式；环境变量、融合算子、注意力后端等类别仍沿用原分类；
    - 按 `assets/optimization-analysis-template.md` 写 `<out_dir>/optimization_analysis.md`，逐项分别展开“代码证据”与“Profiling 证据”；排序按收益上限与可行性，不按主观偏好。
 4. **SLO 决策门禁（P3 → P5 接口）**：
@@ -105,7 +104,7 @@ python <skills_root>/npu-model-tuning/scripts/check_task_inputs.py \
    - `infeasible` / `undetermined`：P5 阻断；向用户说明物理不可达或证据不足，并建议调整 SLO、模型/算法或补充硬件/理论数据，不得擅自开始优化执行。
 5. **P4 实验复核（`analysis_scope=experiment_review` 时）**：
    - 读取 `<out_dir>/artifacts/optimization_analysis.json` 与 `<out_dir>/artifacts/experiment_reports.json`，逐 item 对照 `expected_gain_pct`、`confidence`、`measurement_plan` 与 P5 小报告中的实际收益、抖动、精度结论与 `p6_gate`；
-   - 判定规则（由架构师/独立裁判执行，与提案/实施方解耦）：实际收益 ≥ 预期下限且精度与 P6 安全门通过 → `accept`；显著正收益（≥ `--min-accept-gain-pct`）但低于预期下限，且标记 `partial` 或达到 `--max-retries` → `accept`（`partial_accept=true`）；抖动超限、不显著或失败达重试上限（或实验自报 `inconclusive`）→ `inconclusive` / `replan`；实际收益 < 0 或精度失败 → `rollback`；阻塞/方案不可行 → `replan`；
+   - 判定规则（由架构师/独立裁判执行，与提案/实施方解耦）：实际收益 ≥ 预期下限且精度与 P6 安全门通过 → `accept`；显著正收益（≥ `--min-accept-gain-pct`）但低于预期下限，且标记 `partial` 或达到 `--max-retries` → `accept`（`partial_accept=true`）；**高潜耦合派生（Compound Replan）**：预期上限 `>=10%` 且非精度失败、命中 OOM/碎片/边界 offload 耦合的失败或退化项，判定 `verdict=replan`、`next_action=compound_replan` 并写入 `compound_replan_candidates[]` 供下一轮配对复测；普通实际收益 < 0 或精度失败 → `rollback`；抖动超限/不显著达重试上限 → `inconclusive`；
    - 运行 `python scripts/review_experiment_reports.py --out-dir <out_dir>` 生成 `artifacts/experiment_review.json`，按 `assets/experiment-review-template.md` 写 `experiment_review.md`；复核只判定是否达标，不重跑实验、不修改 P5 报告；
    - `accept` 项交回 P5b 做串行叠加；叠加每步重新跑 P2 性能与 P6 安全门，最终以全栈复测为准。
 6. **Summarize（R4 结果摘要，独立调用时必做）**：写 `<out_dir>/agent/result_summary.md`，汇总 SLO 判定、优化点数量与优先级、实验复核结论、经验使用情况、输出件路径与限制。
@@ -118,7 +117,8 @@ python <skills_root>/npu-model-tuning/scripts/check_task_inputs.py \
 | `scripts/calibrate_hardware.py` | Roofline 前置上板实测标定与规格一致性异常检测（退出码 3=硬件异常） | `--chip <name\|auto>`, `--dtype <dt>`, `--device <id>`, `--measured-json <json>`, `--out <json>` |
 | `scripts/compute_slo_bounds.py` | Roofline v2.0：四维规格 + 分段可加（DiT/TE/VAE/CPU）+ 三层下界与 P4 诊断 | `--baseline`, `--profile-dir`, `--model-info`, `--hardware-spec`, `--calibration`, `--chip`, `--metric`, `--target`, `--unit`, `--out` |
 | `scripts/check_slo_feasibility.py` | 校验 `slo_feasibility.json` 与 `slo_feasibility.md` 的字段、阈值与判定一致性 | `--out-dir <dir>`, `--json <out>` |
-| `scripts/check_optimization_analysis.py` | 校验 `optimization_analysis.json` 与 `optimization_analysis.md` 的字段、收益区间与证据 | `--out-dir <dir>`, `--json <out>` |
+| `scripts/plan_p4_scouts.py` | P4 4-Expert 并发只读侦察计划、组件覆盖矩阵校验、双轨阈值合并与 Round 2/3 增量去重 | `plan/merge --out-dir <dir>`, `--world-size`, `--round 1..3`, `--write-md` |
+| `scripts/check_optimization_analysis.py` | 校验 `optimization_analysis.json`（含可选 `component_coverage`）与 `optimization_analysis.md` | `--out-dir <dir>`, `--require-component-coverage`, `--json <out>` |
 | `scripts/review_experiment_reports.py` | 按 `optimization_analysis.json` 逐项复核 P5 `experiment_reports.json`，输出 `experiment_review.json` / `experiment_review.md`（支持 `inconclusive`、`partial_accept` 与重试上限） | `--out-dir <dir>`, `--json <out>`, `--max-retries <n>`, `--min-accept-gain-pct <pct>` |
 | `<skills_root>/npu-model-tuning/scripts/route_task.py` | Step 0：读取 `input_check.json` 并强制召回任务相关经验 | `--task optimization_analysis`, `--out-dir <dir>`, `--query`, `--force-recall` |
 | `<skills_root>/npu-model-tuning/scripts/harvest_experience.py` | R5：读取经验候选，去重后沉淀并生成 `experience_harvest.json` | `--out-dir <dir>`, `--candidates <json>`, `--store <dir>` |

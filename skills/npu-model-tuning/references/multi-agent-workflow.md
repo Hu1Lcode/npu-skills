@@ -1,6 +1,6 @@
 # 多 Agent 协作架构（总控串行 + P5a 4-Expert 并行 + P4 独立裁判）
 
-本技能采用 **「主 Agent 单线程编排 + P5a 4-Expert 无损多 Agent 并行筛选 + P4 独立裁判解耦 + P5b Layer 0→4 严格串行叠加」** 架构。
+本技能采用 **「主 Agent 单线程编排 + P4 4-Expert 并发只读侦察 + P5a 4-Expert 无损并行筛选 + P4 独立裁判（含高潜耦合派生） + P5b Layer 0→4 严格串行叠加 + 最多 3 轮自动重采闭环」** 架构。
 
 仅在以下情况优雅降级为纯单 Agent 顺序执行，并在 `<out_dir>/agent/plan.md` 记录原因：
 - 用户明确要求单 Agent；
@@ -14,7 +14,8 @@
 | 角色 | 执行形态 | 负责阶段 | 核心职责 | 严禁动作 | 主要产出 |
 |---|---|---|---|---|---|
 | **主 Agent（SOP 总控 / 架构师）** | 单 Agent 严格串行 | R0–R2、P0–P4 立项、P5 前置路由、P5b、P7/P7.5、P8/R5 | 统一输入门禁与经验召回；冻结只读锚点（SHA-256）；委派 P1–P4 子 Skill；运行 `plan_experts.py` 生成 Wave 1/2 租约并冻结 Layer 0；按 **Layer 0 → 1 → 2 → 3 → 4** 串行叠加 `accept` 项；验收 P7/P7.5；运行 `finalize_deliverables.py --prune` 收口并做 R5 经验回收 | 不越权绕过 P3/P6 硬门禁；不在 P5b 混入未复核补丁；不篡改冻结锚点 | `agent/state.json`、`artifacts/expert_plan.json`、`optimization_ledger.md`、`final_report.html`、`patches/` |
-| **P5a 4-Expert 无损专家子 Agent** | **多 Agent 并行**（Wave 1 真并行 / Wave 2 多卡独占） | P5a 单点筛选 + P6 单点红线 | 按 `artifacts/expert_plan.json` 切片，各专家在独占卡、独立 worktree 与独立 `ASCEND_OPP_CACHE` 中执行**单变量**改动，完成同卡 AB/BA 配对测速（抖动 `≤ 5%`）与 P6 安全红线检查（完整角色卡见 `skills/npu-op-optimize/references/expert-agents.md`） | 严禁执行被拦截的有损方案（量化/DiT Cache/剪枝）；严禁跨层修改其他专家范围；严禁改冻结锚点或验收阈值 | `experiment_reports/<item_id>.md`、`artifacts/experiment_reports.json`（含 `expert_role`、`edit_layer`、`p6_gate`） |
+| **P4 4-Expert 只读侦察子 Agent** | **多 Agent 只读并发**（CPU 无卡并行） | P4 优化点深扫（Round 1–3） | 由 `plan_p4_scouts.py plan` 分配组件矩阵（覆盖全部 `>=5%` 组件），分域深挖无损优化点，经 `merge` 校验双轨阈值与覆盖率 | 只读源码与 Profile，不改代码不上卡；严禁遗漏 `>=5%` 次级组件 | `artifacts/p4_scouts/scout_<role>.json` |
+| **P5a 4-Expert 无损专家子 Agent** | **多 Agent 并行**（Wave 1 真并行 / Wave 2 多卡独占） | P5a 单点筛选 + P6 单点红线 | 按 `artifacts/expert_plan.json` 切片，执行**全部无损可开关改动**（不限 env/简单融合），独占卡+隔离 worktree+AB/BA 配对测速（抖动 `≤ 5%`）与 P6 红线检查 | 严禁执行有损方案（量化/DiT Cache/剪枝）、改分布式拓扑或自定义 C++ 算子；严禁跨层改动 | `experiment_reports/<item_id>.md`、`artifacts/experiment_reports.json`（含 `expert_role`、`edit_layer`、`p6_gate`） |
 | **P4 独立裁判 Agent** | **独立 Agent（与 P5a 解耦）** | P4 实验复核（`experiment_review`） | 先跑 `sop_state.py verify-frozen` 校验锚点未漂移，再调用 `npu-optimization-analysis/scripts/review_experiment_reports.py`，对照预期收益、AB/BA 95% 置信区间、`baseline_noise_floor_pct` 与 `p6_gate` 做出裁决 | 严禁由 P5a 实施子 Agent 自审自批；严禁放行 `p6_gate.passed=false` 的项 | `experiment_review.md`、`artifacts/experiment_review.json` |
 
 ---

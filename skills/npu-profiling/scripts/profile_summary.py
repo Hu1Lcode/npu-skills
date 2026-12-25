@@ -140,6 +140,43 @@ def print_step_trace(result):
     print()
 
 
+OP_FAMILY_PATTERNS = (
+    ("layout_format", re.compile(r"transdata|transpose|permute|contiguous|formatcast", re.I)),
+    ("dtype_cast", re.compile(r"(?:^|[^a-z])cast(?:[^a-z]|$)|aclnncast", re.I)),
+    ("host_sync", re.compile(r"nonzero|unique|maskedselect|\.item\b", re.I)),
+    ("aicpu", re.compile(r"ai_cpu|aicpu", re.I)),
+)
+
+
+def summarize_op_families(rows, name_idx, duration_idx, task_idx, total_us):
+    agg = {fam: {'total_us': 0.0, 'count': 0} for fam, _ in OP_FAMILY_PATTERNS}
+    for row in rows:
+        try:
+            duration = float(row[duration_idx]) if duration_idx is not None and row[duration_idx].strip() else 0.0
+        except (ValueError, IndexError):
+            continue
+        name = row[name_idx] if name_idx is not None and name_idx < len(row) else ''
+        task = row[task_idx] if task_idx is not None and task_idx < len(row) else ''
+        blob = f'{task} {name}'
+        for fam, pat in OP_FAMILY_PATTERNS:
+            if fam == 'aicpu':
+                matched = bool(pat.search(task) or pat.search(name))
+            else:
+                matched = bool(pat.search(name))
+            if matched:
+                agg[fam]['total_us'] += duration
+                agg[fam]['count'] += 1
+    out = {}
+    for fam, _ in OP_FAMILY_PATTERNS:
+        t = round(agg[fam]['total_us'], 1)
+        out[fam] = {
+            'total_us': t,
+            'count': agg[fam]['count'],
+            'share_pct': round(t / total_us * 100.0, 2) if total_us > 0 else 0.0,
+        }
+    return out
+
+
 def summarize_kernels(path, top):
     header, body = read_rows(path)
     duration_idx = pick(header, "duration(us)", "duration", "total time(us)", "time(us)")
@@ -167,6 +204,7 @@ def summarize_kernels(path, top):
         "task_column": header[task_idx] if task_idx is not None else None,
         "by_task": sorted(by_task.items(), key=lambda kv: -kv[1]),
         "top_kernels": sorted(by_kernel.items(), key=lambda kv: -kv[1])[:top],
+        "op_families": summarize_op_families(body, name_idx, duration_idx, task_idx, total),
     }
 
 
@@ -200,6 +238,7 @@ def summarize_ops(path, top):
         "op_count": len(by_op),
         "total_count": sum(entry["count"] for entry in by_op.values()),
         "top_ops": sorted(by_op.items(), key=lambda kv: -kv[1]["total_us"])[:top],
+        "op_families": summarize_op_families(body, name_idx, total_idx, None, total),
     }
 
 

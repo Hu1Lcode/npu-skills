@@ -17,6 +17,7 @@ import os
 import sys
 from datetime import datetime, timezone
 
+MAX_ALLOWED_ROUNDS = 3
 PHASES = ["P0", "P1", "P2", "P3", "P4", "P5", "P6", "P7", "P7.5", "P8"]
 TASKS = (
     "end_to_end",
@@ -170,6 +171,14 @@ def validate_state(state):
             errors.append(f"input.task 非法: {inputs.get('task')!r}（允许 {TASKS}）")
         elif inputs.get("mode") not in ("inference", "training"):
             errors.append(f"input.mode 非法: {inputs.get('mode')!r}")
+    iteration = state.get("iteration")
+    if isinstance(iteration, dict):
+        rn = iteration.get("round", 1)
+        mr = iteration.get("max_rounds", MAX_ALLOWED_ROUNDS)
+        if not isinstance(rn, int) or isinstance(rn, bool) or not (1 <= rn <= MAX_ALLOWED_ROUNDS):
+            errors.append(f"iteration.round 必须在 1..{MAX_ALLOWED_ROUNDS} 之间: {rn!r}")
+        if not isinstance(mr, int) or isinstance(mr, bool) or not (1 <= mr <= MAX_ALLOWED_ROUNDS):
+            errors.append(f"iteration.max_rounds 必须在 1..{MAX_ALLOWED_ROUNDS} 之间: {mr!r}")
     return errors
 
 
@@ -203,6 +212,9 @@ def _plan_markdown(state):
 
 
 def cmd_init(args):
+    if args.max_rounds < 1 or args.max_rounds > MAX_ALLOWED_ROUNDS:
+        print(f"[sop_state] --max-rounds 必须在 1..{MAX_ALLOWED_ROUNDS} 之间（最多跑 3 轮），当前: {args.max_rounds}", file=sys.stderr)
+        return 1
     if os.path.exists(state_path(args.out_dir)) and not args.force:
         print(f"[sop_state] 已存在 {state_path(args.out_dir)}；使用 --force 覆盖", file=sys.stderr)
         return 1
@@ -425,7 +437,7 @@ def cmd_next_round(args):
         },
     )
     current_round = int(iteration.get("round", 1))
-    max_rounds = int(iteration.get("max_rounds", 3))
+    max_rounds = min(int(iteration.get("max_rounds", MAX_ALLOWED_ROUNDS)), MAX_ALLOWED_ROUNDS)
     max_stagnation = int(iteration.get("max_stagnation_rounds", 2))
     stagnation = int(iteration.get("stagnation_rounds", 0))
 
@@ -436,32 +448,57 @@ def cmd_next_round(args):
         "at": now(),
         "note": args.note or "",
     })
-    stagnation = 0 if args.gain_pct >= args.min_round_gain_pct else stagnation + 1
+    def _finish(action, stop_reason, extra=None):
+        iteration["converged"] = True
+        iteration["stop_reason"] = stop_reason
+        iteration["required_profile_dir"] = None
+        write_state(args.out_dir, state)
+        out = {
+            "ok": True,
+            "action": action,
+            "stop_reason": stop_reason,
+            "round": current_round,
+            "stagnation_rounds": iteration.get("stagnation_rounds", stagnation),
+            "phase": state["phase"],
+        }
+        if extra:
+            out.update(extra)
+        print(json.dumps(out, ensure_ascii=False, indent=2))
+        return 0
+
+    if args.slo_achieved:
+        return _finish("stop_slo_met", "slo_met")
+    if args.current_metric_ms is not None and args.current_metric_ms > 0:
+        slo_path = os.path.join(args.out_dir, "artifacts", "slo_feasibility.json")
+        if os.path.isfile(slo_path):
+            try:
+                with open(slo_path, "r", encoding="utf-8") as sh:
+                    slo_data = json.load(sh)
+                t_ach = slo_data.get("bounds", {}).get("T_hw_achievable", {}).get("value_ms")
+                if isinstance(t_ach, (int, float)) and not isinstance(t_ach, bool) and t_ach > 0:
+                    headroom_pct = (args.current_metric_ms - float(t_ach)) / args.current_metric_ms * 100.0
+                    if headroom_pct < 10.0:
+                        return _finish("stop_roofline_ceiling", "near_roofline_achievable",
+                                       {"headroom_pct": round(headroom_pct, 2), "t_hw_achievable_ms": float(t_ach)})
+            except (OSError, json.JSONDecodeError):
+                pass
+    if args.remaining_candidates is not None and args.remaining_candidates <= 0 and not args.has_replan:
+        return _finish("stop_exhausted", "candidates_exhausted")
+    has_progress = args.gain_pct >= args.min_round_gain_pct or (args.has_replan and current_round < max_rounds)
+    stagnation = 0 if has_progress else stagnation + 1
     iteration["stagnation_rounds"] = stagnation
 
     if stagnation >= max_stagnation:
-        write_state(args.out_dir, state)
-        print(json.dumps({
-            "ok": True,
-            "action": "stop_stagnated",
-            "round": current_round,
-            "stagnation_rounds": stagnation,
-            "phase": state["phase"],
-        }, ensure_ascii=False, indent=2))
-        return 0
+        return _finish("stop_stagnated", "stagnated")
     if current_round >= max_rounds:
-        write_state(args.out_dir, state)
-        print(json.dumps({
-            "ok": True,
-            "action": "stop_max_rounds",
-            "round": current_round,
-            "stagnation_rounds": stagnation,
-            "phase": state["phase"],
-        }, ensure_ascii=False, indent=2))
-        return 0
+        return _finish("stop_max_rounds", "max_rounds_reached")
 
     next_r = current_round + 1
+    req_prof = f"prof/round_{next_r}"
     iteration["round"] = next_r
+    iteration["converged"] = False
+    iteration["stop_reason"] = None
+    iteration["required_profile_dir"] = req_prof
     state["phase"] = "P4"
     state["status"] = "in_progress"
     state["history"].append({
@@ -475,6 +512,7 @@ def cmd_next_round(args):
         "ok": True,
         "action": "continue",
         "round": next_r,
+        "required_profile_dir": req_prof,
         "stagnation_rounds": stagnation,
         "phase": "P4",
     }, ensure_ascii=False, indent=2))
@@ -542,6 +580,10 @@ def main():
     next_round.add_argument("--out-dir", required=True)
     next_round.add_argument("--gain-pct", type=float, required=True, help="本轮相对上轮端到端净收益%%")
     next_round.add_argument("--min-round-gain-pct", type=float, default=1.0, help="有效改进阈值%%，默认 1.0")
+    next_round.add_argument("--current-metric-ms", type=float, default=None, help="当前集成栈耗时 (ms)，用于对比 T_hw_achievable")
+    next_round.add_argument("--slo-achieved", action="store_true", help="是否已达用户 SLO")
+    next_round.add_argument("--remaining-candidates", type=int, default=None, help="剩余待测无损候选数量")
+    next_round.add_argument("--has-replan", action="store_true", help="本轮是否产生高潜耦合复盘派生项")
     next_round.add_argument("--note", default=None)
 
     args = parser.parse_args()

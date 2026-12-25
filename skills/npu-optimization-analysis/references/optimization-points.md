@@ -58,7 +58,7 @@ upper = hotspot_share_pct × elimination_high
 - 同一个优化点影响多个阶段时，只计一次收益，不重复累计；
 - 超出 100% 的区间说明计算口径错误；
 - 代码逻辑候选没有 profiling 热点时，`expected_gain_pct=null`、`gain_basis=pending_measurement`，必须写 `measurement_plan`，不能编造数值；这类项只有在能说明“为什么有收益”时才立项，且交给 P5 做小实验验证；
-- 单算子 `>= 5%` 只是启发式门槛；`transpose`、`transdata`、`cast` 等按算子族聚合后再判断；代码-only 项同样适用，预计收益上限不足 step 时间 5% 且无法与同类项聚合时不立项；
+- **双轨立项阈值**（替代旧版单一全局 5% 门槛）：量化项满足 **全局预期上限 `>= max(2.0%, baseline_noise_floor_pct)`** **或** **在占比 `>= 5%` 的组件内阶段收益 `>= 10.0%`**（自动按占比折算全局区间）即可立项；`transpose`/`transdata`/`cast`/`nonzero`/`aicpu` 按 `profile_summary.py` 的 `op_families` 算子族聚合后再判断；
 - 每项都必须记录精度影响与验证方式；任何 P5 实验都必须通过 P7 精度门（默认 `cosine >= 0.999`），精度失败的项不得固化。
 
 ## 4. 排序与执行边界
@@ -82,7 +82,7 @@ P5 执行时只允许从 `items[]` 选择候选；`do_not_pursue[]` 不得执行
 
 - 热点占比 < 2% 且收益上限低于测量抖动；
 - 只有代码层面的“看起来可优化”，但不在稳态 hot path、无法定位具体 `file:line` 或无法说明潜在收益来源；
-- 预计收益上限低于 step 时间 5% 且无法与同类项聚合的代码-only 微优化；
+- 低于双轨立项门槛（全局上限 `< max(2.0%, noise_floor_pct)` 且阶段内收益 `< 10%`）且无法按算子族聚合的微优化；
 - 需要改变模型结构/精度但用户未授权；
 - 依赖当前 CANN/torch_npu 版本不存在的接口；
 - 证据只来自其他模型且无当前任务验证；

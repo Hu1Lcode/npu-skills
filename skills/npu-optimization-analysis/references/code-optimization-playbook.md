@@ -199,7 +199,7 @@
 ## 4. 与 Profiling 的量化衔接
 
 1. **先定分母**：`hotspot_share_pct` 必须写清是 `step_time`、device time 还是 stage time。优化收益优先按 E2E/step 占比折算。
-2. **单算子阈值只是启发式**：默认单算子 `>= 5%` 才值得做算子级深度优化；但 `transpose`、`transdata`、`cast` 要按算子族聚合，因为很多小算子合计可能 > 10%。**代码-only 项也适用**：预计收益上限不足 step 时间 5%、且无法与同类项聚合成 >5% 的微优化，不进入 `items[]`。
+2. **双轨立项阈值与算子族聚合**：满足 **全局预期上限 `>= max(2.0%, baseline_noise_floor_pct)`** **或** **在占比 `>= 5%` 的组件内阶段收益 `>= 10.0%`** 即可立项；`transpose`、`transdata`、`cast`、`nonzero`、`aicpu` 须按 `op_families` 算子族聚合后再判断，释放次级组件（如 VAE / TextEncoder）与长尾可叠加无损项。
 3. **收益区间**：`expected_gain_pct = hotspot_share_pct × elimination_ratio`；代码审查只能给出 `elimination_ratio` 的假设，不能把“代码看起来能删”直接当成 E2E 收益。代码-only 项可以不填收益值，但必须能说明收益来源并把 `confidence` 至少标为 `medium`。
 4. **双证据优先**：profiling 热点 + 代码定位同时成立的 item 置信度最高；只有代码证据的 item 用 `gain_basis=pending_measurement`，交给 P5 做小实验。
 5. **排除非稳态**：首步编译、初始化、模型加载、每 N 步才执行一次的保存逻辑，不能按每步收益计算；step 之外的内容暂不纳入 P4。
@@ -228,7 +228,7 @@
 - 代码看起来冗余，但不在稳态 hot path 上（首步、初始化、每 N 步一次、step 之外的落盘）；
 - 改动会改变模型语义/输出，但用户未授权 `allow_invasive`；
 - 依赖当前 CANN/torch_npu 版本不存在的接口；
-- 单条微优化收益上限低于基线抖动或低于 step 时间 5%，且无法聚合；
+- 单条微优化同时低于双轨阈值（全局 `< max(2.0%, noise_floor_pct)` 且阶段内 `< 10%`）且无法按算子族聚合；
 - 无法定位具体 `file:line`，或只能靠“理论上更快”解释而没有代码事实/可测量指标支撑；
 - 预计无法通过精度门（`cosine >= 0.999`）且没有精度补偿方案。
 

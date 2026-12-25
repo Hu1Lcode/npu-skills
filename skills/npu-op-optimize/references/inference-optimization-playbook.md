@@ -39,7 +39,7 @@ cosmos 类 World Model 的推理链路通常也是 `text/condition encoder → w
 - 量化改变 dtype 与算子路径，图模式应在其后，避免图按错误 dtype 捕获；
 - 每阶段遵循 **分析 → 方案确认 → 实施 → 验证 → 阶段总结**，不可跳过验证直接进入下一阶段。
 
-**本技能的处理方式**：只自动实施**无侵入**项——环境变量、框架已暴露的 attention backend / 融合算子接口开关、融合算子替换（含 mindiesd 内置融合接口）；并行化、量化、图模式、多流、Attention Cache、稀疏注意力、VAE 改写等一律只进"待决策清单"，**按预期收益从高到低排序**后交用户确认。
+**本技能的处理方式**：按 4-Expert 无损自动执行边界，所有满足 **无损/近无损（`cosine >= 0.999`）+ 环境变量开关可一键回退 + worktree 隔离 + 不改分布式启动拓扑/`world_size`** 的改动（含环境变量组、全组件融合算子与 FP16 `FRACTAL_NZ` 预转、Host 同步消除与静态缓存、组件常驻与去冗余 offload、`npu_prefetch`、Layer 4 静态图捕获）均可在 P5a 自动实验；仅**有损方案**（量化/Cache/有损稀疏）、**改变分布式启动拓扑/`world_size`** 与**自定义 C++/AscendC 编译算子**列入 `invasive_candidates.md` 交用户拍板。
 
 ## 2. Attention 后端与 Flash Attention
 

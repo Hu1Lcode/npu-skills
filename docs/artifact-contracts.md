@@ -98,7 +98,8 @@
 - `items[]` 必备：`id`、`priority_rank`（唯一正整数）、`name`、`analysis_track`（`code_logic` / `profiling` / `both`）、`category`（`env` / `fusion` / `attention_backend` / `parallel` / `graph` / `quantization` / `memory` / `dataloader` / `io` / `other`）、`stage`、`component`、`file_line`、`evidence`（`profiling` / `stage` / `experience` / `code`，含 `ref`、`detail`）、`expected_gain_pct`（已量化项为 `[下限, 上限]`，0–100；仅有代码证据时为 `null`）、`gain_basis`（`profiling_share_x_elimination` / `experience` / `theoretical` / `pending_measurement`）、`confidence`、`intrusion`、`effort`、`risk`、`dependencies`、`rollback`。
 - `file_line` 必须是具体 `file:line`（如 `model/norm.py:42`），不接受 `unknown`；无法定位到具体代码的发现只能进入 `do_not_pursue[]`。
 - `analysis_track=code_logic` / `both` 的 item 必须包含 `evidence.type=code`；`gain_basis=pending_measurement` 时 `expected_gain_pct` 必须为 `null`、必须写非空 `measurement_plan`、`confidence` 至少为 `medium`，并排在所有已量化项之后。
-- `do_not_pursue[]` 记录不推进项，每项含 `name`、`reason`、`evidence`（数组）；代码-only 且预计收益上限不足 step 时间 5% 无法聚合的微优化、无法定位 `file:line`、预计无法通过精度门（`cosine >= 0.999`）的项都放这里。
+- 可选扩展字段：`round`（`1..3`）、`component_coverage`（组件覆盖矩阵：`has_candidates` 含 `item_ids` / `verified_clean` 含 `file:line` 或 `external:`）、item 级 `expert_role` / `stage_gain_pct` / `compound_of` / `auto_execute`；由 `plan_p4_scouts.py plan/merge` 生产，双轨阈值（全局 `>= max(2.0%, noise_floor_pct)` 或 `>=5%` 组件内阶段收益 `>=10%`）。
+- `do_not_pursue[]` 记录不推进项，每项含 `name`、`reason`、`evidence`（数组）；低于双轨门槛且无法按 `op_families` 聚合的微优化、默认被拦截的有损项、无法定位 `file:line`、预计无法通过精度门的项都放这里。
 - `summary` 必须与 `items` / `do_not_pursue` 数量一致，`top_priority` 等于 `priority_rank=1` 的 `id`；全部 item 都待测量时 `expected_total_gain_pct` 允许为 `null`。
 - 校验器：`npu-optimization-analysis/scripts/check_optimization_analysis.py`。
 
@@ -127,7 +128,7 @@
 ### `experiment_review.json`
 - 顶层必备：`schema_version`、`mode`、`optimization_analysis_ref`、`experiment_reports_ref`、`generated_at`、`summary`、`reviews`。
 - `reviews[]` 必备：`id`、`name`、`report_status`、`expected_gain_pct`、`actual_gain_pct`、`precision_passed`、`p6_passed`、`partial_accept`、`retry_count`、`verdict`（`accept` / `retry` / `rollback` / `replan` / `inconclusive`）、`reason`、`next_action`。
-- `summary` 含 `total`、`accept`、`partial_accept`、`retry`、`rollback`、`replan`、`inconclusive`、`non_completed`、`p6_failed`，计数必须与 `reviews[]` 一致。
+- `summary` 含 `total`、`accept`、`partial_accept`、`retry`、`rollback`、`replan`、`compound_replan`、`inconclusive`、`non_completed`、`p6_failed`，计数必须与 `reviews[]` 一致；顶层含 `compound_replan_candidates[]`（记录预期上限 `>=10%` 且命中 OOM/碎片/边界 offload 耦合的派生项，自动输入下一轮 P4 侦察）。
 - 判定口径：实际收益 ≥ 预期下限且精度与 P6 安全门通过 → `accept`（只表示进入 P5b 串行叠加候选，不等于最终固化）；0 ≤ 实际收益 < 预期下限 → `retry`；P6 非精度项未通过 → `retry`（修复影响后重测，无法修复则回滚）；实际收益 < 0、精度失败或抖动超阈值 → `rollback`；报告缺失/阻塞/方案不可行 → `replan`（报告缺失时可先 `retry` 补实验）。
 - 由 `npu-optimization-analysis/scripts/review_experiment_reports.py` 生成；人类可读报告为 `<out_dir>/experiment_review.md`（模板：`skills/npu-optimization-analysis/assets/experiment-review-template.md`）。
 
@@ -198,7 +199,7 @@
 ### `agent/state.json`
 - 由 `sop_state.py init` 初始化；必备字段：`schema_version`、`goal`、`protocol`、`repo`、`out_dir`、`phase`、`status`、`created_at`、`updated_at`、`history`。
 - 新版本同时写入 `input` 块（完整 L1–L4，见 [task-input-contract.md](./task-input-contract.md)）；`goal` 保留兼容。
-- 可选字段：`frozen_files`（只读锚点文件 SHA-256 字典，同步落盘 `artifacts/frozen_files.json`，P5/P7/P7.5/P8 硬校验防篡改）与 `iteration`（多轮瓶颈迁移状态：`round`、`max_rounds`、`stagnation_rounds`、`max_stagnation_rounds`、`rounds_history`）。
+- 可选字段：`frozen_files`（只读锚点文件 SHA-256 字典，同步落盘 `artifacts/frozen_files.json`，P5/P7/P7.5/P8 硬校验防篡改）与 `iteration`（多轮瓶颈迁移状态：`round` 1..3、`max_rounds` 硬上限 `3`、`stagnation_rounds`、`max_stagnation_rounds`、`rounds_history`、`converged`、`stop_reason`、`required_profile_dir` 如 `prof/round_2`）。
 - 阶段只允许 `P0`–`P8`；schema 见 `skills/npu-model-tuning/assets/state.schema.json`。
 
 ### `agent/route.json`

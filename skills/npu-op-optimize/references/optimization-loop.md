@@ -74,21 +74,22 @@ P5 只产出实验报告，不做采纳裁决。P4 `npu-optimization-analysis`�
 4. 若某一步 P6 失败，或叠加后性能低于基线、低于最佳单点，立即回退最后一个 patch；仍无法解释时按叠加顺序二分定位。
 5. 最终性能与最终交付以全部 `accept` 项串行叠加后的全栈复测为准。
 
-## 两阶段优化与侵入性分级（用户已确认）
+## 两阶段优化与无损自动执行边界（4-Expert 架构）
 
-**第一阶段 · 无侵入（自动实施）**：只做两类——
+**第一阶段 · 无损可开关自动实施（P5a 自动实验）**：只要同时满足 **`lossless_only=true`（`lossless` / `op_approx`）+ 环境变量开关可一键回退 + 隔离 worktree + P6 `cosine >= 0.999` 门禁**，4 个专家域内的全部改动都在 P5a 自动实测：
 
-1. **环境变量组**：按场景选组、成组测量；
-2. **融合算子 / 算子后端替换**：先扫描本机 `torch_npu` 实际导出接口（`scripts/scan_fusion_ops.py --detail`，`--detail` 可看函数签名与首行说明），只替换 P4 热点上的原语；保留原实现和开关，优先用独立补丁/包装层/monkey patch 落地，尽量不改模型主体结构。
+1. **Layer 0 · 环境变量组**：按场景选组、成组测量；
+2. **Layer 1 · `cpu_host`**：消除 Host 同步点（`.item`/`.cpu`/`nonzero`/`unique`）、冗余计算、无损静态缓存、DataLoader 参数调优（`num_workers` / `pin_memory` / `prefetch`）与前后处理并行化；
+3. **Layer 2 · `npu_compute`**：全组件（DiT + TextEncoder + VideoVAE + AudioVAE）`torch_npu` 融合算子替换、Attention backend 切换、FP16 `FRACTAL_NZ` 预转换、16/32 shape 对齐、`npu_prefetch` 权重预取与片上 double-buffer；
+4. **Layer 3 · `comm_parallel`**：不改变分布式启动拓扑/`world_size` 的通信计算掩盖与 HCCL/HCCS 参数调优；
+5. **Layer 4 · `memory_graph`**：组件常驻与跨请求 Hook、消除冗余 offload/staging、`PYTORCH_NPU_ALLOC_CONF` allocator 策略、选择性重计算、VAE Tiling/Slicing 与 ACLGraph/`torch.compile(npugraph_ex)` 静态图捕获。
 
-**第二阶段 · 有侵入（只列清单，交用户决策）**：除上述两类外的所有改动。
+**第二阶段 · 架构级 / 有损待决策（只列 `invasive_candidates.md`，交用户拍板）**：
 
 | 类别 | 典型手段 | 处理 |
 |---|---|---|
-| **无侵入（自动）** | 环境变量组；`torch_npu` / mindiesd 等框架融合算子替换、attention backend 等算子后端切换（接口不变、有原实现回退） | 自动实施、逐点测量、固化 |
-| **有侵入（只列清单）** | 局部代码改写（VAE 快路径、输入预转换、缓存复用）、模块/接口替换、并行范式调整（TP/SP/CFG/CP）、图模式、量化、Attention Cache、稀疏注意力、多流/权重预取、VAE patch parallel、大规模重构 | 不自动实施；按预期收益降序输出决策清单，用户批准后按单变量流程实施 |
-
-> 用户明确要求：只自动做**环境变量与融合算子**两类无侵入项；其余改动无论收益大小都先列清单，由用户拍板。
+| **无损可开关（P5a 自动）** | 上述 Layer 0–4 内带开关可回退、不改变分布式启动拓扑且通过 P6 精度门禁的优化 | 自动实施、单变量/配对实测、P4 复核、P5b 叠加 |
+| **有损 / 架构级（只列清单）** | 量化（W8A8/FP8/INT8）、DiT/Attention Cache（TeaCache/TaylorSeer/PAB）、有损稀疏/剪枝；改变分布式启动拓扑或 `world_size`（TP/SP/CFG/CP 重排、VAE patch parallel）；自定义 C++/AscendC 编译算子 | 不自动实施；按预期收益降序写入 `invasive_candidates.md`，用户显式批准后再实施 |
 
 **融合算子的收益与精度权衡（必须逐点执行）**：融合算子通常都能减少下发/访存并带来正收益，但幅度由热点占比决定；同时可能因 dtype 降级、累加顺序变化或近似激活产生舍入误差。每个融合点必须基于 P1 的模型结构与调用映射定位到具体 `file:line`，按 P7 做输出级精度对比（主判据 `cosine ≥ 0.999`）；不通过时先尝试精度保持变体或只替换非敏感层，仍不通过就回滚。
 
@@ -254,9 +255,13 @@ for each accepted in p4_order:
         revert_last_patch()
         record failure and bisect if needed
 
-# 多轮瓶颈迁移（P5b 结束后）
-decision = sop_state.next_round(round_gain_pct, min_round_gain_pct=1.0)
-# continue -> 回到 P4 基于当前集成栈重剖析；stop_stagnated / stop_max_rounds -> 进入 P7
+# 多轮瓶颈迁移（P5b 结束后，硬上限 max_rounds=3）
+decision = sop_state.next_round(
+    round_gain_pct, min_round_gain_pct=1.0,
+    current_metric_ms=stacked_ms, remaining_candidates=remaining, has_replan=has_compound_replan
+)
+# continue -> 采集 prof/round_<k>/ 并运行 profile_compare.py -> plan_p4_scouts.py plan/merge 增量深扫
+# stop_slo_met / stop_roofline_ceiling / stop_exhausted / stop_stagnated / stop_max_rounds -> 进入 P7
 
 # P7/P7.5：最终全栈复测与机制复核
 final_profile = collect_and_compare("prof/baseline", "prof/final")  # 同配置、probe 关闭

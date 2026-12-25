@@ -5,7 +5,7 @@
 项目采用 **「1 个 SOP 总控 + 6 个独立子 Skill」** 架构：
 
 - **统一入口 R0 → R5**：无论端到端还是单个子任务，都从总控 `npu-model-tuning` 进入——先识别 `task`，再完成输入门禁，**强制经验召回后**才分派对应 Skill，随后汇总结果与输出件，最后**复盘并把可复用经验回收进经验库**。
-- **端到端 SOP**：选择 `task=end_to_end` 后自动编排 P0 → P8 全流程（**主 Agent 串行编排 + P5a 4-Expert 无损多 Agent 并行筛选 + P4 独立裁判解耦 + P5b Layer 0→4 严格串行叠加**），交付离线自包含 HTML 总报告（`final_report.html`）、各阶段详细 MD 报告、最优性能 Profiling（`prof/final/`）与可回放 `patches/`。
+- **端到端 SOP**：选择 `task=end_to_end` 后自动编排 P0 → P8 全流程（**主 Agent 串行编排 + P4 4-Expert 并发只读侦察 + P5a 4-Expert 无损并行筛选 + P4 独立裁判含高潜耦合派生 + P5b Layer 0→4 串行叠加 + 最多 3 轮自动重采闭环**），交付离线自包含 HTML 总报告（`final_report.html`）、各阶段详细 MD 报告、最优性能 Profiling（`prof/final/`）与可回放 `patches/`。
 - **默认无损优先**：P5 默认开启 `lossless_only=true`，自动拦截量化（W8A8/FP8/INT8）、DiT Cache（TeaCache/TaylorSeer/PAB）与有损稀疏/剪枝至 `deferred_lossy_items[]`，仅在用户显式批准 `--allow-lossy` 时放行。
 - **质量与安全门禁**：全部 7 个 Skill 均通过 [NVIDIA/SkillEvaluator](https://github.com/NVIDIA/SkillEvaluator) Tier 1 质量检查（**Quality 100.0/100 Grade A**）。
 
@@ -21,7 +21,7 @@ flowchart LR
     P0 --> P1["npu-pipeline-analysis<br/>P1 调用链 / probe_model_info"]
     P1 --> P2["npu-baseline-benchmark<br/>P2 无打点基线(抖动<=5%) + prof/baseline"]
     P2 --> P3["npu-optimization-analysis<br/>P3 硬件校准 + Roofline v2.0 三层下界"]
-    P3 --> P4["npu-profiling + 优化分析<br/>P4 双轨立项排序"]
+    P3 --> P4["npu-profiling + plan_p4_scouts.py<br/>P4 4-Expert 并发只读深扫 + 双轨阈值"]
     P4 --> PLAN["npu-op-optimize<br/>plan_experts.py + Layer 0"]
     PLAN --> P5A["P5a 4-Expert 无损多 Agent<br/>Wave 1 单卡并行 / Wave 2 多卡独占"]
     P5A --> P4R["P4 独立裁判 Agent<br/>accept / retry / rollback / replan / inconclusive"]
@@ -56,7 +56,7 @@ flowchart LR
 | **子 Skill** | [`npu-pipeline-analysis`](./skills/npu-pipeline-analysis/SKILL.md) | P1 | 静态调用链拆解（`pipeline_breakdown.md`）+ 1-step Forward Hook 采样器（`probe_model_info.py`） |
 | **子 Skill** | [`npu-baseline-benchmark`](./skills/npu-baseline-benchmark/SKILL.md) | P2 | 无打点基线（抖动 `≤ 5%` + `cv_pct` / `noise_floor_pct`）、AB/BA 配对统计（Student-t 95% CI）、分段打点与 `prof/baseline/` |
 | **子 Skill** | [`npu-profiling`](./skills/npu-profiling/SKILL.md) | P4 / P7.5 | `torch_npu.profiler` + `npu-smi` 瓶颈分型与 `baseline` vs `final` 对比矩阵 |
-| **子 Skill** | [`npu-optimization-analysis`](./skills/npu-optimization-analysis/SKILL.md) | P3 + P4 | 硬件微基准校准（`calibrate_hardware.py`）、**Roofline v2.0 三层下界**（`T_emp` / `T_hw_achievable` / `T_hw`）与 6 桶诊断、双轨优化点分析及**独立裁判**实验复核 |
+| **子 Skill** | [`npu-optimization-analysis`](./skills/npu-optimization-analysis/SKILL.md) | P3 + P4 | 硬件微基准校准（`calibrate_hardware.py`）、**Roofline v2.0 三层下界**、**`plan_p4_scouts.py`**（4-Expert 并发侦察 + 组件覆盖矩阵 + 双轨阈值）及**独立裁判**（含高潜 `compound_replan`） |
 | **子 Skill** | [`npu-op-optimize`](./skills/npu-op-optimize/SKILL.md) | P5 | **`plan_experts.py`**（4-Expert 无损动态路由、有损拦截、冲突组预检、Wave 1/2 租约）+ **`manage_worktree_lease.py`**（卡锁/隔离 worktree/超时强杀）+ P5b Layer 0→4 串行叠加 |
 | **子 Skill** | [`npu-precision-compare`](./skills/npu-precision-compare/SKILL.md) | P7 / 独立 | 分级精度门禁（`lossless` / `op_approx` / `algorithmic`）、训练不变量检查（`check_training_invariants.py`）与多 Shape 泛化冒烟门禁（`check_shape_generalization.py`） |
 
@@ -121,7 +121,7 @@ npu-skills/
     │   ├── SKILL.md
     │   ├── assets/                        # hardware_specs.json 及报告模板
     │   ├── references/
-    │   └── scripts/                       # calibrate_hardware.py, compute_slo_bounds.py, check_slo_feasibility.py, check_optimization_analysis.py, review_experiment_reports.py
+    │   └── scripts/                       # calibrate_hardware.py, compute_slo_bounds.py, check_slo_feasibility.py, plan_p4_scouts.py, check_optimization_analysis.py, review_experiment_reports.py
     ├── npu-op-optimize/                   # [P5 4-Expert 无损执行]
     │   ├── SKILL.md
     │   ├── assets/
