@@ -21,7 +21,7 @@
 | 状态 | 判定 | 是否计入有效优化 |
 |---|---|---|
 | `verified` | 预期 profiling 签名出现，且对应指标改善 | 是 |
-| `mechanism_verified` | 预期签名出现，但整体指标被其他变化掩盖；结合 P7 成对性能证据 | 是（须注明） |
+| `mechanism_verified` | 预期签名出现，但整体指标被其他变化掩盖；必须附前置 `enabler` 依赖（含被赋能项）或 P7/全栈 E2E 净收益证据（严禁放行纯机制零收益补丁） | 是（须附证据） |
 | `time_only` | profile 无可见机制差异，但有 P7 同卡 control/candidate 成对性能收益 | 是（仅限有性能证据） |
 | `failed` | 预期签名未出现且无 P7 性能证据；或 patch 未命中/被 fallback | 否，必须回查并回滚 |
 

@@ -9,6 +9,8 @@
 - **状态**：`completed` / `failed` / `blocked`
 - **实验类型**：`env_group` / `fusion_op` / `attention_backend` / `code_logic` / `invasive`
 - **分析轨道**：`both` / `code_logic` / `profiling`
+- **专家与层级**：`<cpu_host / npu_compute / comm_parallel / memory_graph>` / `Layer <0..4>`
+- **评测档位**：`tier=screen`（快筛，复核最高 `promote_to_full`） / `tier=full`（完整 E2E，P5b 强制）
 - **改动位置**：`<file:line>`（必须具体）
 - **patch / commit**：`<patches/NNN-*.patch 或 commit hash>`
 - **实验环境**：NPU 卡号、CANN/torch_npu 版本、模型与输入 shape、随机种子
@@ -40,7 +42,9 @@
 | 重复次数 / 原始值 | `<3 次或 10 步>` | `<...>` | — |
 
 - **`standalone_gain`（P5a 单点增益）**：`<gain_pct>%`
+- **`unit_gain_pct`（单测/快筛收益，可选）**：`<gain_pct 或 null>`
 - **`stacked_gain`（P5b 串行叠加增量）**：`<gain_pct 或 未进入叠加>`
+- **`retention_role`（留存角色，可选）**：`direct_gain` / `enabler`（`enabler` 须填 `enables_item_ids` 与正向 `compound_e2e_gain_pct`）
 - **统计口径**：推理 1 warmup + 3 次测量取平均；训练 20 step、前 10 warmup、后 10 步取平均；同一实验 control/candidate 同卡同输入
 
 ## 5. 精度结果
@@ -77,7 +81,7 @@
 ## 8. 结论与建议
 
 - **实验结论**：`<一句话>`
-- **建议**：`accept` / `retry` / `rollback` / `replan`（仅建议，最终由 P4 复核判定）
+- **建议**：`accept` / `promote_to_full` / `retry` / `rollback` / `replan` / `compound_replan` / `inconclusive`（仅建议，最终由 P4 独立裁判判定）
 - **可复现性**：`<重复实验是否稳定复现>`
 - **建议下一步**：`<进入 P5b 叠加 / 重测 / 回退 / 回 P4 重分析>`
 - **备注 / 异常**：`<...>`

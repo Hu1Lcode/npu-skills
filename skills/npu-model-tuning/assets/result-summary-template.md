@@ -6,7 +6,7 @@
 
 | 项目 | 值 |
 |---|---|
-| `task` | `<end_to_end / pipeline_analysis / baseline_benchmark / profiling / op_optimize / precision_compare>` |
+| `task` | `<end_to_end / pipeline_analysis / baseline_benchmark / profiling / optimization_analysis / op_optimize / precision_compare>` |
 | `mode` | `<inference / training>` |
 | 执行范围 | `<end_to_end / subtask / P1+P2 / ...>` |
 | 执行 Skill | `<npu-model-tuning / npu-pipeline-analysis / ...>` |
@@ -26,7 +26,7 @@
 
 ## 3. 经验召回与使用
 
-- 召回条数：`<N>`（类别：`<code/device/optimization>`；`no_match` 时写 0）
+- 召回条数：`<N>`（领域：`<env_setup / roofline_profiling / optimization（common + 4 专家）>`；`no_match` 时写 0）
 - 采用的经验：`<experience_id — 采用理由 / 验证结果>`（无则写“无”）
 - 未采用的经验：`<experience_id — 不适用理由>`（无则写“无”）
 
@@ -42,6 +42,7 @@
 - `pipeline_analysis`：阶段数 `<N>`、打点位 `<T1..Tn>`、首要热点 `<...>`；
 - `baseline_benchmark`：基线 `<mean>`、抖动 `<x%>`、判定 `<有效/无效>`、最重阶段 `<...>`；
 - `profiling`：瓶颈分型 `<Computing/Communication/Free>`、Top 热点 `<...>`；
+- `optimization_analysis`：SLO 判定 `<state>`、Roofline 三层下界 `<T_emp/T_hw_achievable/T_hw>`、立项 `<N>` 项 / 复核结论 `<...>`；
 - `op_optimize`：固化 `<N>` 项、回滚 `<N>` 项、待决策 `<N>` 项；
 - `precision_compare`：`cosine=<...>`、结论 `<PASS/FAIL>`、首个异常层 `<...>`；
 - `end_to_end`：基线 → 最终性能、提升幅度、精度结论、patch 数量。
@@ -58,7 +59,8 @@
 - 复盘结论：`<有可回收经验 / 无可回收经验>`
 - 新增经验：`<experience_id — title>`（无则写“无”）
 - 更新经验：`<experience_id — result / note>`（无则写“无”）
-- 召回经验回写：`<experience_id — success / failed / inconclusive>`（无则写“无”）
+- 召回经验回写：`<experience_id — success / failed / inconclusive / not_applicable>`（无则写“无”；局部无收益项不得写死为全局 `anti_pattern`）
+- 落库与回合：`<本地 Skill 经验库路径 / Git promote 状态>`
 - 跳过候选：`<title — 原因（重复/证据不足/一次性问题）>`（无则写“无”）
 - 落盘产物：`agent/experience_candidates.json`、`agent/experience_harvest.json`
 

@@ -168,7 +168,7 @@ msprof-analyze cluster -d ./profiling_data -m slow_rank -o ./result
 | 个别 rank 常年等待 | 慢卡 / 负载不均 | 慢卡检测、数据分片、绑核 |
 | 小消息多、时延高 | 通信粒度太细 | 增大 batch、梯度累积、合并通信 |
 
-无侵入手段：`HCCL_BUFFSIZE` 调整（按版本与显存权衡）；有侵入：并行策略、通信组重构等只作为诊断方向列出，正式收益排序与执行决策交给 `npu-optimization-analysis` 与 P5b。
+无侵入手段：`HCCL_BUFFSIZE` 调整（按版本与显存权衡）；不改启动拓扑的通信重叠与 HCCL 参数属 Layer 3 `comm_parallel` P5a 自动项；改变分布式启动拓扑/通信组重构由 `npu-optimization-analysis` 评估并写入 `invasive_candidates.md` 交用户决策。
 
 ### 5.3 多卡 DiT 专项
 
@@ -341,7 +341,7 @@ python scripts/profile_compare.py --baseline prof/baseline --final prof/final --
 | 状态 | 判定 | 是否可计入“有效优化” |
 |---|---|---|
 | `verified` | 预期 profiling 签名出现，且对应指标改善 | 是 |
-| `mechanism_verified` | 预期签名出现，但整体指标被其他变化掩盖；需结合 P7 成对性能证据 | 是（须注明） |
+| `mechanism_verified` | 预期签名出现，但整体指标被其他变化掩盖；留存必须附前置 `enabler` 依赖或 P7/全栈 E2E 净收益证据（严禁放行纯机制零收益补丁） | 是（须附证据） |
 | `time_only` | profile 看不出机制差异，但有 P7 同卡 control/candidate 成对性能收益 | 是（仅限有性能证据） |
 | `failed` | 预期签名未出现且无 P7 性能证据；或 patch 未命中/被 fallback | 否，必须回查并回滚 |
 

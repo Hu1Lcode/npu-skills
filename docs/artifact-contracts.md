@@ -8,12 +8,18 @@
 <out_dir>/                           # 默认: <repo>/perf_reports/<YYYYMMDD>/
 ├── artifacts/
 │   ├── env_info.json                # [SOP P0] 硬件/CANN/驱动/torch_npu/git 自检
+│   ├── frozen_files.json            # [SOP P0] 只读锚点文件 SHA-256 冻结清单（防篡改硬校验）
 │   ├── model_info.json              # [SOP P0] 模型类型、结构、参数量、输入规格、理论 FLOPs/bytes（可选）
 │   ├── hardware_spec.json           # [npu-optimization-analysis] 芯片峰值算力/HBM 带宽（可选，用于 T_hw）
+│   ├── hardware_calibration.json    # [npu-optimization-analysis P3] 上板微基准实测校准与异常检测结果
 │   ├── slo_feasibility.json         # [npu-optimization-analysis P3] Roofline v2.0 三层下界与 SLO 判定
+│   ├── p4_scouts/                   # [npu-optimization-analysis P4] 4-Expert 并发只读侦察计划与分域结果
 │   ├── optimization_analysis.json   # [npu-optimization-analysis P4] 优化点清单（证据/收益区间/置信度）
+│   ├── expert_plan.json             # [npu-op-optimize P5] 4-Expert 无损动态路由、冲突组与 Wave 1/2 租约
 │   ├── experiment_reports.json      # [npu-op-optimize P5] 逐项实验报告汇总（执行/性能/精度/P6 安全门/预期符合性）
 │   ├── experiment_review.json       # [npu-optimization-analysis P4] 对 P5 实验报告的复核结论（含 p6_passed）
+│   ├── p5b_stack.json               # [npu-op-optimize P5b] 串行叠加状态机、Tier1/2 分诊与高价值冲突对
+│   ├── cost_ledger.json             # [SOP 可选] 全口径 NPU 卡时与 LLM Token 成本账本
 │   ├── probes.patch                 # [npu-baseline-benchmark] 可开关分段打点补丁
 │   ├── stages.instrumented.json     # [npu-baseline-benchmark] 打点拆解原始 records/summary
 │   ├── baseline_stats.json          # [npu-baseline-benchmark] 无打点基线平均值与抖动校验
@@ -35,13 +41,14 @@
 ├── baseline_report.md               # [npu-baseline-benchmark] 无打点基线、抖动与阶段拆解分析报告
 ├── prof/
 │   ├── baseline/                    # [npu-baseline-benchmark P2] P7.5 对照基线 Profiling（含 manifest.json）
+│   ├── round_<k>/                   # [npu-profiling P4 Round 2/3] 瓶颈迁移增量重采（最多 3 轮）
 │   ├── warmstart/                   # 历史兼容（可选）；含早期 warm-start 优化，不能当原始基线
 │   └── final/                       # [npu-profiling P7.5] 最终全栈 Profiling（含 manifest.json）
 ├── slo_feasibility.md               # [npu-optimization-analysis P3] SLO 可行性与 Roofline v2.0 三层下界报告
 ├── profiling_analysis.md            # [npu-profiling] 瓶颈分型、热点算子与优化方向
 ├── optimization_analysis.md         # [npu-optimization-analysis P4] 优化点分析（逐项证据/收益/回退）
 ├── experiment_reports/              # [npu-op-optimize P5] 每项实验一份 <item_id>.md 小报告
-├── experiment_review.md             # [npu-optimization-analysis P4] P5 实验报告复核（accept/retry/rollback/replan）
+├── experiment_review.md             # [npu-optimization-analysis P4] P5 实验报告复核（accept/promote_to_full/retry/rollback/replan/inconclusive）
 ├── final_profiling_analysis.md      # [npu-profiling P7.5] baseline vs final 瓶颈迁移分析
 ├── optimization_ledger.md           # [npu-op-optimize / SOP] 优化实验台账
 ├── optimization_verification.md     # [SOP P7.5] 优化点生效矩阵（verified/mechanism_verified/time_only/failed）
@@ -120,7 +127,7 @@
 - 顶层必备：`schema_version`（`"2.0"`）、`mode`、`world_size`、`devices`、`lossless_only`（默认 `true`）、`allow_lossy`、`inputs`、`roofline_signals`、`experts`、`active_experts`、`pruned_experts`、`waves`、`stack_order`、`deferred_lossy_items`、`unassigned_items`、`summary`。
 - `experts` 固定 4 键：`cpu_host`（Layer 1）、`npu_compute`（Layer 2）、`comm_parallel`（Layer 3）、`memory_graph`（Layer 4）；每项含 `active`、`edit_layer`、`lease_mode`、`precision_gate`、`activation_reason`/`prune_reason`、`item_ids`。
 - `waves`：Wave 1 为 `parallel_single_card`（单卡独占，卡少拆子波次）；Wave 2 为 `exclusive_multi_card`（`devices[:world_size]` 独占）。
-- `stack_order`：按 `(edit_layer, priority_rank)` 升序，Layer 0（Warm-start Env）→ 1 → 2 → 3 → 4。
+- `stack_order`：初始按 `(edit_layer, priority_rank)` 升序（Layer 0→4）；进入 P5b 时由 `manage_stack_p5b.py init` 保持跨层 Layer 0→4 并将同层改按 P5a 实测 `standalone_gain_pct` 降序排列。
 - `conflict_groups`：同文件（剥离 `:line`）多补丁冲突组预检，P5b 叠加前须先 `git apply --check`。
 - `deferred_lossy_items`：默认拦截量化/DiT Cache/剪枝等有损项并注明原因；`check_experiment_reports.py` 自动豁免该集合并反向禁止越权执行。
 - 托管工具：`npu-op-optimize/scripts/manage_worktree_lease.py`（P5a）、`npu-op-optimize/scripts/manage_stack_p5b.py`（P5b 状态机：`artifacts/p5b_stack.json`，含 `queue`、`active_stack`、`swaps`、`pending_triage`、`stack_conflict_pairs[]`）；生成器：`npu-op-optimize/scripts/plan_experts.py`。
@@ -130,12 +137,12 @@
 - `reviews[]` 必备：`id`、`name`、`report_status`、`tier`、`requires_full_e2e`、`expected_gain_pct`、`actual_gain_pct`、`precision_passed`、`p6_passed`、`partial_accept`、`retry_count`、`verdict`（`accept` / `promote_to_full` / `retry` / `rollback` / `replan` / `inconclusive`）、`reason`、`next_action`（`drop_no_e2e_gain` 表示当前场景 E2E 无收益默认回滚，但不写死为全局 `anti_pattern`）。
 - 可选字段（`experiment_reports.json`）：`unit_gain_pct`、`retention_role`（`direct_gain` / `enabler`）、`enables_item_ids`、`compound_e2e_gain_pct`；P5b `phase=stacking` 禁止 `tier=screen`，且零收益项仅在 `retention_role=enabler` + 正向 `compound_e2e_gain_pct` 下可留存；P7.5 `mechanism_verified` 行须附前置 `enabler` 依赖或 P7/全栈 E2E 净收益证据。
 - `summary` 含 `total`、`accept`、`promote_to_full`、`partial_accept`、`retry`、`rollback`、`replan`、`compound_replan`、`inconclusive`、`drop_no_e2e_gain`、`non_completed`、`p6_failed`，计数必须与 `reviews[]` 一致；顶层含 `compound_replan_candidates[]`（记录预期上限 `>=10%` 且命中 OOM/碎片/边界 offload 耦合的派生项，自动输入下一轮 P4 侦察）。
-- 判定口径：实际收益 ≥ 预期下限且精度与 P6 安全门通过 → `accept`（只表示进入 P5b 串行叠加候选，不等于最终固化）；0 ≤ 实际收益 < 预期下限 → `retry`；P6 非精度项未通过 → `retry`（修复影响后重测，无法修复则回滚）；实际收益 < 0、精度失败或抖动超阈值 → `rollback`；报告缺失/阻塞/方案不可行 → `replan`（报告缺失时可先 `retry` 补实验）。
+- 判定口径：完整 `tier=full` E2E 实际收益 ≥ 预期下限且精度与 P6 安全门通过 → `accept`（仅代表可进入 P5b）；`tier=screen` 快筛通过强制降级 `promote_to_full`；显著正收益达重试上限 → `accept`（`partial_accept=true`）；高潜耦合项命中 OOM/碎片/边界 offload/`TransData`/`Cast`/同步抵消 → `replan`（`next_action=compound_replan`）；0 ≤ 实际收益 < 预期下限或 P6 非精度项未通过 → `retry`；实际收益 < 0、精度失败或抖动超阈值 → `rollback`；端到端不显著达重试上限 → `inconclusive`（`next_action=drop_no_e2e_gain`，不写死为全局 `anti_pattern`）；报告缺失/阻塞/方案不可行 → `replan`。
 - 由 `npu-optimization-analysis/scripts/review_experiment_reports.py` 生成；人类可读报告为 `<out_dir>/experiment_review.md`（模板：`skills/npu-optimization-analysis/assets/experiment-review-template.md`）。
 
 ### `optimization_ledger.md`（P5a/P5b 台账）
 - 每项至少记录：`id`、`stage`（`P5a` / `P5b`）、`device`（`npu_id` / `ascend_rt_visible_devices` / `exclusive`）、`stack_order`、`standalone_gain`、`stacked_gain`、`cumulative_gain`、`p6_gate`、`p4_verdict`、`precision`、`experience_id`、`experience_result`、`status`。
-- P5a 每项从 Warm-start 后的同一冻结基线出发，`standalone_gain` 只用于筛选；P5b 只接受 P4 `accept` 项按顺序叠加，每步复测 P2 + P6 并记录 `stacked_gain`；最终报告以全栈复测为准。
+- P5a 每项从 Warm-start 后的同一冻结基线出发，`standalone_gain` 只用于筛选；P5b 由 `manage_stack_p5b.py` 托管，只接受 P4 `accept` 项（跨层 Layer 0→4、同层实测降序、禁 `tier=screen`、零收益仅限合规 `enabler`），冲突走 Tier 1/Tier 2 专家分诊与实测胜者置换，每步复测 P2 + P6 并记录 `stacked_gain`；最终报告以全栈复测为准。
 
 ### `agent/slo_decision.json`
 - 仅在 `slo_feasibility.json` 的 `verdict.state=marginal` 时生成：`status` 取 `pending_user_decision` / `approved` / `rejected`，并记录 `required_speedup`、`speedup_ceiling`、`limiting_resource`、`limiting_stage`、用户决策时间与备注。
@@ -194,7 +201,7 @@
 - 模板：`skills/npu-model-tuning/assets/final-summary-template.json`。
 
 ### `optimization_verification.md`
-- 每个已采纳优化点一行，状态仅允许 `verified` / `mechanism_verified` / `time_only` / `failed`；`failed` **阻断 P8**，必须回查或回滚；`time_only` 必须附 P7 同卡成对性能证据（`result.json` 或报告中注明）。
+- 每个已采纳优化点一行，状态仅允许 `verified` / `mechanism_verified` / `time_only` / `failed`；`failed` **阻断 P8**，必须回查或回滚；`mechanism_verified` 必须附前置 `enabler` 依赖或 P7/全栈 E2E 净收益证据；`time_only` 必须附 P7 同卡成对性能证据（`result.json` 或报告中注明）。
 - `validate_artifacts.py --stage P7.5` 会解析状态列并阻断 `failed`/缺少 `time_only` 证据的矩阵。
 
 ### `agent/state.json`
@@ -225,7 +232,7 @@
 
 ### `agent/experience_candidates.json`
 - R5 输入：顶层必须是数组；本次执行复盘出的经验候选条目，无经验时写 `[]`（不得缺失或跳过）。
-- add 候选必填 `category`（`optimization`/`device`/`code`）、`title`、`symptom`、`action`；`verified` 条目必须含 `source_run` 与非空 `evidence`。
+- add 候选必填 `category`（`roofline_profiling`/`optimization`/`env_setup`，兼容历史 `device`/`code` 别名；`optimization` 建议携带 `expert_scope`）、`title`、`symptom`、`action`；`verified` 条目必须含 `source_run` 与非空 `evidence`；局部无收益（`inconclusive`/`drop_no_e2e_gain`）严禁写死为全局 `anti_pattern`。
 - 更新已有经验时写 `update_id`（可附 `result` / `note` / `evidence`），不得用新条目重复沉淀。
 - 完整字段示例见 `skills/npu-model-tuning/assets/experience/README.md`。
 
@@ -247,8 +254,8 @@
 | P3 SLO 可行性 | `npu-optimization-analysis` | `<out_dir>/slo_feasibility.md` | SLO 口径、Roofline v2.0 三层下界（`T_emp` / `T_hw_achievable` / `T_hw`）、`feasible` / `marginal` / `infeasible` / `undetermined` 判定与依据 |
 | P4 Profiling 诊断 | `npu-profiling` | `<out_dir>/profiling_analysis.md` | Computing/Communication/Free 分型、Task Type 占比、Top-N 热点与候选方向（诊断参考，未排序、未定量；默认复用 P2 `prof/baseline/`） |
 | P4 优化点分析 | `npu-optimization-analysis` | `<out_dir>/optimization_analysis.md` | 代码逻辑 + profiling 双轨合并的优化点总表（来源、代码/Profiling 证据、收益区间或待测量、置信度、侵入程度、风险与回退）、`do_not_pursue` 与执行建议 |
-| P5 优化执行（P5a 并行单点 + P5b 串行叠加） | `npu-op-optimize` | `<out_dir>/optimization_ledger.md` + `<out_dir>/experiment_reports/<id>.md` + `artifacts/optimization_candidates.json` | P5a 逐项多 Agent 实验小报告（独占卡证据/性能/精度/抖动/`p6_gate`/预期符合性/建议）；P5b 串行叠加记录（`stacked_gain`/`cumulative_gain`/每步 P6）；逐点实验台账；按预期收益降序的侵入性优化决策清单 |
-| P4 实验复核 | `npu-optimization-analysis` | `<out_dir>/experiment_review.md` + `<out_dir>/artifacts/experiment_review.json` | 对照 `optimization_analysis.json` 的预期收益/置信度/测量方案与实验 `p6_gate`，对 P5 每项实验报告给出 `accept` / `retry` / `rollback` / `replan`；只有 `accept` 进入 P5b 串行叠加 |
+| P5 优化执行（P5a 并行单点 + P5b 串行叠加） | `npu-op-optimize` | `<out_dir>/optimization_ledger.md` + `<out_dir>/experiment_reports/<id>.md` + `artifacts/optimization_candidates.json` | P5a 逐项多 Agent 实验小报告（独占卡证据/性能/精度/抖动/`p6_gate`/预期符合性/建议）；P5b `manage_stack_p5b.py` 串行叠加与两级专家分诊/置换记录（`stacked_gain`/`cumulative_gain`/每步 P6）；逐点实验台账；按预期收益降序的侵入性优化决策清单 |
+| P4 实验复核 | `npu-optimization-analysis` | `<out_dir>/experiment_review.md` + `<out_dir>/artifacts/experiment_review.json` | 对照 `optimization_analysis.json` 的预期收益/置信度/测量方案与实验 `p6_gate`，对 P5 每项实验报告给出 `accept`（含 `partial_accept`）/ `promote_to_full` / `retry` / `rollback` / `replan`（含 `compound_replan`）/ `inconclusive`；只有 `accept` 进入 P5b 串行叠加 |
 | P7 精度对齐 | `npu-precision-compare` | `<out_dir>/precision_report.md` | PASS/FAIL 结论、cosine/误差/PSNR/SSIM 对比表、异常层逐层排查轨迹 |
 | P7 全栈集成 | `npu-model-tuning` | `<out_dir>/stack_verification.md` | 逐个 patch 应用结果、全栈复测对比表、最终精度与开关关闭回归结论 |
 | P7.5 最终复核 | `npu-model-tuning` + `npu-profiling` | `<out_dir>/final_profiling_analysis.md` + `<out_dir>/optimization_verification.md` | baseline→final 瓶颈迁移、逐优化点生效证据与 `failed`/`time_only` 处置结论 |

@@ -18,7 +18,7 @@ P5 分为两个阶段：
 | 阶段 | 并行度 | 起点 | 主要产出 | 用途 |
 |---|---|---|---|---|
 | **P5a 单点筛选** | 多 Agent / 多卡并行；并行度 = 可用空闲卡数 | Warm-start 后的同一冻结基线 | `standalone_gain`、`p6_gate`、`experiment_reports/<id>.md` | 判断每个优化点自身是否有效、是否安全 |
-| **P4 实验复核** | 可按完成顺序流式复核 | P5a 逐项报告 | `experiment_review.json`（`accept` / `retry` / `rollback` / `replan`） | 只放行 `accept` 项进入叠加 |
+| **P4 实验复核** | 可按完成顺序流式复核 | P5a 逐项报告 | `experiment_review.json`（`accept` / `promote_to_full` / `retry` / `rollback` / `replan` / `compound_replan` / `inconclusive`） | 只放行 `accept` 项进入叠加 |
 | **P5b 串行叠加** | 严格串行，一次只加一个 patch | 当前已集成栈（第一次为冻结基线） | `stacked_gain`、累计收益、逐步 P6 结果 | 发现交互影响，形成最终固化栈 |
 
 ### 4-Expert 无损路由与波次租约（P5a 前置）
@@ -30,7 +30,7 @@ P5 分为两个阶段：
 - **异构卡波次租约**：
   - **Wave 1 (`parallel_single_card`)**：`cpu_host`、`npu_compute`（以及单卡模式下的 `memory_graph`）各自独占 1 张空闲卡并行筛选；卡数不足自动拆分子波次。
   - **Wave 2 (`exclusive_multi_card`)**：`comm_parallel`（以及多卡模式下的 `memory_graph`）按子波次串行独占 `devices[:world_size]`。
-- **P5b 确定性叠加顺序**：严格按 **Layer 0 (Warm-start Env) → Layer 1 (`cpu_host`) → Layer 2 (`npu_compute`) → Layer 3 (`comm_parallel`) → Layer 4 (`memory_graph`)** 串行叠加，组内按 `priority_rank` 升序。
+- **P5b 确定性叠加顺序**：严格按 **Layer 0 (Warm-start Env) → Layer 1 (`cpu_host`) → Layer 2 (`npu_compute`) → Layer 3 (`comm_parallel`) → Layer 4 (`memory_graph`)** 串行叠加，P5b 执行时由 `manage_stack_p5b.py init` 按同层 P5a 实测 `standalone_gain_pct` 降序重排。
 
 ### P5a · 并行单点筛选（硬约束）
 
@@ -55,10 +55,12 @@ P5 分为两个阶段：
 
 P5 只产出实验报告，不做采纳裁决。P4 `npu-optimization-analysis`（`analysis_scope=experiment_review`）逐项对照 `expected_gain_pct` / `confidence` / `measurement_plan` 与 `p6_gate`：
 
-- `accept`：实际收益达到预期下限、显著、精度与 P6 全部通过 → **进入 P5b 叠加候选**；
+- `accept`（含 `partial_accept`）：完整 `tier=full` E2E 实际收益达到预期下限（或显著正收益达重试上限）、精度与 P6 全部通过 → **进入 P5b 叠加候选**；
+- `promote_to_full`：`tier=screen` 快筛通过但不得直入 P5b → 须补跑完整 `tier=full` E2E 后再裁决；
 - `retry`：收益为正但低于预期下限、测量无效、P6 非精度项未通过、报告缺失 → 返回 P5a 重测或修正；
 - `rollback`：收益为负或精度失败 → 回退；P6 非精度项未通过先 `retry` 修复后重测，确认不可修复才人工回滚；
-- `replan`：方案不可行、报告阻塞或需要修正优化点 → 回 P4 重做分析。
+- `replan`（含 `compound_replan`）：方案不可行、报告阻塞，或高潜耦合项（预期上限 `>=10%` 或 `unit_gain_pct>=5%` 且显式 `coupling_detected`）命中 OOM/碎片/边界 offload/`TransData`/`Cast`/同步抵消 → 回 P4 做配对派生；
+- `inconclusive`（`next_action=drop_no_e2e_gain`）：端到端不显著达重试上限 → 默认回滚，**严禁写死为全局 `anti_pattern`**（换模型/形状/上游瓶颈消除后仍须实测）。
 
 **`accept` 只代表“可进入叠加”，不代表最终固化。** 最终是否固化由 P5b 每步的 P2 + P6 结果决定。
 
@@ -116,12 +118,12 @@ P5 只产出实验报告，不做采纳裁决。P4 `npu-optimization-analysis`�
 2. **P5a 单点**：只应用一个改动（一个环境变量组 / 一个融合算子替换 / 一个代码逻辑点），独立 worktree、独立日志、独占空闲卡。
 3. **P5b 叠加**：从冻结基线新建干净集成分支，只按顺序叠加 P4 `accept` 的 patch；一次只加一个。
 4. 用 P2/P7 同口径复测：**先测无打点基线**——推理 warmup 1 次 + 3 次测量取 E2E 平均值（抖动 > 5% 无效重采）；训练 20 step（前 10 步 warmup）后 10 步取 `s/step` 平均值。阶段耗时只来自单独的打点拆解，不能替代无打点数字。
-5. **增益判定**：相对当前基线提升要显著大于运行间抖动（经验：> 3%–5% 且重复可复现才算数）；同时通过 P6 安全检查。
+5. **增益判定**：相对当前基线提升要显著大于运行间抖动（以 `baseline_stats.py` AB/BA 配对统计 `significant=true` 且超过 `baseline_noise_floor_pct` 为准）；同时通过 P6 安全检查。
 6. **两阶段结论**：
    - P5a 通过（P6 通过）→ 写实验报告并交 P4 复核；`accept` 才进入 P5b；
    - P5b 每步通过（性能 + P6）→ 固化到当前集成栈，更新“当前集成基线”；
-   - 任一步失败 → 回退最后一个 patch，记录 `stacked_gain` 与失败原因；必要时二分定位。
-7. **逐项实验小报告（强制）**：每项 P5a 实验结束（无论成功、失败还是阻塞）都要写 `experiment_reports/<item_id>.md`，并在 `artifacts/experiment_reports.json` 追加结构化条目：独占卡与卡空闲证据、性能、精度、抖动、`p6_gate`、是否达到 `expected_gain_pct` / `measurement_plan` 的预期、建议。P5 只产出报告，`accept` / `retry` / `rollback` / `replan` 由 P4 `npu-optimization-analysis` 复核。
+   - 无显著收益 / 劣化 / P6 失败 → 由 `manage_stack_p5b.py record` 触发快速剪枝（`dropped_subsumed`）或两级专家冲突分诊（先 Tier 1 同专家排查本层前序项，无关再 `escalate` 至 Tier 2 跨专家共享资源），`swap`/`adapt` 须实测通过 `resolve` 硬门禁，高价值冲突对（双方均 `>=5%`）写入 `stack_conflict_pairs[]` 供下轮 `compound_replan`。
+7. **逐项实验小报告（强制）**：每项 P5a 实验结束（无论成功、失败还是阻塞）都要写 `experiment_reports/<item_id>.md`，并在 `artifacts/experiment_reports.json` 追加结构化条目：独占卡与卡空闲证据、性能、精度、抖动、`p6_gate`、是否达到 `expected_gain_pct` / `measurement_plan` 的预期、建议。P5 只产出报告，`accept` / `promote_to_full` / `retry` / `rollback` / `replan` / `compound_replan` / `inconclusive` 由 P4 `npu-optimization-analysis` 独立裁判复核。
 
 ## 固化产物
 
@@ -133,7 +135,7 @@ P5 只产出实验报告，不做采纳裁决。P4 `npu-optimization-analysis`�
   - `id`、`stage`（P5a / P5b）、`device`（独占卡号与卡空闲证据路径）、`stack_order`；
   - `standalone_gain`（P5a 单点增益）、`stacked_gain`（P5b 相对上一个集成栈的增量）、`cumulative_gain`；
   - `p6_gate.passed` 与关键检查项（精度、显存/OOM、fallback、编译、运行时）；
-  - `p4_verdict`（`accept` / `retry` / `rollback` / `replan`）、`experience_id`（若候选来自经验库）、`experience_result`、原因/证据、精度结论（统一 `cosine ≥ 0.999`）、状态。最终报告以 `stacked_gain` 为准。
+  - `p4_verdict`（`accept` / `promote_to_full` / `partial_accept` / `retry` / `rollback` / `replan` / `compound_replan` / `inconclusive`）、`experience_id`（若候选来自经验库）、`experience_result`、原因/证据、精度结论（统一 `cosine ≥ 0.999`）、状态。最终报告以 `stacked_gain` 为准。
 - `invasive_candidates.md`：所有未实施的侵入性候选，按预期收益降序；每项含优先级、证据、预期收益及依据、侵入程度、改动位置、工作量、风险、依赖、回退方式（模板见 `assets/invasive-candidates-template.md`）。表头：
 
   | 优先级 | 优化点 | P4 证据 | 预期收益（依据） | 侵入程度 | 改动位置 | 工作量 | 风险/副作用 | 依赖 | 回退方式 |
@@ -155,7 +157,7 @@ P5 只产出实验报告，不做采纳裁决。P4 `npu-optimization-analysis`�
 
 | 状态 | 含义 | 与本技能阶段对应 |
 |---|---|---|
-| `待决策` | 有侵入（环境变量/融合算子以外）或存在冲突，等用户拍板 | 不进入实验 |
+| `待决策` | 属有损方案（量化/DiT Cache/剪枝）、改分布式启动拓扑/`world_size` 或自定义 C++/AscendC 算子，等用户拍板 | 写入 `invasive_candidates.md`，不进入 P5a |
 | `待实现` | 用户已批准（或属无侵入项），尚未实施验证 | 准备进入 P5a |
 | `P5a中` | 已分配独占空闲卡与独立 worktree，正在单点实验 | P5a 并行筛选 |
 | `P6通过` | P5a 完成且 P6 安全红线通过，等待 P4 复核 | P5a → P4 接口 |
@@ -166,7 +168,7 @@ P5 只产出实验报告，不做采纳裁决。P4 `npu-optimization-analysis`�
 看板每行至少记录：`plan_id`、来源（profiling 证据 / 经验库）、方案描述、预期收益、风险、侵入性、互斥组、可叠加性、`standalone_gain`、`stacked_gain`、`p6_gate`、`p4_verdict`、状态、证据链接。
 
 - **互斥组**：同一段代码或同一机制的两种改法互斥（例如“融合算子改写 attention”与“多流切分 attention”、“图模式”与“多流”）。同组最终只能留一个 `已叠加`。
-- **可叠加**：必须逐个应用并记录 `stacked_gain`，最终验收前实测组合效果；组合退化时追加组合验证轮，必要时淘汰较差一方。
+- **可叠加**：必须逐个应用并记录 `stacked_gain`，最终验收前实测组合效果；组合无收益或退化时按 `manage_stack_p5b.py` 两级专家分诊与实测胜者置换处理，高价值冲突对喂给下轮 `compound_replan`。
 - **派生**：实施/复核中发现新路径，追加新的 `plan_id`，不覆盖旧候选。
 
 ## 何时需要重采 profiling
@@ -203,7 +205,7 @@ P5 只产出实验报告，不做采纳裁决。P4 `npu-optimization-analysis`�
 
 - [ ] P5a 每项都有独占空闲卡记录（`cards_before.json` / `cards_after.json`），无多任务共用卡；
 - [ ] P5a 每项都有 `standalone_gain`、`p6_gate` 与 `experiment_reports/<id>.md`；
-- [ ] 只有 P4 `accept` 项进入 P5b；`retry` / `rollback` / `replan` 均有处置记录；
+- [ ] 只有 P4 `accept` 项进入 P5b；`promote_to_full` / `retry` / `rollback` / `replan` / `compound_replan` / `inconclusive` 均有处置记录；
 - [ ] P5b 每个叠加步骤都有 `stacked_gain`、累计收益、P2 同口径复测与 P6 重检记录；
 - [ ] 看板无 `待实现`/`待决策`/`P5a中` 遗留（待决策项必须明确“本次不实施”并写进报告）；
 - [ ] 所有 `已叠加` 项已在最终代码路径真实生效；
@@ -229,7 +231,7 @@ P5 只产出实验报告，不做采纳裁决。P4 `npu-optimization-analysis`�
 
 ## 循环终止
 
-达标（目标指标满足）或持续无更多无侵入收益时停止；剩下的侵入性/待决策项按预期收益降序进入最终报告，不自动实施。
+达标（目标指标满足）或无更多 4-Expert 无损收益（按 `sop_state.py next-round` 5 项停机条件收敛）时停止；剩下的侵入性/待决策项按预期收益降序进入最终报告，不自动实施。
 
 ## 一轮的伪代码
 
@@ -250,20 +252,24 @@ verify_frozen_anchors()  # sop_state.py verify-frozen
 for each report:
     # P5a 推荐 L1 快筛 (tier=screen) + AB/BA 配对统计 (baseline_stats.py --control --candidate)
     verdict = independent_review(report, expected_gain_pct, measurement_plan, p6_gate, max_retries=2)
-    # accept (incl. partial_accept) / retry / rollback / replan / inconclusive
+    # accept (incl. partial_accept) / promote_to_full / retry / rollback / replan (incl. compound_replan) / inconclusive
 
-# P5b：串行叠加
+# P5b：manage_stack_p5b.py 串行叠加（跨层 Layer 0->4，同层按 P5a 实测降序）
+stack_state = manage_stack_p5b.init(out_dir)
 integration = clean_worktree(baseline_commit + warmstart)
-for each accepted in p4_order:
+for each accepted in stack_state.queue:
     apply_patch(integration, accepted.patch)
-    stacked_gain = paired_run(control=integration_before, candidate=integration_after)
+    stacked_gain, sig = paired_run(control=integration_before, candidate=integration_after, tier="full")
     p6_gate = p6_checks(...)
-    if stacked_gain > noise and p6_gate.passed:
-        record ledger(standalone_gain, stacked_gain, p6_gate)
+    outcome = manage_stack_p5b.record(item_id, stacked_gain, significant=sig, p6_passed=p6_gate.passed)
+    if outcome in ("kept", "kept_enabler"):
         integration = integration_after
-    else:
+    elif outcome == "dropped_subsumed":
         revert_last_patch()
-        record failure and bisect if needed
+    else:  # triage_intra_expert (Tier 1) -> optional escalate -> triage_cross_expert (Tier 2)
+        proposal = dispatch_expert_triage(stack_state.pending_triage)
+        # swap/adapt 必须在干净 worktree 实测 S\{X}+B 且 p6_passed=True、gain > current 才能通过 resolve 硬门禁
+        manage_stack_p5b.resolve(item_id, action=proposal.action, measured_evidence=proposal.evidence)
 
 # 多轮瓶颈迁移（P5b 结束后，硬上限 max_rounds=3）
 decision = sop_state.next_round(

@@ -237,8 +237,8 @@
 ## 7. P4 / P5 职责边界
 
 - **P4 `npu-optimization-analysis` 负责“想清楚做什么”**：代码审查 + profiling 交叉验证，确定优化点、优先级、预期收益（可空）、测量方案与回退方式，输出 `optimization_analysis.json`。P4 不执行实验、不改代码。
-- **P5 `npu-op-optimize` 负责实验与叠加**：P5a 按 `items[]` 逐项并行单点实验（一项实验 = 一个 Agent = 一个变量 = 一张独占空闲卡，同一冻结基线），每项返回独立小报告，写清 `standalone_gain`、性能、精度、抖动、`p6_gate` 与是否达到预期；P5b 只把 P4 `accept` 的项按顺序串行叠加，每步复测 P2 + P6 并记录 `stacked_gain`。P5 不自行判定“固化收益”，也不替 P4 做取舍。
-- **P4 复核 P5 报告**：对照该 item 的 `expected_gain_pct` / `confidence` / `measurement_plan` 与 `p6_gate`，判断是否符合预期，给出 `accept` / `retry` / `rollback` / `replan`；只有 `accept` 项进入 P5b 叠加候选（不等于最终固化），`retry` / `replan` 回到待实验队列，`rollback` 恢复原实现。
+- **P5 `npu-op-optimize` 负责实验与叠加**：P5a 按 `items[]` 逐项并行单点实验（一项实验 = 一个 Agent = 一个变量 = 一张独占空闲卡，同一冻结基线），每项返回独立小报告，写清 `standalone_gain`、性能、精度、抖动、`p6_gate` 与是否达到预期；P5b 由 `manage_stack_p5b.py` 托管（跨层 Layer 0→4、同层按 P5a 实测降序），只叠加 P4 `accept` 项，每步复测 P2 完整 E2E + P6（冲突走 Tier 1/Tier 2 专家分诊与实测胜者置换）。P5 不自行判定“固化收益”，也不替 P4 做取舍。
+- **P4 复核 P5 报告**：对照该 item 的 `expected_gain_pct` / `confidence` / `measurement_plan` 与 `p6_gate`，判断是否符合预期，给出 `accept`（含 `partial_accept`）/ `promote_to_full` / `retry` / `rollback` / `replan`（含 `compound_replan`）/ `inconclusive`；只有 `accept` 项进入 P5b 叠加候选，`promote_to_full` 补跑完整 E2E，`retry` / `replan` 回待实验/重分析队列，`rollback` 与 `drop_no_e2e_gain` 恢复原实现（局部无收益不写死为全局 `anti_pattern`）。
 
 ## 8. 外部参考
 

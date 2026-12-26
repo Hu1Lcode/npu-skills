@@ -8,14 +8,20 @@
 # 环境采集
 python scripts/env_check.py --repo <repo> --json > <out_dir>/artifacts/env_info.json
 
-# R0/R2 统一入口：记录任务路由并强制经验召回（必须先通过 check_task_inputs.py）
-python scripts/route_task.py --task end_to_end --out-dir <out_dir> --query "DiT AICPU"
+# R0/R2 统一入口：分阶段隔离经验召回（--stage P0/P3/P4；必须先通过 check_task_inputs.py）
+python scripts/route_task.py --task end_to_end --out-dir <out_dir> --stage P4 --world-size 1 --query "DiT AICPU"
 
-# 补充召回（可选）：P0 发现新的模型/框架关键词时追加
-python scripts/experience.py search --query "DiT AICPU" --model-type DiT --json /tmp/experience_extra.json
+# 补充召回（可选）：按领域/专家分片检索
+python scripts/experience.py search --expert-role npu_compute --include-common --query "RMSNorm" --json /tmp/experience_extra.json
 
-# R5 经验回收：无经验时先把 agent/experience_candidates.json 写成 []
+# R5 经验回收：先生成草稿与召回回写桩，写本地 Skill 库后按分片 promote 回合 Git 仓
+python scripts/harvest_experience.py --out-dir <out_dir> --draft
 python scripts/harvest_experience.py --out-dir <out_dir>
+python scripts/experience.py promote --from <local_skill_store> --to <repo_store> --dry-run
+
+# P5b 串行叠加状态机（跨层 Layer 0->4、同层 P5a 实测降序、两级专家冲突分诊与实测胜者置换）
+python ../npu-op-optimize/scripts/manage_stack_p5b.py init --out-dir <out_dir>
+python ../npu-op-optimize/scripts/manage_stack_p5b.py status --out-dir <out_dir>
 
 # 全栈 patch 验证与导出
 python scripts/verify_stack.py --repo <repo> --base <sha> --patches <out_dir>/patches \
@@ -52,4 +58,4 @@ python scripts/skill_eval.py --on on_runs.json --off off_runs.json --json skill_
 | `sop_state.py` 报 state 校验失败 | state.json 被手工改坏或阶段非法 | 用 `sop_state.py init --force` 重建，或修正到合法阶段后 `resume` |
 | `harvest_experience.py` 报 `rejected` | 所有候选与已有经验重复或证据不足 | 按提示改用 `update_id` 更新，或补齐 `source_run`/`evidence` 后重跑 |
 | `harvest_experience.py` 报缺少候选文件 | 未复盘或跳过了 R5 | 无经验时把 `agent/experience_candidates.json` 写为 `[]`，再运行脚本记录 `no_update`，不得跳过 |
-| 宿主环境不支持多 Agent 工具 | 非 Claude Code 或禁用子代理 | 自动降级为单 Agent 顺序执行并在 `<out_dir>/agent/plan.md` 注明原因 |
+| 宿主环境不支持多 Agent 工具 | 当前宿主未启用子代理工具 | 自动降级为单 Agent 顺序执行并在 `<out_dir>/agent/plan.md` 注明原因 |

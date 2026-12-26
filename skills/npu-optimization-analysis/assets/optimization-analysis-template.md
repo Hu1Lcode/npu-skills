@@ -55,4 +55,4 @@
 - 最高优先级：`<OA-01>`
 - 预期总收益区间：`<a>% ~ <b>%`（只汇总已量化项，不可简单相加；全部待测量时写“待测量”）
 - 建议执行顺序：`<OA-01 → OA-02 → ...>`；每项由 P5 `npu-op-optimize` 建立独立实验（一项实验 = 一个 Agent = 一个变量），待测量项也进入 P5 实验队列
-- 交接说明：P5 只能从本清单 `items[]` 中选择优化点；`do_not_pursue[]` 不得执行；P5a 并行单点实验后先做 P6 安全红线，再由 P4 按 `experiment_review.md` 复核并给出 `accept` / `retry` / `rollback` / `replan`；只有 `accept` 项进入 P5b 串行叠加，每叠加一步重新跑 P2 + P6；仅属有损、改分布式启动拓扑或自定义 C++ 算子的项写入 `invasive_candidates.md` 交用户决策；其余无损可开关项由 P5a 4-Expert 自动实测。
+- 交接说明：P5 只能从本清单 `items[]` 中选择优化点；`do_not_pursue[]` 不得执行；P5a 并行单点实验后先做 P6 安全红线，再由 P4 按 `experiment_review.md` 复核并给出 `accept`（含 `partial_accept`）/ `promote_to_full` / `retry` / `rollback` / `replan`（含 `compound_replan`）/ `inconclusive`；只有 `accept` 项进入 P5b `manage_stack_p5b.py` 串行叠加，每步复测 P2 完整 E2E + P6；仅属有损、改分布式启动拓扑或自定义 C++ 算子的项写入 `invasive_candidates.md` 交用户决策；其余无损可开关项由 P5a 4-Expert 自动实测。

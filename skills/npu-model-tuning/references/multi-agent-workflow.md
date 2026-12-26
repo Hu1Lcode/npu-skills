@@ -13,7 +13,7 @@
 
 | 角色 | 执行形态 | 负责阶段 | 核心职责 | 严禁动作 | 主要产出 |
 |---|---|---|---|---|---|
-| **主 Agent（SOP 总控 / 架构师）** | 单 Agent 严格串行 | R0–R2、P0–P3、P4 合并立项、P5 前置路由、P5b、P7/P7.5、P8/R5 | 统一输入门禁与经验召回；冻结只读锚点（SHA-256）；委派 P1–P4 子 Skill；运行 `plan_experts.py` 生成 Wave 1/2 租约并冻结 Layer 0；按 **Layer 0 → 1 → 2 → 3 → 4** 串行叠加 `accept` 项；验收 P7/P7.5；运行 `finalize_deliverables.py --prune` 收口并做 R5 经验回收 | 不越权绕过 P3/P6 硬门禁；不在 P5b 混入未复核补丁；不篡改冻结锚点 | `agent/state.json`、`artifacts/expert_plan.json`、`optimization_ledger.md`、`final_report.html`、`patches/` |
+| **主 Agent（SOP 总控 / 架构师）** | 单 Agent 严格串行 | R0–R2、P0–P3、P4 合并立项、P5 前置路由、P5b、P7/P7.5、P8/R5 | 统一输入门禁与经验召回；冻结只读锚点（SHA-256）；委派 P1–P4 子 Skill；运行 `plan_experts.py` 生成 Wave 1/2 租约并冻结 Layer 0；由 `manage_stack_p5b.py` 按 **Layer 0 → 1 → 2 → 3 → 4**（同层 P5a 实测降序）串行叠加 `accept` 项并托管 Tier 1/Tier 2 专家冲突分诊与实测胜者置换；验收 P7/P7.5；运行 `finalize_deliverables.py --prune` 收口并做 R5 经验回收 | 不越权绕过 P3/P6 硬门禁；不在 P5b 混入未复核补丁；不篡改冻结锚点 | `agent/state.json`、`artifacts/expert_plan.json`、`optimization_ledger.md`、`final_report.html`、`patches/` |
 | **P4 4-Expert 只读侦察子 Agent** | **多 Agent 只读并发**（CPU 无卡并行） | P4 优化点深扫（Round 1–3） | 由 `plan_p4_scouts.py plan` 分配组件矩阵（覆盖全部 `>=5%` 组件），分域深挖无损优化点，经 `merge` 校验双轨阈值与覆盖率 | 只读源码与 Profile，不改代码不上卡；严禁遗漏 `>=5%` 次级组件 | `artifacts/p4_scouts/scout_<role>.json` |
 | **P5a 4-Expert 无损专家子 Agent** | **多 Agent 并行**（Wave 1 真并行 / Wave 2 多卡独占） | P5a 单点筛选 + P6 单点红线 | 按 `artifacts/expert_plan.json` 切片，执行**全部无损可开关改动**（不限 env/简单融合），独占卡+隔离 worktree+AB/BA 配对测速（抖动 `≤ 5%`）与 P6 红线检查 | 严禁执行有损方案（量化/DiT Cache/剪枝）、改分布式拓扑或自定义 C++ 算子；严禁跨层改动 | `experiment_reports/<item_id>.md`、`artifacts/experiment_reports.json`（含 `expert_role`、`edit_layer`、`p6_gate`） |
 | **P4 独立裁判 Agent** | **独立 Agent（与 P5a 解耦）** | P4 实验复核（`experiment_review`） | 先跑 `sop_state.py verify-frozen` 校验锚点未漂移，再调用 `npu-optimization-analysis/scripts/review_experiment_reports.py`，对照预期收益、AB/BA 95% 置信区间、`baseline_noise_floor_pct` 与 `p6_gate` 做出裁决 | 严禁由 P5a 实施子 Agent 自审自批；严禁放行 `p6_gate.passed=false` 的项 | `experiment_review.md`、`artifacts/experiment_review.json` |
@@ -39,9 +39,9 @@ flowchart TD
 
     W0 --> W1
     P5A -- "experiment_reports/<id>.md + JSON + p6_gate" --> JUDGE["P4 独立裁判 Agent: verify-frozen + review_experiment_reports.py"]
-    JUDGE -- "retry" --> P5A
+    JUDGE -- "retry / promote_to_full" --> P5A
     JUDGE -- "compound_replan" --> SCOUT
-    JUDGE -- "仅 accept 项" --> P5B["主 Agent（单）: P5b 按 Layer 0->1->2->3->4 严格串行叠加"]
+    JUDGE -- "仅 accept 项" --> P5B["主 Agent（单）: P5b manage_stack_p5b.py (Layer 0->4, 同层降序 + 2级专家分诊/置换)"]
     P5B --> LOOP{"sop_state.py next-round (<=3轮)"}
     LOOP -- "continue: 采 prof/round_<k>/" --> SCOUT
     LOOP -- "stop / 达标" --> P7["主 Agent（单）: P7/P7.5 全栈精度 + Shape 泛化 + prof/final 对比"]
@@ -109,7 +109,7 @@ python skills/npu-op-optimize/scripts/manage_worktree_lease.py release \
 1. **提案与裁判解耦**：P5a 实施方不得自行判定 `accept`；必须经独立的 P4 裁判 Agent 运行 `review_experiment_reports.py` 裁决。
 2. **只读锚点冻结**：P0 使用 `sop_state.py freeze` 锁死评测/参考文件 SHA-256，P4 复核、P5、P7、P7.5 与 P8 强制执行 `verify-frozen`。
 3. **无损门禁双向校验**：`check_experiment_reports.py` 自动联动 `expert_plan.json`——豁免 `deferred_lossy_items` 与 `unassigned_items`，同时反向报错拦截任何越权执行有损项或 `expert_role` 不一致的报告。
-4. **冲突组预检与串行归因**：`plan_experts.py` 输出 `conflict_groups[]`；P5b 严格按 `Layer 0 → 1 → 2 → 3 → 4` 逐 patch 叠加并先 `git apply --check`，每步复测 P2 全量口径 + P6 安全红线，退化即回滚二分。
+4. **冲突组预检与串行归因**：`plan_experts.py` 输出 `conflict_groups[]`；P5b 由 `manage_stack_p5b.py init` 按 `Layer 0 → 1 → 2 → 3 → 4`（同层 P5a 实测降序）逐 patch 叠加并先 `git apply --check`，每步复测 P2 完整 E2E（`tier=full`）+ P6 安全红线；无显著收益/劣化/P6 失败时触发 Tier 1 同专家 → Tier 2 跨专家共享资源分诊，`swap`/`adapt` 须实测通过 `resolve` 硬门禁，高价值冲突对写入 `stack_conflict_pairs[]` 供下轮 `compound_replan`。
 5. **验收标准前置**（清单见 `assets/acceptance-checklist.md`）：精度门禁（`lossless` / `op_approx` / `algorithmic`）、抖动阈值（默认 `5%`）与预期收益区间必须在实验前冻结，不得在看到结果后下调。
 
 ---
@@ -122,5 +122,5 @@ python skills/npu-op-optimize/scripts/manage_worktree_lease.py release \
 | `manage_worktree_lease.py acquire` 返回 `exit 2` | 卡锁冲突，严禁强抢；按 `waves` 子波次排队重试 |
 | `manage_worktree_lease.py run` 超时（`exit 124`） | 进程组已强杀；留存日志与 `status=failed`/`blocked` 实验报告，再 `release` |
 | P5a 触发 `p6_gate.passed=false` 或精度未过 | 如实落报告，不得进入 `accept`；由 P4 判定 `retry` 或 `rollback` |
-| P5b 叠加后退化或冲突 | 回滚最后一个 patch；按 `conflict_groups[]` 与叠加顺序二分定位 |
+| P5b 叠加后无收益/劣化或冲突 | 运行 `manage_stack_p5b.py record` 触发快速剪枝或 Tier 1→Tier 2 专家冲突分诊，实测胜者置换（`swap`/`adapt`）或放弃（`drop`），高价值冲突对自动喂给下轮 `compound_replan` |
 | P7.5 某已采纳项状态为 `failed` | 不得计入有效优化，回查并回滚后重采 `prof/final/` |

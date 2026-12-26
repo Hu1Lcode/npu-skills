@@ -33,7 +33,7 @@ metadata:
    - **Profiling 热点审查**：从 `profiling_analysis.md` 的 `E-xx` 证据出发，核对热点算子、通信暴露、AICPU/下发问题；
    - **合并规则**：代码 + profiling 双证据的 item 优先级最高并给收益区间；只有代码证据的 item 标 `gain_basis=pending_measurement`，交给 P5 逐项实验；只有 profiling 热点但无法定位代码的放 `do_not_pursue`。每个优化点必须带具体 `file:line`、证据、收益依据、置信度、侵入程度、工作量、风险、依赖与回退方式；没有证据的猜测只能进 `do_not_pursue`。
 
-3. **P4 实验复核（P5 → P4 回流）**：消费 P5 `npu-op-optimize` 产出的逐项实验小报告，对照 `optimization_analysis.json` 中对应 item 的 `expected_gain_pct` / `confidence` / `measurement_plan`，并核对实验报告中的 `p6_gate` 安全门，判断是否符合预期，给出 `accept` / `retry` / `rollback` / `replan` 结论，输出 `experiment_review.md` 与 `artifacts/experiment_review.json`。`accept` 只表示进入 P5b 串行叠加候选，不代表最终固化。
+3. **P4 实验复核（P5 → P4 回流）**：消费 P5 `npu-op-optimize` 产出的逐项实验小报告，对照 `optimization_analysis.json` 中对应 item 的 `expected_gain_pct` / `confidence` / `measurement_plan`，并核对实验报告中的 `p6_gate` 安全门，判断是否符合预期，给出 `accept`（含 `partial_accept`）/ `promote_to_full` / `retry` / `rollback` / `replan`（含 `compound_replan`）/ `inconclusive` 结论，输出 `experiment_review.md` 与 `artifacts/experiment_review.json`。`accept` 只表示进入 P5b 串行叠加候选，不代表最终固化。
 
 本技能**只做分析与复核，不执行优化、不改代码、不重新采集 profiling**。优化执行属于 P5 `npu-op-optimize`：P4 负责“确定优化点 + 复核实验结果”，P5 负责“P5a 多 Agent 单点实验 + P5b 串行叠加 + 返回每项小报告”。SLO 结论不改变分析结果本身，但会作为 P5 的执行门禁：`infeasible` / `undetermined` 阻断执行；`marginal` 必须由用户显式决策后才能进入 P5。
 
@@ -72,7 +72,7 @@ python <skills_root>/npu-model-tuning/scripts/check_task_inputs.py \
 - `<out_dir>/artifacts/slo_feasibility.json`：机器可读 SLO 分析结果（由 `scripts/compute_slo_bounds.py` 生成）；
 - `<out_dir>/optimization_analysis.md`：优化点分析人类可读报告（固定五节，模板见 `assets/optimization-analysis-template.md`）；
 - `<out_dir>/artifacts/optimization_analysis.json`：机器可读优化点清单；
-- `<out_dir>/experiment_review.md`：P4 对 P5 逐项实验报告的复核结论（含 `p6_gate` 安全门；`accept` / `retry` / `rollback` / `replan`，模板见 `assets/experiment-review-template.md`，仅 `analysis_scope=experiment_review`）；
+- `<out_dir>/experiment_review.md`：P4 对 P5 逐项实验报告的复核结论（含 `p6_gate` 安全门；`accept` / `promote_to_full` / `partial_accept` / `retry` / `rollback` / `replan` / `compound_replan` / `inconclusive`，模板见 `assets/experiment-review-template.md`，仅 `analysis_scope=experiment_review`）；
 - `<out_dir>/artifacts/experiment_review.json`：机器可读复核结果（由 `scripts/review_experiment_reports.py` 生成）；
 - `<out_dir>/agent/slo_decision.json`：仅当 SLO 判定为 `marginal` 时生成，状态先写 `pending_user_decision`，用户决策后更新为 `approved` / `rejected`；
 - `<out_dir>/agent/result_summary.md`：R4 统一结果摘要（可选，SOP 模式由总控统一生成）；
@@ -143,9 +143,8 @@ python scripts/check_optimization_analysis.py --out-dir <out_dir>
 ```text
 输入：P2 已完成 baseline.json 与 prof/baseline/，P4 已生成 profiling_analysis.md。
 执行：
-1) route_task.py --task optimization_analysis（复用 R2 召回）
-2) compute_slo_bounds.py → slo_feasibility.json / slo_feasibility.md
-3) 结合 profiling_analysis.md + pipeline_breakdown.md → optimization_analysis.json / optimization_analysis.md
+1) route_task.py --task optimization_analysis --stage P3（仅召回 roofline_profiling）→ calibrate_hardware.py → compute_slo_bounds.py → slo_feasibility.{json,md}
+2) route_task.py --task optimization_analysis --stage P4 --world-size <N>（仅召回 optimization）→ plan_p4_scouts.py plan/merge --write-md → optimization_analysis.{json,md}
 4) SLO=feasible → 交给 P5 npu-op-optimize 执行；SLO=marginal → 写 agent/slo_decision.json 请用户确认；SLO=infeasible/undetermined → 阻断 P5。
 ```
 
@@ -172,8 +171,8 @@ python <skills_root>/npu-model-tuning/scripts/check_task_inputs.py \
   --analysis-scope experiment_review
 python scripts/review_experiment_reports.py --out-dir <out_dir>
 # 输出 artifacts/experiment_review.json + experiment_review.md：
-# accept / retry / rollback / replan 逐项结论（含 p6_gate 安全门）
-# accept 项进入 P5b 串行叠加；每叠加一步重新跑 P2 + P6，最终进入 P7
+# accept / promote_to_full / partial_accept / retry / rollback / replan / compound_replan / inconclusive（含 p6_gate 安全门）
+# 仅 accept 项进入 P5b manage_stack_p5b.py 串行叠加（同层降序 + Tier1/2 专家冲突分诊与实测胜者置换），最终进入 P7
 ```
 
 ## Prerequisites
@@ -188,7 +187,7 @@ python scripts/review_experiment_reports.py --out-dir <out_dir>
 - 只做分析与实验报告复核，不执行任何优化、不修改模型代码、不重新采集 profiling、不重跑 P5 实验；
 - 代码逻辑审查是静态源码审查：不运行代码、不做动态验证；代码证据只能提出假设，`pending_measurement` 项必须交给 P5 逐项实验验证，P4 只根据 P5 小报告判定是否符合预期；
 - `T_emp` 只反映设备侧 Computing + Communication，不含 host 侧预处理/后处理，因此是经验下界而非完整 E2E 预测；
-- 阶段级分析只用于解释与归因，不构造“每阶段理论下界”；
+- 缺失各阶段理论结构参数时阶段级分析仅用于解释与归因；当 `model_info.json` 提供 DiT/TE/VAE/Optimizer/CPU 结构参数时，Roofline v2.0 按分段可加构造 `stage_bounds` 与 `T_hw_achievable`；
 - `expected_gain_pct` 是证据区间，不是承诺值；执行后必须由 P5/P7 实测验证。
 
 ## Troubleshooting

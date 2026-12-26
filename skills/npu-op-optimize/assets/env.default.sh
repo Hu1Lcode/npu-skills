@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# P3 · 环境变量候选模板（默认先启用三项基础变量）
+# P5 Layer 0 · Warm-start 环境变量候选模板（默认先启用三项基础变量）
 #
 # 使用方法：
 #   1. 默认先启用 TASK_QUEUE_ENABLE=2（二级流水下发）、CPU_AFFINITY_CONF=2（细粒度绑核）、

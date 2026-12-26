@@ -388,6 +388,13 @@ def test_no_legacy_architecture_remnants():
         ("legacy_p5b_decision_list", re.compile(r"(?:列|归入|进入)\s*P5b\s*(?:决策)?清单|P5b\s*(?:决策)?清单")),
         ("legacy_only_env_fusion_ctx", re.compile(r"只允许无侵入（环境变量/融合算子）")),
         ("legacy_graph_list_only", re.compile(r"图模式与调度（中侵入，列清单）")),
+        ("legacy_env_fusion_outside", re.compile(r"环境变量\s*[/与和]\s*融合算子以外")),
+        ("legacy_old_op_optimize_title", re.compile(r"无侵入调优与侵入性优化清单")),
+        ("legacy_p5b_decision_route", re.compile(r"(?:交|进入)\s*P5b\s*(?:`?invasive_candidates\.md`?\s*)?决策")),
+        ("legacy_p5b_revert_bisect", re.compile(r"退化即回滚二分|失败(?:则)?回退最后一个\s*patch，必要时二分定位|任一步失败\s*→\s*回退最后一个\s*patch")),
+        ("legacy_no_stage_bounds", re.compile(r"不构造[“\"]?每?阶段(?:级)?理论下界")),
+        ("legacy_exp_cat_triplet", re.compile(r"类别：`?<code/device/optimization>`?|category`?（`?optimization`?/`?device`?/`?code`?）")),
+        ("legacy_noise_3_5_pct", re.compile(r"经验上?[:：]?\s*(?:>|达不到)\s*3%[–\-]5%")),
     ]
     targets = [ROOT / "README.md"]
     for sub in ("skills", "docs"):
@@ -414,3 +421,12 @@ def test_rainfusion_lossy_parity_and_state_schema_fields():
     it_props = schema["properties"]["iteration"]["properties"]
     assert {"round", "max_rounds", "converged", "stop_reason", "required_profile_dir"} <= set(it_props)
     assert it_props["round"]["maximum"] == 3 and it_props["max_rounds"]["maximum"] == 3
+
+
+def test_skill_md_char_budget():
+    oversized = []
+    for p in sorted((ROOT / "skills").glob("*/SKILL.md")):
+        n = len(p.read_text(encoding="utf-8"))
+        if n >= 19950:
+            oversized.append(f"{p.relative_to(ROOT)}={n}")
+    assert oversized == [], f"SKILL.md 超过 19,950 字符预算: {oversized}"

@@ -122,6 +122,8 @@ T_hw_est_ms ≈ Σ_kernel (duration_us × max(利用率列)) / 1000
 | `T_hw` 缺失且 `target_ms < T_emp_ms` | `undetermined` | 证据不足，先补充理论量/硬件峰值 |
 | `T_hw` 缺失且 `target_ms >= T_emp_ms` | `feasible` | 以经验下界判定即可 |
 
+> **与 `T_hw_achievable` 的分工**：Hard `infeasible` 门禁仍锚定物理极限 `T_hw`；工程可达下界 `T_hw_achievable`（`>= T_hw`，含分段效率因子与不可消除 CPU 调度开销）用于工程达成率展示与 `sop_state.py next-round` 剩余空间停机判定。
+
 派生指标：
 
 ```text
@@ -130,7 +132,7 @@ speedup_ceiling  = baseline_ms / T_emp_ms
 ```
 
 - `speedup_ceiling` 是“消除全部 Free / 调度空泡”后的经验加速上限，不代表可全部实现；若触发 2.4 的 profiler 开销归一，此处使用归一后的 `T_emp_ms`，`raw_value_ms` 仅用于追溯；
-- `limiting_stage` 取 `baseline.stage_breakdown.stages` 中 `mean_ms` 最大的阶段；阶段分析只做归因，不构造阶段级理论下界。
+- `limiting_stage` 取 `baseline.stage_breakdown.stages` 中 `mean_ms` 最大的阶段；缺失各阶段理论结构参数时阶段分析仅作归因；具备阶段参数时按第 7 节 Roofline v2.0 分段可加计算 `stage_bounds` 与 `T_hw_achievable`。
 
 ### 4.3 置信度
 

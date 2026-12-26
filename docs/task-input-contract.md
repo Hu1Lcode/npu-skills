@@ -33,7 +33,7 @@
 | `baseline_benchmark` | 无打点基线与 Pipeline 分段拆解（训练 `forward` 内拆 text_encode / VAE / DiT 等组件） | “采基线”“无打点基线”“性能拆解” |
 | `profiling` | Profiling 采集或已有 trace 分析 | “采 profiling”“分析这份 trace”“定位瓶颈” |
 | `optimization_analysis` | SLO 可行性与 Roofline v2.0 三层下界、优化点分析、P5 实验报告复核（只分析/复核不执行） | “SLO 可行吗”“理论上限多少”“分析优化点/预期收益”“复核实验报告” |
-| `op_optimize` | 融合算子/环境变量优化与候选清单 | “做融合算子优化”“列优化候选” |
+| `op_optimize` | 4-Expert 无损并行单点实验（Layer 0–4）与 P5b 串行叠加 | “做融合算子优化”“跑多专家无损调优”“列优化候选” |
 | `precision_compare` | 输出级精度对比与逐层排查 | “对比精度”“cosine 是否达标” |
 
 当用户意图覆盖完整调优全流程时，选择端到端 `end_to_end`；当用户明确只要一个子任务时，选择对应子任务；当用户要多个子任务但**不是完整 P0–P8** 时，选择主要交付物对应的 task，并在 `agent/route.json` 的 `planned_skills` 中记录实际执行顺序（如 P1+P2 记录 `npu-pipeline-analysis` → `npu-baseline-benchmark`）。任务不明确时**先问用户**，不要替用户选。
@@ -103,7 +103,7 @@
 | `change_scope` | string | `""` | 允许改动的目录/模块/范围 |
 | `forbidden_techniques` | array[string] | `[]` | 禁止使用的优化手法 |
 | `time_budget` | string | `""` | 时间预算，如 `2h`、`1d` |
-| `allow_invasive` | boolean | `false` | 是否允许侵入性改动；默认只做无侵入优化 |
+| `allow_invasive` | boolean | `false` | 是否允许有损/架构级改动；默认 `lossless_only=true`，自动执行 4-Expert 无损可开关项（Layer 0–4），有损/改拓扑/自定义 C++ 算子列 `invasive_candidates.md` |
 | `upstream_artifacts` | object | `{}` | 上游产物路径，如 `pipeline_breakdown`、`baseline`、`profile_dir` |
 | `experience_store` | string | `""` | 外部经验库目录；空值使用默认经验库 |
 

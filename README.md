@@ -24,8 +24,8 @@ flowchart LR
     P3 --> P4["npu-profiling + plan_p4_scouts.py<br/>P4 4-Expert 并发只读深扫 + 双轨阈值"]
     P4 --> PLAN["npu-op-optimize<br/>plan_experts.py + Layer 0"]
     PLAN --> P5A["P5a 4-Expert 无损多 Agent<br/>Wave 1 单卡并行 / Wave 2 多卡独占"]
-    P5A --> P4R["P4 独立裁判 Agent<br/>accept / retry / rollback / replan / inconclusive"]
-    P4R -->|仅 accept 项| P5B["P5b 单 Agent 严格串行叠加<br/>Layer 0->1->2->3->4"]
+    P5A --> P4R["P4 独立裁判 Agent<br/>accept / promote_to_full / retry / rollback / replan / compound_replan / inconclusive"]
+    P4R -->|仅 accept 项| P5B["P5b manage_stack_p5b.py 串行叠加<br/>Layer 0->4, 同层降序 + 2级专家分诊/置换"]
     P5B -->|"next-round (<=3轮)<br/>prof/round_<k>"| P4
     P5B -->|收敛/达标| P7["npu-precision-compare + P7.5<br/>分级精度 / Shape 泛化 / prof/final"]
     P7 --> P8["P8 收口 + R5 经验回收<br/>final_report.html + 阶段 MD + prune"]
@@ -58,7 +58,7 @@ flowchart LR
 | **子 Skill** | [`npu-baseline-benchmark`](./skills/npu-baseline-benchmark/SKILL.md) | P2 | 无打点基线（抖动 `≤ 5%` + `cv_pct` / `noise_floor_pct`）、AB/BA 配对统计（Student-t 95% CI）、分段打点与 `prof/baseline/` |
 | **子 Skill** | [`npu-profiling`](./skills/npu-profiling/SKILL.md) | P4 / P7.5 | `torch_npu.profiler` + `npu-smi` 瓶颈分型与 `baseline` vs `final` 对比矩阵 |
 | **子 Skill** | [`npu-optimization-analysis`](./skills/npu-optimization-analysis/SKILL.md) | P3 + P4 | 硬件微基准校准（`calibrate_hardware.py`）、**Roofline v2.0 三层下界**、**`plan_p4_scouts.py`**（4-Expert 并发侦察 + 组件覆盖矩阵 + 双轨阈值）及**独立裁判**（含高潜 `compound_replan`） |
-| **子 Skill** | [`npu-op-optimize`](./skills/npu-op-optimize/SKILL.md) | P5 | **`plan_experts.py`**（4-Expert 无损动态路由、有损拦截、冲突组预检、Wave 1/2 租约）+ **`manage_worktree_lease.py`**（卡锁/隔离 worktree/超时强杀）+ P5b Layer 0→4 串行叠加 |
+| **子 Skill** | [`npu-op-optimize`](./skills/npu-op-optimize/SKILL.md) | P5 | **`plan_experts.py`**（4-Expert 无损动态路由、有损拦截、冲突组预检、Wave 1/2 租约）+ **`manage_worktree_lease.py`**（卡锁/隔离 worktree/超时强杀）+ **`manage_stack_p5b.py`**（P5b Layer 0→4 同层实测降序、Tier 1/2 专家冲突分诊与实测胜者置换） |
 | **子 Skill** | [`npu-precision-compare`](./skills/npu-precision-compare/SKILL.md) | P7 / 独立 | 分级精度门禁（`lossless` / `op_approx` / `algorithmic`）、训练不变量检查（`check_training_invariants.py`）与多 Shape 泛化冒烟门禁（`check_shape_generalization.py`） |
 
 ---
@@ -98,7 +98,7 @@ npu-skills/
 │   ├── artifact-contracts.md              # 阶段产物契约与终局 HTML/MD 保留白名单
 │   ├── quality-baseline.md                # SkillEvaluator 质量基线
 │   └── task-input-contract.md             # L1–L4 统一任务输入契约
-├── tests/                                 # 232+ 自动化回归与架构一致性测试
+├── tests/                                 # 246+ 自动化回归与架构一致性测试
 └── skills/
     ├── npu-model-tuning/                  # [SOP 总控]
     │   ├── SKILL.md

@@ -25,7 +25,7 @@
 - [ ] `agent/experience_candidates.json` 存在且顶层为数组；本次无可回收经验时明确为 `[]`。
 - [ ] `agent/experience_harvest.json` 存在，`status` 为 `updated` / `partial` / `no_update`（`rejected` 必须修正后重跑）。
 - [ ] 新增/更新条目有证据与适用范围；重复经验通过 `update_id` 更新而非重复新增。
-- [ ] `agent/experience_recall.json` 中本次采用的经验已通过 `update_id` 回写 success / failed / inconclusive。
+- [ ] `agent/experience_recall.json` 中本次召回的经验已通过 `update_id` 回写 `success` / `failed` / `inconclusive` / `not_applicable`；局部无收益项（`inconclusive` / `drop_no_e2e_gain`）**未**写死为全局 `anti_pattern`。
 - [ ] `agent/result_summary.md` 第 6 节已补齐经验回收结论。
 
 ## P0–P2
@@ -38,14 +38,14 @@
 ## P3–P6
 
 - [ ] `optimization_candidates.json` 的 non-invasive / invasive 分组清晰，优先级可解释。
-- [ ] 每个无侵入候选有单变量 patch、开关与回退方式。
+- [ ] 每个 4-Expert 无损可开关候选有单变量 patch、开关与回退方式。
 - [ ] 侵入性候选只列不改，等待用户决策。
 - [ ] 工作区无未提交打点代码；最终 patch 无 `StageTimer` / `NPU_TUNE_PROBE`。
 - [ ] **P5a 并行筛选**：`experiment_reports.json` 每个 `completed` 报告有 `execution`（`phase` 为 `screening` / `stacking`、`device.npu_id`、`ascend_rt_visible_devices`、`exclusive=true`、`worktree`、`cards_before`、`cards_after`）；每项实验一个 Agent、一个变量、一张独占空闲卡，`cards_before.json` / `cards_after.json` 的 `process_count == 0`，不同实验才分卡并行，同一实验 control/candidate 同卡同输入。
 - [ ] **P5a 冻结基线**：所有单点实验从 Warm-start 后的同一冻结基线出发，报告写明 `standalone_gain`。
 - [ ] **P6 安全门**：每个 `completed` 报告有 `p6_gate`（`passed`、`precision_passed`、非空 `other_impacts[]`、`notes`），且 `p6_gate.passed` 等于精度与全部其他影响通过；`p6_gate.passed != true` 不得进入 P4 `accept`。
-- [ ] **P4 实验复核**：`experiment_review.json` 逐项给出 `accept` / `retry` / `rollback` / `replan`，含 `p6_passed`；只有 `accept` 项进入 P5b 叠加候选。
-- [ ] **P5b 串行叠加**：严格按 `stack_order` 串行，每叠加一步复测 P2 并重跑 P6，台账记录 `stacked_gain`、`cumulative_gain`、`p6_gate`；失败回退最后一个 patch，必要时二分定位；最终性能以全栈复测为准，不用 `standalone_gain` 代替。
+- [ ] **P4 实验复核**：`experiment_review.json` 逐项给出 `accept` / `promote_to_full` / `partial_accept` / `retry` / `rollback` / `replan` / `compound_replan` / `inconclusive`，含 `p6_passed`；只有 `accept` 项进入 P5b 叠加候选。
+- [ ] **P5b 串行叠加**：由 `manage_stack_p5b.py` 托管（跨层 Layer 0→4、同层按 P5a 实测降序、禁 `tier=screen`、零收益仅限合规 `enabler`），每步复测 P2 完整 E2E 并重跑 P6，台账记录 `stacked_gain`、`cumulative_gain`、`p6_gate`；无收益/劣化/P6 失败走 Tier 1/Tier 2 专家冲突分诊与实测胜者置换；最终性能以全栈复测为准。
 
 ## P7
 
@@ -56,7 +56,7 @@
 ## P7.5
 
 - [ ] baseline/final manifest 的 `profiler_config`、`rank`、`warmup`、`active/denoise_steps`、`input_spec` 一致。
-- [ ] `optimization_verification.md` 每个已采纳点状态合法；`failed=0`。
+- [ ] `optimization_verification.md` 每个已采纳点状态合法；`failed=0`；`mechanism_verified` 均附前置 `enabler` 依赖或 P7/全栈 E2E 净收益证据。
 - [ ] 每个 `time_only` 项都有 P7 同卡 control/candidate 成对证据。
 - [ ] `final_profiling_analysis.md` 与 `profile_compare.json` 的结论一致。
 

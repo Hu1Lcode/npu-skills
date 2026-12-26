@@ -87,8 +87,7 @@
 - **Roofline（算力是否打满）**：对 `aic_mac_ratio ≥ 0.80` 的算子，用 `理论耗时 = max(FLOPs/峰值算力, 访存量/峰值带宽)` 与实测对比。效率 80%–120% 不优先优化单 kernel；40%–70% 建议优化；<40% 需要优化；>150% 说明模型高估。必须用真实硬件峰值，查不到就问用户。详见 `profiling-analysis.md`。
 - **慢卡检测**：多卡扩展不线性时，先向用户申请补采全 rank，再做 `msprof-analyze cluster -d ./profiling_data -m slow_rank -o ./result`。`slowAffectCount` 最大值 > 20 时看 Z-score（>0.5 提示、>2 判定）；否则转 plog 查 HCCL 异常。详见 `profiling-analysis.md`。
 
-## 决定"无侵入优化 vs 列侵入清单"
+## 与 P4/P5 4-Expert 无损执行边界的衔接
 
-- 能靠 env 解决的（下发、绑核、通信缓冲、内存）→ 优先 env（无侵入）。
-- 环境无效、热点明确在算子级 → 融合算子替换（无侵入，但必须保留原实现与开关）。
-- 需要重写模块/算法/并行策略、图模式、量化、缓存/稀疏注意力、多流等 → 有侵入，只在候选方向中注明；由 `optimization_analysis.md` 统一评估收益并交 P5b 决策，不在 profiling 报告中排序。
+- **Layer 0–4 无损可开关自动项（P5a 自动实测）**：环境变量组、Host 同步消除与静态缓存/DataLoader 调优（`cpu_host`）、全组件融合算子/16-32 shape 对齐/`npu_prefetch`（`npu_compute`）、不改启动拓扑的通信计算掩盖与 HCCL 参数（`comm_parallel`）、组件常驻/去冗余 offload/选择性重计算/ACLGraph 或 `npugraph_ex` 静态图捕获（`memory_graph`）。
+- **只列 `invasive_candidates.md` 待用户决策**：有损方案（量化 W8A8/FP8/INT8、DiT Cache、有损稀疏/剪枝）、改变分布式启动拓扑/`world_size` 与自定义 C++/AscendC 编译算子；本报告仅给诊断参考，正式排序与执行边界由 `optimization_analysis.md` 统一产出。

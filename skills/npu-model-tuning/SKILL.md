@@ -133,12 +133,12 @@ metadata:
    - **P5a 并行筛选**：先跑 `plan_experts.py` 与 Layer 0 Warm-start，再按 Wave 1（单卡并行）/ Wave 2（多卡独占）由 `manage_worktree_lease.py` 托管 4-Expert 隔离单变量实验（同卡 AB/BA、冻结基线、`check_cards.py`）；
    - 每项输出 `<out_dir>/experiment_reports/<id>.md` 与 `<out_dir>/artifacts/experiment_reports.json`（性能、精度、抖动、`standalone_gain`、P6 安全门、预期符合性、建议）；每个优化点由 `npu-baseline-benchmark` 同口径测性能、由 `npu-precision-compare` 做精度门禁（`cosine >= 0.999`）；
    - 单点完成后立即执行 **P6 安全红线**（精度、显存/OOM、AICPU fallback、编译、运行时错误、依赖与回退），结果写入 `p6_gate`；P6 不通过的项不得进入 P4 `accept`；
-   - P5a 报告由**架构师/独立裁判**（与 P5a 4-Expert 实施子 Agent 解耦）调用 `npu-optimization-analysis`（`analysis_scope=experiment_review`）逐项复核，输出 `<out_dir>/experiment_review.md` 与 `<out_dir>/artifacts/experiment_review.json`（`accept`（含 `partial_accept`）/ `retry` / `rollback` / `replan` / `inconclusive`）；
-   - **P5b 串行叠加**：仅 `accept` 项按 Layer 0→4 叠加并复测 P2+P6；每轮结束调 `sop_state.py next-round`（硬上限 `max_rounds=3`），未达 SLO 且距 `T_hw_achievable >=10%` 则重采 `prof/round_<k>/` 增量深扫（高潜 `>=10%` 耦合失败自动派生 `compound_replan`），否则收敛进 P7；
+   - P5a 报告由**架构师/独立裁判**（与 P5a 4-Expert 实施子 Agent 解耦）调用 `npu-optimization-analysis`（`analysis_scope=experiment_review`）逐项复核，输出 `<out_dir>/experiment_review.md` 与 `<out_dir>/artifacts/experiment_review.json`（`accept`/`promote_to_full`/`partial_accept`/`retry`/`rollback`/`replan`/`compound_replan`/`inconclusive`）；
+   - **P5b 串行叠加**：`manage_stack_p5b.py` 按 Layer 0→4、同层实测降序叠加并复测 P2+P6（冲突走 Tier1/2 分诊与实测置换）；每轮结束调 `sop_state.py next-round`（硬上限 `max_rounds=3`），未达 SLO 且距 `T_hw_achievable >=10%` 则重采 `prof/round_<k>/` 增量深扫（高潜 `>=10%` 耦合失败自动派生 `compound_replan`），否则收敛进 P7；
    - 有损/改拓扑/自定义 C++ 算子写入 `invasive_candidates.md` 交用户决策。
 6. **P6 安全实施红线（贯穿 P5a/P5b 全程）**
    - 每个单点 P5a 实验完成后、进入 P4 复核前必须通过 P6：精度 `cosine >= 0.999`、显存峰值/OOM、AICPU fallback、编译/重编译、运行时错误/日志、依赖与回退可用性；结果写入实验报告 `p6_gate`；
-   - P5b 每叠加一个 `accept` patch，都必须重新跑 P6；任何一步失败立即回退最后一个 patch，并记录到 `optimization_ledger.md`；
+   - P5b 每步重跑 P6；无收益/劣化/P6 失败交 `manage_stack_p5b.py` 做两级专家分诊与实测置换，全程记入 `optimization_ledger.md`；
    - git 仓库每个最终固化点单次 commit（前缀 `opt(N):`），失败使用 `git revert` 或在隔离分支恢复，不污染主分支；
    - 非 git 仓库每点动手前备份至 `<out_dir>/artifacts/backups/<opt_id>/` 并追加 `<out_dir>/artifacts/changes.log`；
    - 最终交付代码与 patch 严禁残留打点代码（`StageTimer` / `NPU_TUNE_PROBE`）。
@@ -161,7 +161,7 @@ metadata:
 | `scripts/check_task_inputs.py` | 按统一 L1–L4 契约检查任务输入，缺失时生成问题清单 | `--task`, `--mode`, `--repo`, `--entry`, `--out-dir`, `--input-json`, `--mode-suggestion-json` |
 | `scripts/env_check.py` | 采集硬件、CANN/驱动、torch/torch_npu、可见卡映射、环境变量与 git 信息 | `--repo <dir>`, `--json`, `--ascend-home <dir>`, `--driver-info <file>` |
 | `scripts/check_cards.py` | 校验目标 NPU 卡空闲（进程表 + 利用率） | `--devices <ids>`, `--wait <sec>`, `--json <out>` |
-| `scripts/experience.py` | 召回、新增与更新调优经验库（`assets/experience/`） | `search` / `add` / `update` / `stats`, `--task <task>`, `--store <dir>`, `add --force` |
+| `scripts/experience.py` | 召回、新增、更新与分片回合经验库（`assets/experience/`） | `search`/`add`/`update`/`promote`/`stats`, `--domain`, `--expert-scope`, `--store` |
 | `scripts/route_task.py` | R0/R2：记录任务路由，读取 `input_check.json` 后按 task 强制召回经验 | `--task <task>`, `--out-dir <dir>`, `--query`, `--model-type`, `--framework`, `--limit`, `--planned-skill`, `--scope`, `--force-recall` |
 | `scripts/harvest_experience.py` | R5：读取经验候选，校验/去重后新增或更新经验，生成 `experience_harvest.json` | `--out-dir <dir>`, `--candidates <json>`, `--store <dir>` |
 | `scripts/verify_stack.py` | 在临时 worktree 按序应用 patch 并跑 smoke/full 验证 | `--repo <dir>`, `--base <sha>`, `--patches <dir>`, `--smoke-command <cmd>`, `--full-command <cmd>`, `--command <cmd>`（兼容） |
