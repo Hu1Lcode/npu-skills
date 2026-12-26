@@ -88,7 +88,7 @@ P5 采用**两阶段验证**：
 5. **P4 实验复核（P5a → P5b 接口，提案与裁判解耦）**：把每项 `experiment_reports/<item_id>.md` 与 `artifacts/experiment_reports.json` 交给独立于实施方的架构师/裁判运行 `npu-optimization-analysis`（`analysis_scope=experiment_review`），对照 `expected_gain_pct` / `confidence` / `measurement_plan` 与 `p6_gate` 判定 `accept`（含 `partial_accept`）/ `retry` / `rollback` / `replan` / `inconclusive`；只有 `accept` 项进入 P5b 串行叠加。
 6. **P5b 串行叠加（只叠加 P4 `accept` 项）**：
    - 从 `baseline_commit`/Warm-start 后冻结基线新建干净集成分支或 worktree，按 P4 复核后的顺序逐个应用已接受 patch；
-   - 每叠加一个点，先 `git apply --check`/`patch --dry-run`，再按 P2 同口径复测性能并重跑 P6 安全红线；
+   - 每叠加一个点，先 `git apply --check`/`patch --dry-run`，再按 P2 完整端到端（`tier=full`，禁止 `tier=screen`）同口径复测性能并重跑 P6；零/不显著 E2E 收益项默认回滚（`drop_no_e2e_gain`），除非明确标注 `retention_role=enabler`、`enables_item_ids` 及正向 `compound_e2e_gain_pct`；
    - 台账同时记录该点的 `standalone_gain`（P5a 单点）与 `stacked_gain`（相对上一个集成栈的增量），并记录累计值；
    - 若某一步 P6 失败或叠加后性能低于基线/低于最佳单点，立即回退最后一个 patch；仍无法解释时按叠加顺序二分定位；
    - 最终性能与最终交付以串行叠加后的全栈复测为准，P5a 的并行结果只用于筛选。

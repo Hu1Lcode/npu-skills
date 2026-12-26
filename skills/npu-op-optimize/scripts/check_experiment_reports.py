@@ -192,6 +192,20 @@ def check_report(report, index, errors):
         rn = report.get("round")
         if not isinstance(rn, int) or isinstance(rn, bool) or not (1 <= rn <= 3):
             errors.append(f"reports[{index}].round 必须是 1..3 的整数: {rn!r}")
+    if "unit_gain_pct" in report and not number(report.get("unit_gain_pct")):
+        errors.append(f"reports[{index}].unit_gain_pct 必须是数值")
+    if "retention_role" in report and report.get("retention_role") not in ("direct_gain", "enabler"):
+        errors.append(f"reports[{index}].retention_role 非法: {report.get('retention_role')!r}（允许 direct_gain/enabler）")
+    if "enables_item_ids" in report:
+        eids = report.get("enables_item_ids")
+        if not isinstance(eids, list) or not all(isinstance(x, str) and x.strip() for x in eids):
+            errors.append(f"reports[{index}].enables_item_ids 必须是非空字符串数组")
+    if "compound_e2e_gain_pct" in report and not number(report.get("compound_e2e_gain_pct")):
+        errors.append(f"reports[{index}].compound_e2e_gain_pct 必须是数值")
+    if report.get("retention_role") == "enabler":
+        eids = report.get("enables_item_ids")
+        if not isinstance(eids, list) or not eids:
+            errors.append(f"reports[{index}] retention_role='enabler' 必须填写非空 enables_item_ids")
 
     if status != "completed":
         if status == "inconclusive":
@@ -256,6 +270,29 @@ def check_report(report, index, errors):
         errors.append(f"reports[{index}] 精度未通过，不得作为 completed 实验固化")
 
     check_p6_gate(report, index, precision, errors)
+
+    execution = report.get("execution")
+    if isinstance(execution, dict) and execution.get("phase") == "stacking":
+        if report.get("tier") == "screen":
+            errors.append(
+                f"reports[{index}] P5b 串行叠加（phase='stacking'）禁止使用 tier='screen' 快筛，"
+                "必须使用完整端到端（tier='full'）口径"
+            )
+        gain = performance.get("gain_pct")
+        sig = performance.get("significant")
+        if (number(gain) and gain <= 0) or sig is not True:
+            if report.get("retention_role") != "enabler":
+                errors.append(
+                    f"reports[{index}] P5b 叠加项端到端无显著正收益（gain_pct={gain}, significant={sig}），"
+                    "默认必须回滚，不得作为 completed 留存（若为前置依赖项须标注 retention_role='enabler'、"
+                    "enables_item_ids 及正向 compound_e2e_gain_pct）"
+                )
+            else:
+                cg = report.get("compound_e2e_gain_pct")
+                if not (number(cg) and cg > 0):
+                    errors.append(
+                        f"reports[{index}] retention_role='enabler' 的零收益叠加项必须附正向 compound_e2e_gain_pct 证据"
+                    )
 
     expectation = report.get("expectation")
     if not isinstance(expectation, dict):

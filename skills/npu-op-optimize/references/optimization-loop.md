@@ -71,8 +71,16 @@ P5 只产出实验报告，不做采纳裁决。P4 `npu-optimization-analysis`�
    - candidate = 当前栈 + 本优化点；
    - 同卡、同输入、同 warmup/重复次数、打点关闭；
    - 记录 `stacked_gain`（相对上一个集成栈的增量）与累计收益。
-4. 若某一步 P6 失败，或叠加后性能低于基线、低于最佳单点，立即回退最后一个 patch；仍无法解释时按叠加顺序二分定位。
+4. 若某一步 P6 失败，或叠加后 `stacked_gain <= 0` / 未超过噪声门槛（`significant=false`），默认立即回退最后一个 patch（`drop_no_e2e_gain`），不向 `all.patch` 残留零收益死代码；唯一例外是明确标注 `retention_role="enabler"` + `enables_item_ids` 且配对组合给出正向 `compound_e2e_gain_pct` 的前置依赖项。仍无法解释时按叠加顺序二分定位。
 5. 最终性能与最终交付以全部 `accept` 项串行叠加后的全栈复测为准。
+
+### 单测/快筛有收益，但端到端无收益的 4 步分诊
+
+1. **Profile 查根因**：对比 trace，若收益被新增 `TransData` / `Cast` / 隐式同步 / `aclrtFreePhysical` / 请求边界 offload 副作用抵消，标 `coupling_detected=true` 触发 `compound_replan` 配对消除副作用复测。
+2. **默认回滚零收益补丁**：若属 Amdahl 稀释、非关键路径掩盖或被上游优化吃掉，默认回滚（`drop_no_e2e_gain`），避免维护负担与精度风险。
+3. **唯一例外 `enabler`**：仅为后续大收益项提供硬前置条件（如省显存防 OOM、消动态 shape 供抓图）时，允许以 `retention_role="enabler"` + `enables_item_ids` + 正向 `compound_e2e_gain_pct` 留存。
+4. **快筛必过 `full` E2E**：`tier="screen"` 最高判 `promote_to_full`，P5b `phase="stacking"` 严禁使用 `tier="screen"`。
+5. **经验沉淀红线（不写死局部无收益）**：仅因当前场景/占比/掩盖而 E2E 无收益（`inconclusive` / `drop_no_e2e_gain`）的项**不得写死为全局 `anti_pattern` 禁用**；换模型、分辨率或上游瓶颈消除后仍须实测验证。
 
 ## 两阶段优化与无损自动执行边界（4-Expert 架构）
 
@@ -186,7 +194,7 @@ P5 只产出实验报告，不做采纳裁决。P4 `npu-optimization-analysis`�
 **判定流程**：
 1. 汇总 baseline/final 的 `step_trace_time.csv`（Computing / Communication / Free）、Task Type 占比、Top-N kernel/算子、AICPU/CPU fallback、HCCL/memcpy 变化，写入 `final_profiling_analysis.md`。
 2. 在 `optimization_verification.md` 为每个已采纳优化点记录：预期 profiling 签名、baseline 证据、final 证据、逐点性能收益、状态。
-3. 状态定义：`verified`（预期签名出现且指标改善）、`mechanism_verified`（预期机制出现但整体指标被其他变化掩盖）、`time_only`（profile 无可见机制，但有 P7 同卡成对性能证据）、`failed`（预期机制未出现且无性能证据）。
+3. 状态定义：`verified`（预期签名出现且指标改善）、`mechanism_verified`（预期机制出现但整体指标被其他变化掩盖；留存必须附前置 `enabler` 依赖或 P7/全栈 E2E 净收益证据）、`time_only`（profile 无可见机制，但有 P7 同卡成对性能证据）、`failed`（预期机制未出现且无性能证据）。
 4. **门禁**：`failed` 项不得计入“有效优化”，必须回查并回滚；`time_only` 项必须附 P7 的成对性能证据，不能只凭历史数据。复核结论同步到 `optimization_ledger.md` 和报告第 7 节。
 
 ## 最终验收清单（P8 前）

@@ -127,8 +127,9 @@
 
 ### `experiment_review.json`
 - 顶层必备：`schema_version`、`mode`、`optimization_analysis_ref`、`experiment_reports_ref`、`generated_at`、`summary`、`reviews`。
-- `reviews[]` 必备：`id`、`name`、`report_status`、`expected_gain_pct`、`actual_gain_pct`、`precision_passed`、`p6_passed`、`partial_accept`、`retry_count`、`verdict`（`accept` / `retry` / `rollback` / `replan` / `inconclusive`）、`reason`、`next_action`。
-- `summary` 含 `total`、`accept`、`partial_accept`、`retry`、`rollback`、`replan`、`compound_replan`、`inconclusive`、`non_completed`、`p6_failed`，计数必须与 `reviews[]` 一致；顶层含 `compound_replan_candidates[]`（记录预期上限 `>=10%` 且命中 OOM/碎片/边界 offload 耦合的派生项，自动输入下一轮 P4 侦察）。
+- `reviews[]` 必备：`id`、`name`、`report_status`、`tier`、`requires_full_e2e`、`expected_gain_pct`、`actual_gain_pct`、`precision_passed`、`p6_passed`、`partial_accept`、`retry_count`、`verdict`（`accept` / `promote_to_full` / `retry` / `rollback` / `replan` / `inconclusive`）、`reason`、`next_action`（`drop_no_e2e_gain` 表示当前场景 E2E 无收益默认回滚，但不写死为全局 `anti_pattern`）。
+- 可选字段（`experiment_reports.json`）：`unit_gain_pct`、`retention_role`（`direct_gain` / `enabler`）、`enables_item_ids`、`compound_e2e_gain_pct`；P5b `phase=stacking` 禁止 `tier=screen`，且零收益项仅在 `retention_role=enabler` + 正向 `compound_e2e_gain_pct` 下可留存；P7.5 `mechanism_verified` 行须附前置 `enabler` 依赖或 P7/全栈 E2E 净收益证据。
+- `summary` 含 `total`、`accept`、`promote_to_full`、`partial_accept`、`retry`、`rollback`、`replan`、`compound_replan`、`inconclusive`、`drop_no_e2e_gain`、`non_completed`、`p6_failed`，计数必须与 `reviews[]` 一致；顶层含 `compound_replan_candidates[]`（记录预期上限 `>=10%` 且命中 OOM/碎片/边界 offload 耦合的派生项，自动输入下一轮 P4 侦察）。
 - 判定口径：实际收益 ≥ 预期下限且精度与 P6 安全门通过 → `accept`（只表示进入 P5b 串行叠加候选，不等于最终固化）；0 ≤ 实际收益 < 预期下限 → `retry`；P6 非精度项未通过 → `retry`（修复影响后重测，无法修复则回滚）；实际收益 < 0、精度失败或抖动超阈值 → `rollback`；报告缺失/阻塞/方案不可行 → `replan`（报告缺失时可先 `retry` 补实验）。
 - 由 `npu-optimization-analysis/scripts/review_experiment_reports.py` 生成；人类可读报告为 `<out_dir>/experiment_review.md`（模板：`skills/npu-optimization-analysis/assets/experiment-review-template.md`）。
 

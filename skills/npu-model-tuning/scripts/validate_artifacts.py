@@ -289,6 +289,14 @@ def check_optimization_verification(path, errors):
                 word in " ".join(cells).lower() for word in ("p7", "result.json", "成对", "paired")
             ):
                 errors.append("optimization_verification.md 的 time_only 项缺少 P7 同卡成对性能证据")
+            if status == "mechanism_verified" and not any(
+                word in " ".join(cells).lower()
+                for word in ("enabler", "前置", "配对", "enables", "compound", "p7", "stacked_gain", "成对", "paired", "净收益", "全栈")
+            ):
+                errors.append(
+                    "optimization_verification.md 的 mechanism_verified 项缺少前置 Enabler 依赖说明或 P7/全栈 E2E 净收益证据"
+                    "（单测/机制生效但端到端无收益的补丁默认应回滚，不得借 mechanism_verified 残留）"
+                )
     if status_col is None:
         errors.append("optimization_verification.md 找不到「状态」表头")
     elif rows == 0:

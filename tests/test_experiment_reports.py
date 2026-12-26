@@ -268,3 +268,94 @@ def test_review_experiment_reports_retry_when_report_missing(tmp_path: Path):
     payload = read_json(out_dir / "artifacts" / "experiment_review.json")
     assert payload["reviews"][0]["verdict"] == "retry"
     assert payload["summary"]["non_completed"] == 1
+
+def test_review_screen_tier_promotes_to_full_not_accept(tmp_path: Path):
+    report = make_report(gain=7.5)
+    report["tier"] = "screen"
+    out_dir = make_experiment_dir(tmp_path, report)
+    result = run_script(ANALYSIS_SCRIPTS / "review_experiment_reports.py", "--out-dir", str(out_dir))
+    assert result.returncode == 0, result.stdout + result.stderr
+    payload = read_json(out_dir / "artifacts" / "experiment_review.json")
+    rev = payload["reviews"][0]
+    assert rev["verdict"] == "promote_to_full"
+    assert rev["tier"] == "screen"
+    assert rev["requires_full_e2e"] is True
+    assert rev["next_action"] == "verify_full_e2e"
+    assert payload["summary"]["promote_to_full"] == 1
+    assert payload["summary"]["accept"] == 0
+
+
+def test_review_e2e_insignificant_side_effect_coupling_triggers_compound_replan(tmp_path: Path):
+    report = make_report(gain=0.4, significant=False)
+    report["unit_gain_pct"] = 18.0
+    report["coupling_detected"] = True
+    report["notes"] = "kernel faster 18% but extra TransData cast offset E2E gain"
+    out_dir = make_experiment_dir(tmp_path, report)
+    result = run_script(ANALYSIS_SCRIPTS / "review_experiment_reports.py", "--out-dir", str(out_dir))
+    assert result.returncode == 0, result.stdout + result.stderr
+    payload = read_json(out_dir / "artifacts" / "experiment_review.json")
+    rev = payload["reviews"][0]
+    assert rev["verdict"] == "replan"
+    assert rev["next_action"] == "compound_replan"
+    assert rev["compound_replan"]["trigger"] in {"explicit_coupling", "side_effect_offset_coupling"}
+
+
+def test_review_e2e_no_gain_drops_without_drafting_anti_pattern(tmp_path: Path):
+    report = make_report(gain=0.2, significant=False)
+    report["retry_count"] = 2
+    report["unit_gain_pct"] = 12.0
+    out_dir = make_experiment_dir(tmp_path, report)
+    r_rev = run_script(ANALYSIS_SCRIPTS / "review_experiment_reports.py", "--out-dir", str(out_dir))
+    assert r_rev.returncode == 0, r_rev.stdout + r_rev.stderr
+    payload = read_json(out_dir / "artifacts" / "experiment_review.json")
+    rev = payload["reviews"][0]
+    assert rev["verdict"] == "inconclusive"
+    assert rev["next_action"] == "drop_no_e2e_gain"
+    assert payload["summary"]["drop_no_e2e_gain"] == 1
+    assert "不写死为全局反模式" in rev["reason"]
+
+    # harvest_experience.py --draft must NOT turn drop_no_e2e_gain into global anti_pattern
+    r_draft = run_script(TUNING_SCRIPTS / "harvest_experience.py", "--out-dir", str(out_dir), "--draft")
+    assert r_draft.returncode == 0, r_draft.stdout + r_draft.stderr
+    d_sum = json.loads(r_draft.stdout)
+    assert d_sum["anti_pattern_drafts"] == 0
+    assert d_sum["skipped_no_e2e_gain"] == 1
+
+
+def test_check_experiment_reports_stacking_forbids_screen_and_zero_gain_unless_enabler(tmp_path: Path):
+    # Case 1: tier=screen forbidden in P5b stacking
+    rep_screen = make_report(gain=6.0)
+    rep_screen["execution"]["phase"] = "stacking"
+    rep_screen["tier"] = "screen"
+    d1 = make_experiment_dir(tmp_path / "c1", rep_screen)
+    r1 = run_script(OP_SCRIPTS / "check_experiment_reports.py", "--out-dir", str(d1))
+    assert r1.returncode == 1
+    assert any("tier='screen'" in e for e in json.loads(r1.stdout)["errors"])
+
+    # Case 2: zero/insignificant E2E gain in P5b stacking without enabler fails
+    rep_zero = make_report(gain=0.0, significant=False)
+    rep_zero["execution"]["phase"] = "stacking"
+    d2 = make_experiment_dir(tmp_path / "c2", rep_zero)
+    r2 = run_script(OP_SCRIPTS / "check_experiment_reports.py", "--out-dir", str(d2))
+    assert r2.returncode == 1
+    assert any("enabler" in e for e in json.loads(r2.stdout)["errors"])
+
+    # Case 3: enabler without compound_e2e_gain_pct fails
+    rep_en_bad = make_report(gain=0.0, significant=False)
+    rep_en_bad["execution"]["phase"] = "stacking"
+    rep_en_bad["retention_role"] = "enabler"
+    rep_en_bad["enables_item_ids"] = ["OA-02"]
+    d3 = make_experiment_dir(tmp_path / "c3", rep_en_bad)
+    r3 = run_script(OP_SCRIPTS / "check_experiment_reports.py", "--out-dir", str(d3))
+    assert r3.returncode == 1
+    assert any("compound_e2e_gain_pct" in e for e in json.loads(r3.stdout)["errors"])
+
+    # Case 4: enabler WITH enables_item_ids + positive compound_e2e_gain_pct passes
+    rep_en_ok = make_report(gain=0.0, significant=False)
+    rep_en_ok["execution"]["phase"] = "stacking"
+    rep_en_ok["retention_role"] = "enabler"
+    rep_en_ok["enables_item_ids"] = ["OA-02"]
+    rep_en_ok["compound_e2e_gain_pct"] = 11.4
+    d4 = make_experiment_dir(tmp_path / "c4", rep_en_ok)
+    r4 = run_script(OP_SCRIPTS / "check_experiment_reports.py", "--out-dir", str(d4))
+    assert r4.returncode == 0, r4.stdout + r4.stderr

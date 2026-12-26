@@ -756,3 +756,22 @@ def test_env_check_expands_visible_devices(monkeypatch):
     mapping = module._visible_device_mapping()
     assert mapping["physical_ids"] == ["2", "3", "6"]
     assert mapping["logical_to_physical"] == {"0": "2", "1": "3", "2": "6"}
+
+def test_validate_artifacts_p75_mechanism_verified_requires_enabler_or_p7_evidence(tmp_path: Path):
+    out_dir = _make_p75_out(tmp_path)
+    (out_dir / "optimization_verification.md").write_text(
+        "| 优化点 | 状态 | 证据 |\n|---|---|---|\n"
+        "| O1 | mechanism_verified | trace 看到 kernel_a 消失 |\n",
+        encoding="utf-8",
+    )
+    bad = run_script("validate_artifacts.py", "--out-dir", str(out_dir), "--stage", "P7.5")
+    assert bad.returncode == 1
+    assert any("mechanism_verified" in e for e in json.loads(bad.stdout)["errors"])
+
+    (out_dir / "optimization_verification.md").write_text(
+        "| 优化点 | 状态 | 证据 |\n|---|---|---|\n"
+        "| O1 | mechanism_verified | enabler 前置依赖 OA-02，P7 配对净收益 +11.4% |\n",
+        encoding="utf-8",
+    )
+    ok = run_script("validate_artifacts.py", "--out-dir", str(out_dir), "--stage", "P7.5")
+    assert ok.returncode == 0, ok.stdout + ok.stderr

@@ -26,6 +26,10 @@ BOUNDARY_COUPLING_RE = re.compile(
     r"offload|staging|boundary|resident|hook|边界|整块搬运|卸载",
     re.I,
 )
+SIDE_EFFECT_COUPLING_RE = re.compile(
+    r"transdata|cast|contiguous|host.?sync|synchronize|fallback|offset|抵消",
+    re.I,
+)
 from datetime import datetime, timezone
 
 
@@ -53,7 +57,12 @@ def _detect_compound_coupling(item, report):
     upper = None
     if isinstance(expected, list) and len(expected) == 2 and number(expected[1]):
         upper = float(expected[1])
-    is_high_potential = (upper is not None and upper >= 10.0) or item.get('high_potential') is True
+    unit_gain = report.get('unit_gain_pct')
+    is_high_potential = (
+        (upper is not None and upper >= 10.0)
+        or item.get('high_potential') is True
+        or (number(unit_gain) and float(unit_gain) >= 5.0 and report.get('coupling_detected') is True)
+    )
     if not is_high_potential:
         return None
     precision = report.get('precision') if isinstance(report.get('precision'), dict) else {}
@@ -68,10 +77,17 @@ def _detect_compound_coupling(item, report):
         str(p6.get('notes') or ''),
     ]
     for imp in p6.get('other_impacts') or []:
-        if isinstance(imp, dict):
+        if isinstance(imp, dict) and imp.get('passed') is not True:
             parts.append(str(imp.get('name') or ''))
             parts.append(str(imp.get('detail') or ''))
-    text = ' '.join(parts)
+    raw_text = ' '.join(parts)
+    # Strip negated healthy assertions (e.g. 'no OOM', '无新增 fallback') to avoid false coupling triggers
+    text = re.sub(
+        r'(?:no|without|zero|无新增|未出现|未触发|未见|无|非)\s*(?:oom|out of memory|fallback|transdata|cast|contiguous|host.?sync|synchronize|fragmentation|碎片|显存不足|同步|抵消)',
+        ' ',
+        raw_text,
+        flags=re.I,
+    )
     explicit_hint = str(report.get('compound_hint') or '').strip()
     trigger = None
     if explicit_hint or report.get('coupling_detected') is True:
@@ -80,13 +96,16 @@ def _detect_compound_coupling(item, report):
         trigger = 'oom_or_allocator_coupling'
     elif BOUNDARY_COUPLING_RE.search(text):
         trigger = 'boundary_or_offload_coupling'
+    elif SIDE_EFFECT_COUPLING_RE.search(text):
+        trigger = 'side_effect_offset_coupling'
     if not trigger:
         return None
-    default_pairing = (
-        '搭配 expandable_segments:True / VAE 常驻省显存 / 选择性重计算配对复测'
-        if trigger == 'oom_or_allocator_coupling'
-        else '排查请求边界 offload/staging Hook 与常驻层配置后配对复测'
-    )
+    if trigger == 'oom_or_allocator_coupling':
+        default_pairing = '搭配 expandable_segments:True / VAE 常驻省显存 / 选择性重计算配对复测'
+    elif trigger == 'side_effect_offset_coupling':
+        default_pairing = '排查新增 TransData/Cast/同步/显存重映射副作用后配对消除复测'
+    else:
+        default_pairing = '排查请求边界 offload/staging Hook 与常驻层配置后配对复测'
     return {
         'source_item_id': item.get('id'),
         'high_potential_upper_pct': upper,
@@ -106,10 +125,13 @@ def review_one(item, report, max_retries=2, min_accept_gain_pct=1.0):
         and report.get("retry_count") >= 0
         else 0
     )
+    tier = (report.get("tier") or "full") if isinstance(report, dict) else "full"
     review = {
         "id": item_id,
         "name": item.get("name"),
         "report_status": None,
+        "tier": tier,
+        "requires_full_e2e": False,
         "expected_gain_pct": expected,
         "actual_gain_pct": None,
         "precision_passed": False,
@@ -243,49 +265,78 @@ def review_one(item, report, max_retries=2, min_accept_gain_pct=1.0):
         review["next_action"] = "rollback"
         return review
     if performance.get("significant") is not True:
-        if retry_count >= max_retries:
-            review["verdict"] = "inconclusive"
+        coupling = _detect_compound_coupling(item, report)
+        if coupling:
+            review["verdict"] = "replan"
+            review["compound_replan"] = coupling
+            review["next_action"] = "compound_replan"
             review["reason"] = (
-                f"实际收益 {actual}% 未超过噪声/显著性门槛且已达重试上限 "
-                f"({retry_count}/{max_retries})，标记为 inconclusive"
+                f"端到端收益 {actual}% 未显著但命中耦合（{coupling['trigger']}），"
+                f"晋升至下一轮配对组合实验：{coupling['suggested_pairing']}"
             )
-            review["next_action"] = "inconclusive"
+        elif retry_count >= max_retries:
+            review["verdict"] = "inconclusive"
+            review["next_action"] = "drop_no_e2e_gain"
+            review["reason"] = (
+                f"实际收益 {actual}% 未超过噪声/显著性门槛且已达重试上限 ({retry_count}/{max_retries})，"
+                "端到端无显著收益，默认回滚不留存零收益补丁（仅作为前置 Enabler 时可配对复测；不写死为全局反模式，其他场景仍需实测）"
+            )
         else:
             review["verdict"] = "retry"
             review["reason"] = f"实际收益 {actual}% 未超过噪声/显著性门槛，建议增加 AB/BA 配对块重测"
             review["next_action"] = "retry"
         return review
 
+    def _apply_screen_gate(accept_reason: str, is_partial: bool = False) -> None:
+        if tier == "screen":
+            review["verdict"] = "promote_to_full"
+            review["requires_full_e2e"] = True
+            review["partial_accept"] = False
+            review["next_action"] = "verify_full_e2e"
+            review["reason"] = (
+                f"L1 快筛/单测（tier=screen）实测收益 {actual}%，精度与 P6 通过；"
+                "快筛不能直接固化进 P5b，须以完整端到端（tier=full）口径复测显著收益后再晋升 accept"
+            )
+        else:
+            review["verdict"] = "accept"
+            review["partial_accept"] = is_partial
+            review["reason"] = accept_reason
+            review["next_action"] = "accept"
+
     expectation = report.get("expectation") if isinstance(report.get("expectation"), dict) else {}
     if isinstance(expected, list) and len(expected) == 2 and number(expected[0]):
         lower = expected[0]
         if actual >= lower:
-            review["verdict"] = "accept"
-            review["reason"] = f"实际收益 {actual}% 达到预期下限 {lower}%，精度与 P6 安全门通过"
-            review["next_action"] = "accept"
+            _apply_screen_gate(f"实际收益 {actual}% 达到预期下限 {lower}%，精度与 P6 安全门通过")
         elif actual >= min_accept_gain_pct and (retry_count >= max_retries or expectation.get("met") == "partial"):
-            review["verdict"] = "accept"
-            review["partial_accept"] = True
-            review["reason"] = (
+            _apply_screen_gate(
                 f"实际收益 {actual}% 低于预期下限 {lower}%，但为显著正收益（>= {min_accept_gain_pct}%），"
-                "且精度与 P6 安全门通过，按部分收益采纳（partial_accept）"
+                "且精度与 P6 安全门通过，按部分收益采纳（partial_accept）",
+                is_partial=True,
             )
-            review["next_action"] = "accept"
         elif retry_count >= max_retries:
-            review["verdict"] = "inconclusive"
-            review["reason"] = (
-                f"实际收益 {actual}% 低于最小采纳阈值 {min_accept_gain_pct}% 且已达重试上限 "
-                f"({retry_count}/{max_retries})，标记为 inconclusive"
-            )
-            review["next_action"] = "inconclusive"
+            coupling = _detect_compound_coupling(item, report)
+            if coupling:
+                review["verdict"] = "replan"
+                review["compound_replan"] = coupling
+                review["next_action"] = "compound_replan"
+                review["reason"] = (
+                    f"端到端收益 {actual}% 低于最小采纳阈值但命中耦合（{coupling['trigger']}），"
+                    f"晋升至下一轮配对组合实验：{coupling['suggested_pairing']}"
+                )
+            else:
+                review["verdict"] = "inconclusive"
+                review["next_action"] = "drop_no_e2e_gain"
+                review["reason"] = (
+                    f"实际收益 {actual}% 低于最小采纳阈值 {min_accept_gain_pct}% 且已达重试上限 ({retry_count}/{max_retries})，"
+                    "端到端无显著收益，默认回滚不留存零收益补丁（仅作为前置 Enabler 时可配对复测；不写死为全局反模式，其他场景仍需实测）"
+                )
         else:
             review["verdict"] = "retry"
             review["reason"] = f"实际收益 {actual}% 低于预期下限 {lower}%，但为正收益，可调整方案再测"
             review["next_action"] = "retry"
     else:
-        review["verdict"] = "accept"
-        review["reason"] = f"待测量项实测收益 {actual}% 为正、显著，且精度与 P6 安全门通过"
-        review["next_action"] = "accept"
+        _apply_screen_gate(f"待测量项实测收益 {actual}% 为正、显著，且精度与 P6 安全门通过")
     return review
 
 
@@ -331,10 +382,11 @@ def write_markdown(path, payload):
         "## 3. 汇总",
         "",
         f"- `accept`：{summary['accept']} 项",
+        f"- `promote_to_full`：{summary.get('promote_to_full', 0)} 项",
         f"- `retry`：{summary['retry']} 项",
         f"- `rollback`：{summary['rollback']} 项",
         f"- `replan`：{summary['replan']} 项",
-        f"- `inconclusive`：{summary.get('inconclusive', 0)} 项",
+        f"- `inconclusive`：{summary.get('inconclusive', 0)} 项（其中 `drop_no_e2e_gain`：{summary.get('drop_no_e2e_gain', 0)} 项）",
         f"- 其中部分收益采纳（`partial_accept`）：{summary.get('partial_accept', 0)} 项",
         f"- P6 安全门未通过：{summary['p6_failed']} 项",
         f"- 未产出报告 / 报告状态非 completed：{summary['non_completed']} 项",
@@ -342,6 +394,7 @@ def write_markdown(path, payload):
         "## 4. 后续动作",
         "",
         "- `accept`：进入 P5b 串行叠加候选；每叠加一个点都要重新跑 P2 性能与 P6 安全门，最终以全栈复测为准；",
+        "- `promote_to_full`：仅通过 L1 快筛/单测（`tier=screen`），须在完整端到端（`tier=full`）口径下复测显著收益后再晋升 `accept`；",
         "- `retry`：按修改后的实验方案返回 P5a 再测；P6 非精度项失败的先修复影响；",
         "- `rollback`：恢复原实现，记录到 `optimization_ledger.md`；",
         "- `replan`：回到 P4 优化点分析，修正或替换该优化点（`compound_replan` 自动进入下一轮配对组合侦察）。",
@@ -418,12 +471,14 @@ def main():
     summary = {
         "total": len(reviews),
         "accept": sum(1 for item in reviews if item["verdict"] == "accept"),
+        "promote_to_full": sum(1 for item in reviews if item["verdict"] == "promote_to_full"),
         "partial_accept": sum(1 for item in reviews if item.get("partial_accept") is True),
         "retry": sum(1 for item in reviews if item["verdict"] == "retry"),
         "rollback": sum(1 for item in reviews if item["verdict"] == "rollback"),
         "replan": sum(1 for item in reviews if item["verdict"] == "replan"),
         "compound_replan": len(compound_candidates),
         "inconclusive": sum(1 for item in reviews if item["verdict"] == "inconclusive"),
+        "drop_no_e2e_gain": sum(1 for item in reviews if item.get("next_action") == "drop_no_e2e_gain"),
         "p6_failed": sum(1 for item in reviews if item["report_status"] == "completed" and item["p6_passed"] is not True),
         "non_completed": sum(1 for item in reviews if item["report_status"] != "completed"),
     }

@@ -34,6 +34,7 @@
 3. **P3 Roofline / Profiling 隔离召回**：`route_task.py --stage P3` **只召回 `roofline_profiling`**，彻底隔离环境与优化噪音。
 4. **P4/P5 优化症状 + 专家配额召回**：`route_task.py --stage P4 --world-size <N>` **只召回 `optimization`**（`common` 保底 + 各活跃专家配额 + `anti_pattern`）；`plan_p4_scouts.py` 与 `plan_experts.py` 直接在 JSON/MD 中内联 `common_experience_cards`、`recalled_experience_cards` 与 `effective_experience_cards`，子 Agent 开箱即用。
 5. **R5 草稿与闭环沉淀**：收尾先跑 `harvest_experience.py --out-dir <out_dir> --draft`；新经验写入**本地 Skill 经验库**，再经 `experience.py promote --from <local> --to <repo>` 校验脱敏后自动分片回合 Git 仓库（兼容读取历史 3 文件 JSON/JSONL 源库）。
+   - **不写死局部无收益项**：仅因当前场景/占比/流水线掩盖导致端到端无收益（`inconclusive` / `drop_no_e2e_gain`）的优化点，**严禁写死为全局 `anti_pattern` 禁用**（`--draft` 已自动跳过）；换模型、分辨率或上游瓶颈消除后仍须实测验证。
 
 ## 常用检索与维护命令
 

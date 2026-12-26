@@ -277,11 +277,18 @@ def generate_draft(out_dir, draft_path):
     }
     pos_cnt = 0
     anti_cnt = 0
+    skipped_no_e2e = 0
     for rev in (review_obj.get("reviews") or []):
         if not isinstance(rev, dict) or not rev.get("id"):
             continue
         rid = rev["id"]
         verdict = rev.get("verdict")
+        # Current-scene no-E2E-gain or screen-only items must NEVER be hardcoded as global anti_patterns:
+        # they may still yield gain on other models/shapes/stages and must be tested empirically.
+        if verdict in ("inconclusive", "promote_to_full") or rev.get("next_action") == "drop_no_e2e_gain":
+            if verdict == "inconclusive" or rev.get("next_action") == "drop_no_e2e_gain":
+                skipped_no_e2e += 1
+            continue
         rep = reports_by_id.get(rid) or {}
         item = items_by_id.get(rid) or {}
         perf = rep.get("performance") if isinstance(rep.get("performance"), dict) else {}
@@ -333,6 +340,7 @@ def generate_draft(out_dir, draft_path):
         "recall_stubs": recall_stubs,
         "positive_drafts": pos_cnt,
         "anti_pattern_drafts": anti_cnt,
+        "skipped_no_e2e_gain": skipped_no_e2e,
     }
     print(json.dumps(summary, ensure_ascii=False, indent=2))
     return 0
