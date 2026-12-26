@@ -334,7 +334,7 @@ def check_payload(payload, out_dir):
         report_id = check_report(report, index, errors)
         if isinstance(report_id, str) and report_id.strip():
             if report_id in seen:
-                errors.append(f"reports 重复 id: {report_id}")
+                errors.append(f"reports 重复 id: {report_id}（同一 item 从 screen 晋升 full 或进入 P5b stacking 时请原地更新条目，勿重复追加）")
             seen.add(report_id)
             report_ids.append(report_id)
     analysis_path = os.path.join(out_dir, "artifacts", "optimization_analysis.json")
@@ -394,7 +394,7 @@ def check_payload(payload, out_dir):
         if missing:
             errors.append(f"以下优化点缺少实验报告: {missing}")
         if unknown:
-            errors.append(f"以下实验报告找不到对应优化点: {unknown}")
+            errors.append(f"以下实验报告找不到对应优化点: {unknown}（跨轮进入 Round 2/3 时请先将上轮报告归档至 artifacts/rounds/round_<k>/）")
     for report_id in report_ids:
         check_markdown(out_dir, report_id, errors)
     return errors

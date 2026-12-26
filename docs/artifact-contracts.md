@@ -130,7 +130,7 @@
 - `stack_order`：初始按 `(edit_layer, priority_rank)` 升序（Layer 0→4）；进入 P5b 时由 `manage_stack_p5b.py init` 保持跨层 Layer 0→4 并将同层改按 P5a 实测 `standalone_gain_pct` 降序排列。
 - `conflict_groups`：同文件（剥离 `:line`）多补丁冲突组预检，P5b 叠加前须先 `git apply --check`。
 - `deferred_lossy_items`：默认拦截量化/DiT Cache/剪枝等有损项并注明原因；`check_experiment_reports.py` 自动豁免该集合并反向禁止越权执行。
-- 托管工具：`npu-op-optimize/scripts/manage_worktree_lease.py`（P5a）、`npu-op-optimize/scripts/manage_stack_p5b.py`（P5b 状态机：`artifacts/p5b_stack.json`，含 `queue`、`active_stack`、`swaps`、`pending_triage`、`stack_conflict_pairs[]`）；生成器：`npu-op-optimize/scripts/plan_experts.py`。
+- 托管工具：`npu-op-optimize/scripts/manage_worktree_lease.py`（P5a）、`npu-op-optimize/scripts/manage_stack_p5b.py`（P5b 状态机：`init`/`extend`/`record`/`escalate`/`resolve`/`status`，`artifacts/p5b_stack.json` 含 `queue`、`active_stack`、`swaps`、`pending_triage`、`stack_conflict_pairs[]`；`swap` 默认保护仍被活跃项依赖的 `enabler`）；生成器：`npu-op-optimize/scripts/plan_experts.py`；Round 2/3 归档目录 `artifacts/rounds/round_<k>/`。
 
 ### `experiment_review.json`
 - 顶层必备：`schema_version`、`mode`、`optimization_analysis_ref`、`experiment_reports_ref`、`generated_at`、`summary`、`reviews`。
@@ -146,7 +146,7 @@
 
 ### `agent/slo_decision.json`
 - 仅在 `slo_feasibility.json` 的 `verdict.state=marginal` 时生成：`status` 取 `pending_user_decision` / `approved` / `rejected`，并记录 `required_speedup`、`speedup_ceiling`、`limiting_resource`、`limiting_stage`、用户决策时间与备注。
-- `validate_artifacts.py --stage P5` 要求该文件存在且 `status=approved` 才能进入 P5 执行。
+- `validate_artifacts.py --stage P5` 要求该文件存在且 `status=approved` 才能进入 P5 执行；同理，当 `hardware.calibration.hardware_anomaly=true` 时，P5 要求存在 `agent/hardware_decision.json`（`status=approved`）经用户显式放行。
 
 ### `precision_report.json`
 - 分级门禁（`compare_outputs.py --gate-tier`）：`lossless`（无损改动：张量 `max_abs_diff <= 1e-6` + `cosine >= 0.999999`，图像/视频 `max_abs_diff == 0`）、`op_approx`（算子近似：`cosine >= 0.999` + 张量 `rel_l2 <= 0.05` 或图像/视频 `PSNR >= 35` / `SSIM >= 0.99`）、`algorithmic`（用户批准的侵入性算法改动：张量 `cosine >= 0.98` 或图像/视频 `PSNR >= 28` / `SSIM >= 0.92`）。
@@ -215,8 +215,8 @@
 - `experience_recall` 至少含 `status`（`matched` / `no_match` / `reused` / `refreshed_p0` / `refreshed_p3` / `refreshed_p4` / `refreshed_p5` / `blocked`）、`recall_stage`、`lossless_only`、`by_domain_counts`、`by_expert_counts`、`symptoms_extracted`、`count`、`categories`、`path`。
 - P0 产物校验（`validate_artifacts.py --stage P0`）要求该文件存在且 `status=ready`。
 
-### `agent/experience_recall.json`
-- 顶层必须是数组：命中时为经验条目列表；无命中时为 `[]`。不得缺失该文件。
+### `agent/experience_recall.json` & `agent/experience_recall_history.json`
+- `experience_recall.json` 为当前阶段隔离视图（顶层数组，无命中 `[]`）；`experience_recall_history.json` 为跨 R2/P0/P3/P4/P5 累计去重召回账本（含 `recalled_stages[]`），R5 `harvest_experience.py` 基于累计账本闭环回写，避免阶段覆写丢弃 P0/P3 经验。
 - 作用域隔离与负样本：经验条目 `applies_to` 支持可选 `soc_versions`、`cann_versions`、`torch_npu_versions`、`modes`（提供筛选参数时执行硬隔离）；`polarity` 支持 `positive` / `anti_pattern`（负样本可附 `failure_boundary`），`route.json` 的 `experience_recall` 汇总 `anti_pattern_count`。
 
 ### `artifacts/cost_ledger.json`（可选，全口径成本账本）
@@ -259,6 +259,6 @@
 | P7 精度对齐 | `npu-precision-compare` | `<out_dir>/precision_report.md` | PASS/FAIL 结论、cosine/误差/PSNR/SSIM 对比表、异常层逐层排查轨迹 |
 | P7 全栈集成 | `npu-model-tuning` | `<out_dir>/stack_verification.md` | 逐个 patch 应用结果、全栈复测对比表、最终精度与开关关闭回归结论 |
 | P7.5 最终复核 | `npu-model-tuning` + `npu-profiling` | `<out_dir>/final_profiling_analysis.md` + `<out_dir>/optimization_verification.md` | baseline→final 瓶颈迁移、逐优化点生效证据与 `failed`/`time_only` 处置结论 |
-| P8 最终交付 | `npu-model-tuning` | `<out_dir>/final_report.html` + `<out_dir>/final_report.md` + `<out_dir>/final_summary.json` | 离线自包含 HTML 总报告（聚合阶段 MD 索引、Roofline v2 下界、4-Expert 摘要与 `prof/final/`）；R5 回收后运行 `finalize_deliverables.py --prune` 仅保留阶段 MD、`final_report.html`、`prof/final/` 与 `patches/`（可加 `--no-keep-patches`），清理其余临时产物 |
+| P8 最终交付 | `npu-model-tuning` | `<out_dir>/final_report.html` + `<out_dir>/final_report.md` + `<out_dir>/final_summary.json` | 离线自包含 HTML 总报告（聚合阶段 MD 索引、Roofline v2 下界、4-Expert 摘要与 `prof/final/`）；R5 回收后运行 `finalize_deliverables.py --prune`（默认拦截未完成 R5 或未结案 P5b `pending_triage`，`--force-prune` 可覆盖）仅保留阶段 MD、`final_report.html`、`prof/final/` 与 `patches/`（可加 `--no-keep-patches`），清理其余临时产物 |
 | R4 结果总结 | 总控或独立调用的子 Skill | `<out_dir>/agent/result_summary.md` | 任务与执行范围、R0–R2 门禁状态、经验采用/不采用、关键指标、输出件清单与限制 |
 | R5 经验回收 | 总控或独立调用的子 Skill | `<out_dir>/agent/result_summary.md`（第 6 节）+ `<out_dir>/agent/experience_harvest.json` | 本次执行经验复盘、新增/更新/跳过记录、经验库落盘位置 |

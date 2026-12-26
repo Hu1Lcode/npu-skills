@@ -754,12 +754,41 @@ def _execute_prune(out_dir: str, removed: list[str]) -> list[str]:
     return deleted
 
 
+def _check_prune_safety(out_dir: str) -> None:
+    p5b_path = os.path.join(out_dir, "artifacts", "p5b_stack.json")
+    if os.path.isfile(p5b_path):
+        p5b = _load_json(p5b_path) or {}
+        if p5b.get("pending_triage") is not None:
+            raise RuntimeError(
+                "P5b 存在未结案冲突分诊 (pending_triage)，禁止 --prune；请先完成 manage_stack_p5b.py resolve 或显式传 --force-prune"
+            )
+        triaging = [q.get("id") for q in (p5b.get("queue") or []) if isinstance(q, dict) and q.get("status") == "triaging"]
+        if triaging:
+            raise RuntimeError(
+                f"P5b 队列存在 triaging 未结案项 {triaging}，禁止 --prune；请先完成分诊或显式传 --force-prune"
+            )
+    r5_markers = (
+        os.path.join(out_dir, "agent", "experience_recall.json"),
+        os.path.join(out_dir, "agent", "experience_recall_history.json"),
+        os.path.join(out_dir, "agent", "experience_candidates.json"),
+    )
+    if any(os.path.isfile(p) for p in r5_markers):
+        harvest_path = os.path.join(out_dir, "agent", "experience_harvest.json")
+        harvest = _load_json(harvest_path) if os.path.isfile(harvest_path) else None
+        if not isinstance(harvest, dict) or harvest.get("status") not in ("updated", "partial", "no_update"):
+            raise RuntimeError(
+                "检测到尚未完成 R5 经验回收（缺少有效 agent/experience_harvest.json），禁止 --prune 提前删除 agent/；"
+                "请先运行 harvest_experience.py 完成 R5，或显式传 --force-prune"
+            )
+
+
 def finalize(
     out_dir: str,
     *,
     prune: bool = False,
     dry_run: bool = False,
     keep_patches: bool = True,
+    force_prune: bool = False,
 ) -> dict[str, Any]:
     if not os.path.isdir(out_dir):
         raise FileNotFoundError(f"输出目录不存在: {out_dir}")
@@ -782,6 +811,8 @@ def finalize(
 
     pruned = False
     if prune and not dry_run:
+        if not force_prune:
+            _check_prune_safety(out_dir)
         removed = _execute_prune(out_dir, removed)
         pruned = True
 
@@ -805,6 +836,7 @@ def main() -> int:
     parser.add_argument("--prune", action="store_true", help="生成 final_report.html 后删除白名单外的临时产物")
     parser.add_argument("--dry-run", action="store_true", help="仅预览将保留/删除的内容，不落盘不删除")
     parser.add_argument("--no-keep-patches", action="store_true", help="清理时一并删除 patches/ 目录")
+    parser.add_argument("--force-prune", action="store_true", help="跳过 R5/P5b 前置完成度检查强制清理")
     args = parser.parse_args()
 
     try:
@@ -813,6 +845,7 @@ def main() -> int:
             prune=args.prune,
             dry_run=args.dry_run,
             keep_patches=not args.no_keep_patches,
+            force_prune=args.force_prune,
         )
     except (OSError, RuntimeError) as exc:
         print(json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False), file=sys.stderr)

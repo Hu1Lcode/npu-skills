@@ -67,7 +67,7 @@ P5 只产出实验报告，不做采纳裁决。P4 `npu-optimization-analysis`�
 ### P5b · 串行叠加（硬约束）
 
 1. 从 `baseline_commit` / Warm-start 后冻结基线新建干净集成分支或 worktree。
-2. 运行 `scripts/manage_stack_p5b.py init --out-dir <out_dir>` 生成 `artifacts/p5b_stack.json`：跨层固定 **Layer 0 → 1 → 2 → 3 → 4**，**同层内改按 P5a 实测 `standalone_gain_pct` 降序排列**（让大收益项先占坑，避免贪心顺序陷阱）。每次应用 patch 前先 `git apply --check` 或 `patch --dry-run`。
+2. Round 1 运行 `scripts/manage_stack_p5b.py init --out-dir <out_dir>`（Round 2/3 使用 `extend` 或 `init --append-round` 保留前轮 `active_stack` 与冲突对）生成/更新 `artifacts/p5b_stack.json`：跨层固定 **Layer 0 → 1 → 2 → 3 → 4**，**同层内改按 P5a 实测 `standalone_gain_pct` 降序排列**（让大收益项先占坑，避免贪心顺序陷阱）。每次应用 patch 前先 `git apply --check` 或 `patch --dry-run`。
 3. 每叠加一个优化点，按 P2 完整端到端（`tier=full`）同口径复测性能并重跑 P6 安全红线（control = 当前已集成栈，candidate = 当前栈 + 本优化点），随后运行 `manage_stack_p5b.py record`：
    - 显著正收益且 P6 通过 → 直接入栈（`kept`）；
    - 明确 `retention_role="enabler"` + `enables_item_ids` + 正向 `compound_e2e_gain_pct` → `kept_enabler`。

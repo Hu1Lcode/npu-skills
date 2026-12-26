@@ -168,10 +168,13 @@ def compute_paired(
         "min_gain_pct": min_gain_pct,
         "baseline_noise_floor_pct": control["noise_floor_pct"],
         "effective_min_gain_pct": round(max(min_gain_pct, control["noise_floor_pct"]), 3),
+        "exceeds_unpaired_noise_floor": bool(abs(gain_pct) >= max(min_gain_pct, control["noise_floor_pct"])),
+        "significance_basis": "paired_student_t_95ci" if n >= 3 else "paired_same_sign_gt_jitter",
         "higher_is_better": bool(higher_is_better),
         "order": order_tokens,
         "alternating_balanced": alternating_balanced,
         "significant": bool(significant),
+        "paired_significant": bool(significant),
         "verdict_hint": verdict_hint,
         "all_valid": jitter_valid,
     }

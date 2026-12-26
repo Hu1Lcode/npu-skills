@@ -229,10 +229,27 @@ def _safe_load_json(path):
         return None
 
 
+def _load_recalled_entries(out_dir):
+    """合并 cumulative experience_recall_history.json 与当前 experience_recall.json，避免 P3/P4 覆写丢弃早期召回。"""
+    merged = []
+    seen = set()
+    for fname in ("experience_recall_history.json", "experience_recall.json"):
+        data = _safe_load_json(os.path.join(out_dir, "agent", fname))
+        if not isinstance(data, list):
+            continue
+        for rec in data:
+            if isinstance(rec, dict) and rec.get("id"):
+                rid = str(rec["id"])
+                if rid not in seen:
+                    seen.add(rid)
+                    merged.append(rec)
+    return merged
+
+
 def generate_draft(out_dir, draft_path):
     """从本次运行产物确定性生成 R5 经验候选草稿（含召回回写桩、正向与反模式草稿）。"""
     run_id = f"run:{os.path.basename(out_dir.rstrip(os.sep)) or 'session'}"
-    recall = _safe_load_json(os.path.join(out_dir, "agent", "experience_recall.json")) or []
+    recall = _load_recalled_entries(out_dir)
     env_info = _safe_load_json(os.path.join(out_dir, "artifacts", "env_info.json")) or {}
     model_info = _safe_load_json(os.path.join(out_dir, "artifacts", "model_info.json")) or {}
     reports_obj = _safe_load_json(os.path.join(out_dir, "artifacts", "experiment_reports.json")) or {}
@@ -431,9 +448,8 @@ def main():
             report["skipped"].append({"index": index, "title": title, "reason": str(exc)})
             print(f"[harvest] skipped #{index}: {exc}", file=sys.stderr)
 
-    recall_file = os.path.join(out_dir, "agent", "experience_recall.json")
-    recall_data = _safe_load_json(recall_file)
-    if isinstance(recall_data, list) and recall_data:
+    recall_data = _load_recalled_entries(out_dir)
+    if recall_data:
         recalled_ids = [str(r["id"]) for r in recall_data if isinstance(r, dict) and r.get("id")]
         seen_update_ids = {
             str(c.get("update_id")).strip()

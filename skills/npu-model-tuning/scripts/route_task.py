@@ -231,6 +231,41 @@ def _balanced_expert_recall(store, *, query, model_type, framework, soc_version,
     return merged
 
 
+def _update_recall_history(out_dir, items, stage_label):
+    hist_path = os.path.join(out_dir, "agent", "experience_recall_history.json")
+    existing = []
+    if os.path.isfile(hist_path):
+        try:
+            loaded = load_json(hist_path)
+            if isinstance(loaded, list):
+                existing = loaded
+        except (OSError, json.JSONDecodeError):
+            existing = []
+    by_id = {}
+    ordered = []
+    for rec in existing:
+        if isinstance(rec, dict) and rec.get("id"):
+            rid = str(rec["id"])
+            by_id[rid] = rec
+            ordered.append(rec)
+    for item in (items or []):
+        if not isinstance(item, dict) or not item.get("id"):
+            continue
+        rid = str(item["id"])
+        if rid in by_id:
+            stages = list(by_id[rid].get("recalled_stages") or [])
+            if stage_label not in stages:
+                stages.append(stage_label)
+            by_id[rid]["recalled_stages"] = stages
+        else:
+            rec = dict(item)
+            rec["recalled_stages"] = [stage_label]
+            by_id[rid] = rec
+            ordered.append(rec)
+    atomic_write_json(hist_path, ordered)
+    return hist_path, ordered
+
+
 def write_route(out_dir, payload):
     path = os.path.join(out_dir, "agent", "route.json")
     atomic_write_json(path, payload)
@@ -493,6 +528,8 @@ def main():
         recall_status = "matched" if matched else "no_match"
         atomic_write_json(recall_path, matched)
 
+    history_path, history_entries = _update_recall_history(out_dir, matched, stage or "R2")
+
     by_domain_counts = {}
     by_expert_counts = {}
     for item in matched:
@@ -534,6 +571,8 @@ def main():
                 "mode": provided.get("mode") or "",
             },
             "path": recall_path,
+            "history_path": history_path,
+            "cumulative_recalled_count": len(history_entries),
         },
         "next_action": f"dispatch:{TASK_SKILL[args.task]}",
         "generated_at": now(),

@@ -519,6 +519,8 @@ def cmd_plan(args: argparse.Namespace) -> int:
     excluded_file_lines: list[dict[str, str]] = []
     compound_replan_seeds: list[dict[str, Any]] = []
     migrated_hotspots: list[dict[str, Any]] = []
+    p5b_active_stack_ids: list[str] = []
+    p5b_dropped_ids: list[str] = []
 
     if round_num >= 2:
         prev_analysis = _load_json(os.path.join(args.out_dir, "artifacts", "optimization_analysis.json"))
@@ -567,6 +569,9 @@ def cmd_plan(args: argparse.Namespace) -> int:
                         })
 
         p5b_stack = _load_json(os.path.join(args.out_dir, "artifacts", "p5b_stack.json"))
+        if isinstance(p5b_stack, dict):
+            p5b_active_stack_ids = [str(x["id"]) for x in (p5b_stack.get("active_stack") or []) if isinstance(x, dict) and x.get("id")]
+            p5b_dropped_ids = [str(x["id"]) for x in (p5b_stack.get("dropped") or []) if isinstance(x, dict) and x.get("id")]
         if isinstance(p5b_stack, dict) and isinstance(p5b_stack.get("stack_conflict_pairs"), list):
             existing_seed_ids = {
                 str(c.get("source_item_id"))
@@ -619,6 +624,8 @@ def cmd_plan(args: argparse.Namespace) -> int:
         "excluded_file_lines": excluded_file_lines,
         "compound_replan_seeds": compound_replan_seeds,
         "migrated_hotspots": migrated_hotspots,
+        "p5b_active_stack_ids": p5b_active_stack_ids,
+        "p5b_dropped_ids": p5b_dropped_ids,
     }
 
     scout_dir = os.path.join(args.out_dir, "artifacts", "p4_scouts")
@@ -956,6 +963,18 @@ def cmd_merge(args: argparse.Namespace) -> int:
 
     out_json = os.path.join(args.out_dir, "artifacts", "optimization_analysis.json")
     os.makedirs(os.path.dirname(out_json), exist_ok=True)
+    if payload["round"] >= 2 and os.path.isfile(out_json):
+        prev_doc = _load_json(out_json)
+        prev_round = int(prev_doc.get("round", payload["round"] - 1) or 1) if isinstance(prev_doc, dict) else (payload["round"] - 1)
+        if prev_round < payload["round"]:
+            import shutil
+            arch_dir = os.path.join(args.out_dir, "artifacts", "rounds", f"round_{prev_round}")
+            os.makedirs(arch_dir, exist_ok=True)
+            for fname in ("optimization_analysis.json", "experiment_reports.json", "experiment_review.json"):
+                src_f = os.path.join(args.out_dir, "artifacts", fname)
+                dst_f = os.path.join(arch_dir, fname)
+                if os.path.isfile(src_f) and not os.path.exists(dst_f):
+                    shutil.copy2(src_f, dst_f)
     with open(out_json, "w", encoding="utf-8") as handle:
         json.dump(payload, handle, ensure_ascii=False, indent=2)
         handle.write("\n")

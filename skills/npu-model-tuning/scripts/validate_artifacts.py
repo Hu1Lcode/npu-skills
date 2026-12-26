@@ -528,6 +528,80 @@ def check_cost_ledger(out_dir, errors, warnings):
                 errors.append(f"cost_ledger.json entries[{idx}] {key} 必须是非负数值")
 
 
+def check_hardware_anomaly(out_dir, stage, errors, warnings):
+    """检查 Roofline 前置硬件标定异常状态；P3 告警，P5 硬阻断（需 hardware_decision.json 放行）。"""
+    anomaly = False
+    reasons = []
+    slo_path = os.path.join(out_dir, "artifacts", "slo_feasibility.json")
+    cal_path = os.path.join(out_dir, "artifacts", "hardware_calibration.json")
+    if os.path.isfile(slo_path):
+        try:
+            slo = json.load(open(slo_path, "r", encoding="utf-8"))
+            cal = (slo.get("hardware") or {}).get("calibration") if isinstance(slo, dict) else None
+            if isinstance(cal, dict) and cal.get("hardware_anomaly") is True:
+                anomaly = True
+                reasons = list(cal.get("anomaly_reasons") or [])
+        except (OSError, json.JSONDecodeError):
+            pass
+    if not anomaly and os.path.isfile(cal_path):
+        try:
+            cal = json.load(open(cal_path, "r", encoding="utf-8"))
+            if isinstance(cal, dict) and cal.get("hardware_anomaly") is True:
+                anomaly = True
+                reasons = list(cal.get("anomaly_reasons") or [])
+        except (OSError, json.JSONDecodeError):
+            pass
+    if not anomaly:
+        return
+    detail = "；".join(str(r) for r in reasons[:3]) or "实测与硬件规格偏差超阈值"
+    if stage == "P3":
+        warnings.append(f"硬件标定检测到异常 (hardware_anomaly=true)：{detail}；进入 P5 前必须排查或经用户确认")
+    elif stage == "P5":
+        decision_path = os.path.join(out_dir, "agent", "hardware_decision.json")
+        approved = False
+        if os.path.isfile(decision_path):
+            try:
+                dec = json.load(open(decision_path, "r", encoding="utf-8"))
+                approved = isinstance(dec, dict) and dec.get("status") == "approved"
+            except (OSError, json.JSONDecodeError):
+                approved = False
+        if not approved:
+            errors.append(
+                f"硬件标定检测到异常 (hardware_anomaly=true)：{detail}；P5 执行被阻断，"
+                "请先排查 NPU 降频/功耗墙/抢卡或落盘 agent/hardware_decision.json (status=approved) 经用户显式放行"
+            )
+
+
+def check_p5b_stack(out_dir, stage, errors, warnings):
+    """校验 P5b 状态机 artifacts/p5b_stack.json 无未结案分诊与孤儿零收益 Enabler。"""
+    spath = os.path.join(out_dir, "artifacts", "p5b_stack.json")
+    if not os.path.isfile(spath):
+        return
+    data = load_json(spath, errors, warnings, "p5b_stack.json")
+    if not isinstance(data, dict):
+        return
+    require_keys(data, {"schema_version", "queue", "active_stack", "pending_triage"}, "p5b_stack.json", errors)
+    if data.get("pending_triage") is not None:
+        errors.append(f"{stage} 阻断：artifacts/p5b_stack.json 存在未结案 pending_triage，请先完成 manage_stack_p5b.py escalate/resolve")
+    queue = data.get("queue") if isinstance(data.get("queue"), list) else []
+    active = data.get("active_stack") if isinstance(data.get("active_stack"), list) else []
+    triaging = [q.get("id") for q in queue if isinstance(q, dict) and q.get("status") == "triaging"]
+    if triaging:
+        errors.append(f"{stage} 阻断：artifacts/p5b_stack.json 存在 triaging 未结案项: {triaging}")
+    if stage == "P7":
+        pending = [q.get("id") for q in queue if isinstance(q, dict) and q.get("status") == "pending"]
+        if pending:
+            errors.append(f"P7 前 artifacts/p5b_stack.json 仍有未叠加处理的 pending 项: {pending}")
+    active_ids = {x.get("id") for x in active if isinstance(x, dict) and x.get("id")}
+    pending_ids = {q.get("id") for q in queue if isinstance(q, dict) and q.get("status") == "pending" and q.get("id")}
+    live_targets = active_ids | (pending_ids if stage == "P5" else set())
+    for x in active:
+        if isinstance(x, dict) and x.get("retention_role") == "enabler":
+            enables = [str(e) for e in (x.get("enables_item_ids") or []) if str(e).strip()]
+            if enables and not any(e in live_targets for e in enables):
+                warnings.append(f"p5b_stack.json 中 Enabler {x.get('id')} 的被赋能项 {enables} 均不在活跃栈内，建议复核是否应回滚")
+
+
 def check_stage(out_dir, stage, errors, warnings, repo=None):
     if stage == "R5":
         for relative in ("agent/result_summary.md", "agent/experience_candidates.json",
@@ -559,13 +633,22 @@ def check_stage(out_dir, stage, errors, warnings, repo=None):
                 errors.append("experience_harvest.json 标记 no_update 但 candidates_reviewed > 0")
             if harvest.get("skipped"):
                 warnings.append(f"experience_harvest.json 有 {len(harvest['skipped'])} 条候选被跳过，请复核")
-            recall_file = os.path.join(out_dir, "agent", "experience_recall.json")
-            if os.path.isfile(recall_file):
+            recall_items = []
+            seen_rids = set()
+            for rf_name in ("experience_recall_history.json", "experience_recall.json"):
+                rf_path = os.path.join(out_dir, "agent", rf_name)
+                if not os.path.isfile(rf_path):
+                    continue
                 try:
-                    recall_items = json.load(open(recall_file, "r", encoding="utf-8"))
+                    chunk = json.load(open(rf_path, "r", encoding="utf-8"))
                 except (OSError, json.JSONDecodeError):
-                    recall_items = []
-                if isinstance(recall_items, list) and recall_items:
+                    chunk = []
+                if isinstance(chunk, list):
+                    for it in chunk:
+                        if isinstance(it, dict) and it.get("id") and str(it["id"]) not in seen_rids:
+                            seen_rids.add(str(it["id"]))
+                            recall_items.append(it)
+            if recall_items:
                     rf = harvest.get("recall_feedback")
                     if not isinstance(rf, dict):
                         warnings.append(
@@ -625,6 +708,7 @@ def check_stage(out_dir, stage, errors, warnings, repo=None):
                 run_dedicated_check(SLO_CHECK, out_dir, "slo_feasibility", errors)
             else:
                 errors.append("缺少文件: artifacts/slo_feasibility.json")
+        check_hardware_anomaly(out_dir, "P3", errors, warnings)
         # P3 is analysis-only; env.applied.sh and fusion_ops.json belong to P5 execution.
     elif stage == "P4":
         _task, scope = state_analysis_scope(out_dir)
@@ -664,6 +748,8 @@ def check_stage(out_dir, stage, errors, warnings, repo=None):
     elif stage == "P5":
         check_frozen_files(out_dir, errors, warnings)
         check_invasive_decision(out_dir, errors, warnings)
+        check_hardware_anomaly(out_dir, "P5", errors, warnings)
+        check_p5b_stack(out_dir, "P5", errors, warnings)
         _task, scope = state_analysis_scope(out_dir)
         if scope in ("slo", "both"):
             slo_path = os.path.join(out_dir, "artifacts", "slo_feasibility.json")
@@ -704,6 +790,7 @@ def check_stage(out_dir, stage, errors, warnings, repo=None):
     elif stage == "P7":
         check_frozen_files(out_dir, errors, warnings)
         check_invasive_decision(out_dir, errors, warnings)
+        check_p5b_stack(out_dir, "P7", errors, warnings)
         st_file = os.path.join(out_dir, "agent", "state.json")
         if os.path.exists(st_file):
             try:

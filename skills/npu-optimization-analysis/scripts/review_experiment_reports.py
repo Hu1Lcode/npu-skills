@@ -137,6 +137,7 @@ def review_one(item, report, max_retries=2, min_accept_gain_pct=1.0):
         "precision_passed": False,
         "p6_passed": False,
         "partial_accept": False,
+        "enabler_accept": False,
         "retry_count": retry_count,
         "verdict": "retry",
         "reason": "",
@@ -248,6 +249,40 @@ def review_one(item, report, max_retries=2, min_accept_gain_pct=1.0):
         review["verdict"] = "retry"
         review["reason"] = "报告缺少有效实际收益数值，需补测"
         review["next_action"] = "retry"
+        return review
+    # P5a enabler pass-through: verified prerequisite item with positive compound E2E evidence
+    if report.get("retention_role") == "enabler":
+        raw_enables = report.get("enables_item_ids")
+        enables_ids = (
+            [x.strip() for x in raw_enables if isinstance(x, str) and x.strip()]
+            if isinstance(raw_enables, list)
+            else []
+        )
+        comp_gain = report.get("compound_e2e_gain_pct")
+        if not enables_ids or not (number(comp_gain) and float(comp_gain) > 0):
+            review["verdict"] = "retry"
+            review["next_action"] = "retry"
+            review["reason"] = (
+                "标注了 retention_role='enabler' 但缺少非空 enables_item_ids "
+                "或正向 compound_e2e_gain_pct 配对实测证据，补测后再复核"
+            )
+            return review
+        if tier == "screen":
+            review["verdict"] = "promote_to_full"
+            review["requires_full_e2e"] = True
+            review["next_action"] = "verify_full_e2e"
+            review["reason"] = (
+                f"前置 Enabler（支持 {enables_ids}，组合 E2E +{comp_gain}%）仅通过 tier=screen 快筛，"
+                "须补跑 tier=full 完整 E2E 后再进 P5b"
+            )
+            return review
+        review["verdict"] = "accept"
+        review["enabler_accept"] = True
+        review["next_action"] = "accept"
+        review["reason"] = (
+            f"前置 Enabler（支持 {enables_ids}，组合 E2E 净收益 +{comp_gain}%），"
+            "精度与 P6 安全门通过，放行进入 P5b 作为 kept_enabler"
+        )
         return review
     if actual < 0:
         coupling = _detect_compound_coupling(item, report)
@@ -473,6 +508,7 @@ def main():
         "accept": sum(1 for item in reviews if item["verdict"] == "accept"),
         "promote_to_full": sum(1 for item in reviews if item["verdict"] == "promote_to_full"),
         "partial_accept": sum(1 for item in reviews if item.get("partial_accept") is True),
+        "enabler_accept": sum(1 for item in reviews if item.get("enabler_accept") is True),
         "retry": sum(1 for item in reviews if item["verdict"] == "retry"),
         "rollback": sum(1 for item in reviews if item["verdict"] == "rollback"),
         "replan": sum(1 for item in reviews if item["verdict"] == "replan"),

@@ -466,25 +466,71 @@ def cmd_next_round(args):
         print(json.dumps(out, ensure_ascii=False, indent=2))
         return 0
 
+    # Auto-detect pending compound_replan / P5b high-value conflict pairs so forgetting --has-replan won't drop Round 2/3
+    auto_replan_seeds = 0
+    rev_path = os.path.join(args.out_dir, "artifacts", "experiment_review.json")
+    if os.path.isfile(rev_path):
+        try:
+            with open(rev_path, "r", encoding="utf-8") as rh:
+                rev_data = json.load(rh)
+            if isinstance(rev_data, dict) and isinstance(rev_data.get("compound_replan_candidates"), list):
+                auto_replan_seeds += len(rev_data["compound_replan_candidates"])
+        except (OSError, json.JSONDecodeError):
+            pass
+    p5b_path = os.path.join(args.out_dir, "artifacts", "p5b_stack.json")
+    if os.path.isfile(p5b_path):
+        try:
+            with open(p5b_path, "r", encoding="utf-8") as ph:
+                p5b_data = json.load(ph)
+            if isinstance(p5b_data, dict) and isinstance(p5b_data.get("stack_conflict_pairs"), list):
+                auto_replan_seeds += len(p5b_data["stack_conflict_pairs"])
+        except (OSError, json.JSONDecodeError):
+            pass
+    effective_has_replan = bool(args.has_replan or auto_replan_seeds > 0)
+
     if args.slo_achieved:
-        return _finish("stop_slo_met", "slo_met")
+        return _finish("stop_slo_met", "slo_met", {"auto_detected_replan_seeds": auto_replan_seeds})
     if args.current_metric_ms is not None and args.current_metric_ms > 0:
+        ref_ms = None
+        t_ach = None
         slo_path = os.path.join(args.out_dir, "artifacts", "slo_feasibility.json")
         if os.path.isfile(slo_path):
             try:
                 with open(slo_path, "r", encoding="utf-8") as sh:
                     slo_data = json.load(sh)
-                t_ach = slo_data.get("bounds", {}).get("T_hw_achievable", {}).get("value_ms")
-                if isinstance(t_ach, (int, float)) and not isinstance(t_ach, bool) and t_ach > 0:
-                    headroom_pct = (args.current_metric_ms - float(t_ach)) / args.current_metric_ms * 100.0
-                    if headroom_pct < 10.0:
-                        return _finish("stop_roofline_ceiling", "near_roofline_achievable",
-                                       {"headroom_pct": round(headroom_pct, 2), "t_hw_achievable_ms": float(t_ach)})
+                raw_t = slo_data.get("bounds", {}).get("T_hw_achievable", {}).get("value_ms")
+                if isinstance(raw_t, (int, float)) and not isinstance(raw_t, bool) and raw_t > 0:
+                    t_ach = float(raw_t)
+                    ref_ms = t_ach
             except (OSError, json.JSONDecodeError):
                 pass
-    if args.remaining_candidates is not None and args.remaining_candidates <= 0 and not args.has_replan:
-        return _finish("stop_exhausted", "candidates_exhausted")
-    has_progress = args.gain_pct >= args.min_round_gain_pct or (args.has_replan and current_round < max_rounds)
+        base_path = os.path.join(args.out_dir, "baseline.json")
+        if ref_ms is None and os.path.isfile(base_path):
+            try:
+                with open(base_path, "r", encoding="utf-8") as bh:
+                    base_data = json.load(bh)
+                raw_s = (base_data.get("baseline") or {}).get("mean_s_per_step")
+                if isinstance(raw_s, (int, float)) and not isinstance(raw_s, bool) and raw_s > 0:
+                    ref_ms = float(raw_s) * 1000.0
+            except (OSError, json.JSONDecodeError):
+                pass
+        if state.get("goal", {}).get("mode") == "training" and ref_ms is not None and ref_ms > 100.0:
+            if args.current_metric_ms < ref_ms * 0.05 and args.current_metric_ms < 100.0:
+                print(
+                    f"[sop_state] --current-metric-ms 单位必须为毫秒 (ms)，当前值 {args.current_metric_ms} "
+                    f"疑似训练秒值 (s/step，参考值 {ref_ms:.1f} ms)，请乘以 1000 后重试",
+                    file=sys.stderr,
+                )
+                return 1
+        if t_ach is not None:
+            headroom_pct = (args.current_metric_ms - t_ach) / args.current_metric_ms * 100.0
+            if headroom_pct < 10.0:
+                return _finish("stop_roofline_ceiling", "near_roofline_achievable",
+                               {"headroom_pct": round(headroom_pct, 2), "t_hw_achievable_ms": t_ach,
+                                "auto_detected_replan_seeds": auto_replan_seeds})
+    if args.remaining_candidates is not None and args.remaining_candidates <= 0 and not effective_has_replan:
+        return _finish("stop_exhausted", "candidates_exhausted", {"auto_detected_replan_seeds": auto_replan_seeds})
+    has_progress = args.gain_pct >= args.min_round_gain_pct or (effective_has_replan and current_round < max_rounds)
     stagnation = 0 if has_progress else stagnation + 1
     iteration["stagnation_rounds"] = stagnation
 
@@ -514,6 +560,7 @@ def cmd_next_round(args):
         "round": next_r,
         "required_profile_dir": req_prof,
         "stagnation_rounds": stagnation,
+        "auto_detected_replan_seeds": auto_replan_seeds,
         "phase": "P4",
     }, ensure_ascii=False, indent=2))
     return 0

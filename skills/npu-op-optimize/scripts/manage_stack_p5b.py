@@ -159,6 +159,8 @@ def _collect_suspects(
                 "edit_layer": x.get("edit_layer"),
                 "standalone_gain_pct": x.get("standalone_gain_pct", 0.0),
                 "stacked_gain_pct": x.get("stacked_gain_pct", 0.0),
+                "retention_role": x.get("retention_role", "direct_gain"),
+                "enables_item_ids": list(x.get("enables_item_ids") or []),
                 "reason_tags": ["same_expert_or_layer"],
             })
             continue
@@ -189,6 +191,8 @@ def _collect_suspects(
                 "edit_layer": x.get("edit_layer"),
                 "standalone_gain_pct": x.get("standalone_gain_pct", 0.0),
                 "stacked_gain_pct": x.get("stacked_gain_pct", 0.0),
+                "retention_role": x.get("retention_role", "direct_gain"),
+                "enables_item_ids": list(x.get("enables_item_ids") or []),
                 "score": score,
                 "reason_tags": tags,
             },
@@ -238,24 +242,11 @@ def _load_state_or_fail(out_dir: str) -> dict[str, Any]:
     return _load_json(path)
 
 
-def cmd_init(args: argparse.Namespace) -> int:
-    out_dir = os.path.abspath(args.out_dir)
-    spath = _stack_path(out_dir)
-    if os.path.exists(spath) and not args.force:
-        print(json.dumps({"ok": False, "error": f"{spath} 已存在，如需重置请传 --force"}, ensure_ascii=False), file=sys.stderr)
-        return 1
-
+def _build_accept_queue_items(out_dir: str) -> tuple[list[dict[str, Any]], str | None, dict[str, Any]]:
     review_path = os.path.join(out_dir, "artifacts", "experiment_review.json")
     reports_path = os.path.join(out_dir, "artifacts", "experiment_reports.json")
     if not os.path.isfile(review_path) or not os.path.isfile(reports_path):
-        print(
-            json.dumps(
-                {"ok": False, "error": "缺少 artifacts/experiment_review.json 或 artifacts/experiment_reports.json"},
-                ensure_ascii=False,
-            ),
-            file=sys.stderr,
-        )
-        return 1
+        raise FileNotFoundError("缺少 artifacts/experiment_review.json 或 artifacts/experiment_reports.json")
 
     review_obj = _load_json(review_path)
     reports_obj = _load_json(reports_path)
@@ -303,7 +294,7 @@ def cmd_init(args: argparse.Namespace) -> int:
         gain = perf.get("gain_pct")
         if gain is None:
             gain = rev.get("actual_gain_pct", 0.0)
-        queue.append({
+        item_entry: dict[str, Any] = {
             "id": rid,
             "name": ait.get("name") or rev.get("name") or rep.get("change_summary") or rid,
             "expert_role": str(role),
@@ -312,13 +303,138 @@ def cmd_init(args: argparse.Namespace) -> int:
             "standalone_gain_pct": float(gain or 0.0),
             "change_scope": list(rep.get("change_scope") or ([ait["file_line"]] if ait.get("file_line") else [])),
             "status": "pending",
-        })
+        }
+        if rep.get("retention_role") == "enabler":
+            item_entry["retention_role"] = "enabler"
+            if isinstance(rep.get("enables_item_ids"), list):
+                item_entry["enables_item_ids"] = [str(x) for x in rep["enables_item_ids"] if str(x).strip()]
+            if rep.get("compound_e2e_gain_pct") is not None:
+                item_entry["compound_e2e_gain_pct"] = float(rep["compound_e2e_gain_pct"])
+        queue.append(item_entry)
 
     # Cross-layer Layer 0->4; intra-layer DESC by measured P5a standalone_gain_pct
     queue.sort(key=_sort_key)
+    return queue, metric_name, plan_obj
 
+
+def cmd_extend(args: argparse.Namespace) -> int:
+    out_dir = os.path.abspath(args.out_dir)
+    spath = _stack_path(out_dir)
+    try:
+        state = _load_state_or_fail(out_dir)
+    except FileNotFoundError as exc:
+        print(json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False), file=sys.stderr)
+        return 1
+
+    if state.get("pending_triage"):
+        print(
+            json.dumps(
+                {"ok": False, "error": f"存在未结案冲突诊断 {state['pending_triage']['item_id']}：请先 resolve 后再 extend"},
+                ensure_ascii=False,
+            ),
+            file=sys.stderr,
+        )
+        return 1
+
+    try:
+        incoming, metric_name, plan_obj = _build_accept_queue_items(out_dir)
+    except FileNotFoundError as exc:
+        print(json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False), file=sys.stderr)
+        return 1
+
+    active_ids = {x["id"] for x in (state.get("active_stack") or []) if isinstance(x, dict) and x.get("id")}
+    pending_ids = {
+        q["id"] for q in (state.get("queue") or [])
+        if isinstance(q, dict) and q.get("status") == "pending"
+    }
+    added_items = []
+    round_num = int(args.round) if getattr(args, "round", None) else int(state.get("round", 1)) + 1
+    for item in incoming:
+        if item["id"] in active_ids or item["id"] in pending_ids:
+            continue
+        item["round"] = round_num
+        added_items.append(item)
+        pending_ids.add(item["id"])
+
+    resolved_q = [q for q in (state.get("queue") or []) if isinstance(q, dict) and q.get("status") != "pending"]
+    pending_q = [q for q in (state.get("queue") or []) if isinstance(q, dict) and q.get("status") == "pending"]
+    pending_q.extend(added_items)
+    pending_q.sort(key=_sort_key)
+    state["queue"] = resolved_q + pending_q
+
+    if metric_name and not state.get("metric"):
+        state["metric"] = metric_name
+
+    # Merge conflict_groups by file without duplicates
+    cg_by_file: dict[str, dict[str, Any]] = {}
+    for cg in list(state.get("conflict_groups") or []) + list(plan_obj.get("conflict_groups") or []):
+        if isinstance(cg, dict) and cg.get("file"):
+            f = str(cg["file"])
+            if f not in cg_by_file:
+                cg_by_file[f] = dict(cg)
+            else:
+                merged_ids = list(cg_by_file[f].get("item_ids") or [])
+                for x in cg.get("item_ids") or []:
+                    if x not in merged_ids:
+                        merged_ids.append(x)
+                cg_by_file[f]["item_ids"] = merged_ids
+    state["conflict_groups"] = list(cg_by_file.values())
+    state["round"] = round_num
+    state["updated_at"] = _now()
+    state.setdefault("history", []).append({
+        "at": _now(),
+        "event": "extend_round",
+        "round": round_num,
+        "added_queue_ids": [q["id"] for q in added_items],
+    })
+    _save_json(spath, state)
+    print(json.dumps({
+        "ok": True,
+        "p5b_stack_json": spath,
+        "round": round_num,
+        "preserved_active_stack_ids": [x["id"] for x in (state.get("active_stack") or [])],
+        "added_queue_ids": [q["id"] for q in added_items],
+        "pending_queue_order": [
+            {
+                "id": q["id"],
+                "expert_role": q["expert_role"],
+                "edit_layer": q["edit_layer"],
+                "standalone_gain_pct": q["standalone_gain_pct"],
+            }
+            for q in pending_q
+        ],
+    }, ensure_ascii=False, indent=2))
+    return 0
+
+
+def cmd_init(args: argparse.Namespace) -> int:
+    out_dir = os.path.abspath(args.out_dir)
+    spath = _stack_path(out_dir)
+    if os.path.exists(spath) and getattr(args, "append_round", False):
+        return cmd_extend(args)
+    if os.path.exists(spath) and not args.force:
+        print(
+            json.dumps(
+                {
+                    "ok": False,
+                    "error": f"{spath} 已存在：Round 2/3 请使用 extend（或 init --append-round）保留前轮 active_stack，勿盲用 --force 清空历史",
+                },
+                ensure_ascii=False,
+            ),
+            file=sys.stderr,
+        )
+        return 1
+
+    try:
+        queue, metric_name, plan_obj = _build_accept_queue_items(out_dir)
+    except FileNotFoundError as exc:
+        print(json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False), file=sys.stderr)
+        return 1
+
+    round_num = int(args.round) if getattr(args, "round", None) else 1
     state: dict[str, Any] = {
         "schema_version": "1.0",
+        "round": round_num,
         "generated_at": _now(),
         "updated_at": _now(),
         "metric": metric_name or "e2e_ms",
@@ -334,6 +450,7 @@ def cmd_init(args: argparse.Namespace) -> int:
             {
                 "at": _now(),
                 "event": "init",
+                "round": round_num,
                 "queue_ids": [q["id"] for q in queue],
             }
         ],
@@ -438,10 +555,12 @@ def cmd_record(args: argparse.Namespace) -> int:
 
     # Fast prune: no regression, no resource/failure hint, and candidate is smaller than active stack
     active = state["active_stack"]
-    if not regressed and not args.resource_hint and not failure_reason and active:
-        min_stack_gain = min(float(x.get("standalone_gain_pct", 0.0) or 0.0) for x in active)
-        same_layer_max = max((float(x.get("standalone_gain_pct", 0.0) or 0.0) for x in tier1), default=0.0)
-        if cand["standalone_gain_pct"] <= min_stack_gain and cand["standalone_gain_pct"] <= state["cumulative_gain_pct"] and (not tier1 or cand["standalone_gain_pct"] <= same_layer_max):
+    direct_active = [x for x in active if x.get("retention_role") != "enabler"]
+    direct_tier1 = [x for x in tier1 if x.get("retention_role") != "enabler"]
+    if not regressed and not args.resource_hint and not failure_reason and direct_active:
+        min_stack_gain = min(float(x.get("standalone_gain_pct", 0.0) or 0.0) for x in direct_active)
+        same_layer_max = max((float(x.get("standalone_gain_pct", 0.0) or 0.0) for x in direct_tier1), default=0.0)
+        if cand["standalone_gain_pct"] <= min_stack_gain and cand["standalone_gain_pct"] <= state["cumulative_gain_pct"] and (not direct_tier1 or cand["standalone_gain_pct"] <= same_layer_max):
             cand["status"] = "dropped_subsumed"
             state["dropped"].append({
                 "id": cand["id"],
@@ -647,6 +766,25 @@ def cmd_resolve(args: argparse.Namespace) -> int:
         if evict_item is None:
             print(json.dumps({"ok": False, "error": f"active_stack 中找不到 --evict-id={args.evict_id}"}, ensure_ascii=False), file=sys.stderr)
             return 2
+        if evict_item.get("retention_role") == "enabler" and not getattr(args, "allow_evict_enabler", False):
+            enables_set = set(evict_item.get("enables_item_ids") or [])
+            active_deps = [x["id"] for x in state["active_stack"] if x["id"] != evict_item["id"] and x["id"] in enables_set]
+            if active_deps:
+                print(
+                    json.dumps(
+                        {
+                            "ok": False,
+                            "error": (
+                                f"拒绝踢出 Enabler {evict_item['id']}：活跃栈内下游项 {active_deps} 依赖它；"
+                                "请连同被赋能项一起实测评估后显式传 --allow-evict-enabler"
+                            ),
+                            "active_dependents": active_deps,
+                        },
+                        ensure_ascii=False,
+                    ),
+                    file=sys.stderr,
+                )
+                return 2
         if args.p6_passed is not True or args.significant is not True or args.measured_cumulative_gain_pct is None:
             print(
                 json.dumps(
@@ -691,6 +829,7 @@ def cmd_resolve(args: argparse.Namespace) -> int:
             **cand,
             "status": "kept_via_swap",
             "stacked_gain_pct": round(new_cum - old_cum, 4),
+            "net_delta_vs_old_stack_pct": round(new_cum - old_cum, 4),
             "swapped_out_id": evict_item["id"],
             "retention_role": "direct_gain",
         }
@@ -810,7 +949,13 @@ def main() -> int:
 
     p_init = sub.add_parser("init", help="从 P4 复核 accept 项初始化 P5b 队列（同层按实测收益降序）")
     p_init.add_argument("--out-dir", required=True)
+    p_init.add_argument("--round", type=int, default=None)
+    p_init.add_argument("--append-round", action="store_true", help="若 p5b_stack.json 已存在，保留 active_stack 并追加本轮 accept 项")
     p_init.add_argument("--force", action="store_true")
+
+    p_ext = sub.add_parser("extend", help="Round 2/3 追加新 accept 项，保留前轮 active_stack/cumulative_gain/冲突对")
+    p_ext.add_argument("--out-dir", required=True)
+    p_ext.add_argument("--round", type=int, default=None)
 
     p_rec = sub.add_parser("record", help="记录单步 P5b 完整 E2E 叠加结果并自动触发 fast-prune / Tier1 / Tier2")
     p_rec.add_argument("--out-dir", required=True)
@@ -841,6 +986,7 @@ def main() -> int:
     p_res.add_argument("--significant", type=_parse_bool, default=None)
     p_res.add_argument("--rationale", default="")
     p_res.add_argument("--min-conflict-pair-gain-pct", type=float, default=5.0)
+    p_res.add_argument("--allow-evict-enabler", action="store_true", help="显式允许置换仍被活跃项依赖的 enabler")
 
     p_st = sub.add_parser("status", help="查看当前 P5b 叠加状态")
     p_st.add_argument("--out-dir", required=True)
@@ -848,6 +994,7 @@ def main() -> int:
     args = parser.parse_args()
     handlers = {
         "init": cmd_init,
+        "extend": cmd_extend,
         "record": cmd_record,
         "escalate": cmd_escalate,
         "resolve": cmd_resolve,
