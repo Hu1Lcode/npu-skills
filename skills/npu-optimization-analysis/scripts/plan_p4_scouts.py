@@ -566,6 +566,28 @@ def cmd_plan(args: argparse.Namespace) -> int:
                             "source_id": rid,
                         })
 
+        p5b_stack = _load_json(os.path.join(args.out_dir, "artifacts", "p5b_stack.json"))
+        if isinstance(p5b_stack, dict) and isinstance(p5b_stack.get("stack_conflict_pairs"), list):
+            existing_seed_ids = {
+                str(c.get("source_item_id"))
+                for c in compound_replan_seeds
+                if isinstance(c, dict) and c.get("source_item_id")
+            }
+            for pair in p5b_stack["stack_conflict_pairs"]:
+                if not isinstance(pair, dict):
+                    continue
+                loser_id = pair.get("loser_id")
+                winner_id = pair.get("winner_id")
+                if isinstance(loser_id, str) and loser_id not in existing_seed_ids:
+                    compound_replan_seeds.append({
+                        "source_item_id": loser_id,
+                        "conflicting_with_id": winner_id,
+                        "trigger": "p5b_stack_conflict",
+                        "tier": pair.get("tier"),
+                        "suggested_pairing": pair.get("suggested_pairing") or f"解耦 {loser_id} 与 {winner_id} 的叠加冲突后配对复测",
+                    })
+                    existing_seed_ids.add(loser_id)
+
         cmp_path = os.path.join(args.out_dir, "artifacts", f"profile_compare_round_{round_num}.json")
         cmp_data = _load_json(cmp_path)
         if isinstance(cmp_data, dict):

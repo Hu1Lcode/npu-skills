@@ -65,13 +65,15 @@ P5 只产出实验报告，不做采纳裁决。P4 `npu-optimization-analysis`�
 ### P5b · 串行叠加（硬约束）
 
 1. 从 `baseline_commit` / Warm-start 后冻结基线新建干净集成分支或 worktree。
-2. 按 `expert_plan.json` 的 `stack_order`（Layer 0 → 1 → 2 → 3 → 4，同层按 `priority_rank`）与 P4 复核意见，逐个应用 `accept` 项的 patch；每次先 `git apply --check` 或 `patch --dry-run`。
-3. 每叠加一个优化点，按 P2 同口径复测性能，并重新跑 P6 安全红线：
-   - control = 当前已集成栈；
-   - candidate = 当前栈 + 本优化点；
-   - 同卡、同输入、同 warmup/重复次数、打点关闭；
-   - 记录 `stacked_gain`（相对上一个集成栈的增量）与累计收益。
-4. 若某一步 P6 失败，或叠加后 `stacked_gain <= 0` / 未超过噪声门槛（`significant=false`），默认立即回退最后一个 patch（`drop_no_e2e_gain`），不向 `all.patch` 残留零收益死代码；唯一例外是明确标注 `retention_role="enabler"` + `enables_item_ids` 且配对组合给出正向 `compound_e2e_gain_pct` 的前置依赖项。仍无法解释时按叠加顺序二分定位。
+2. 运行 `scripts/manage_stack_p5b.py init --out-dir <out_dir>` 生成 `artifacts/p5b_stack.json`：跨层固定 **Layer 0 → 1 → 2 → 3 → 4**，**同层内改按 P5a 实测 `standalone_gain_pct` 降序排列**（让大收益项先占坑，避免贪心顺序陷阱）。每次应用 patch 前先 `git apply --check` 或 `patch --dry-run`。
+3. 每叠加一个优化点，按 P2 完整端到端（`tier=full`）同口径复测性能并重跑 P6 安全红线（control = 当前已集成栈，candidate = 当前栈 + 本优化点），随后运行 `manage_stack_p5b.py record`：
+   - 显著正收益且 P6 通过 → 直接入栈（`kept`）；
+   - 明确 `retention_role="enabler"` + `enables_item_ids` + 正向 `compound_e2e_gain_pct` → `kept_enabler`。
+4. **两级专家冲突分诊与实测胜者置换**（无显著收益 / 劣化 / P6 失败时自动触发）：
+   - **快速剪枝**：无劣化、无资源冲突且单点收益低于栈内最小项/同层最大项 → `dropped_subsumed`（省卡时）；
+   - **Tier 1（同专家优先诊断，~80%）**：由提出当前项的专家检查本层已入栈前序项，给出 `swap(X)` / `adapt` / `drop` / `escalate` 提案；
+   - **Tier 2（跨专家共享资源升级，~20%）**：排除本层冲突后运行 `manage_stack_p5b.py escalate --resource-hint <hbm|graph_break|layout|cpu_core|same_file>`，定向拉上关联上游专家联合定位；
+   - **实测拍板硬门禁**：`manage_stack_p5b.py resolve --action swap|adapt` 强制要求实测 `S\{X}+B` 或适配后栈通过 P6 且净收益严格大于当前栈（未胜出 `exit 2` 拒绝置换）；高价值冲突对（双方单点均 `>=5%`）自动写入 `stack_conflict_pairs[]` 供下一轮 `plan_p4_scouts.py` 做 `compound_replan`。
 5. 最终性能与最终交付以全部 `accept` 项串行叠加后的全栈复测为准。
 
 ### 单测/快筛有收益，但端到端无收益的 4 步分诊

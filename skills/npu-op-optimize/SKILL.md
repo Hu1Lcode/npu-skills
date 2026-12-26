@@ -86,11 +86,11 @@ P5 采用**两阶段验证**：
    - 每项输出 `<out_dir>/experiment_reports/<item_id>.md`（模板见 `assets/experiment-report-template.md`），并把结构化结果追加到 `<out_dir>/artifacts/experiment_reports.json`；报告必须写清：独占卡与卡空闲证据、改了什么、`standalone_gain`、是否达到 `expected_gain_pct`/`measurement_plan` 的预期、P6 安全门结果、是否可复现、建议（继续复核/回退/换方案）；
    - 实验失败或冲突也要写报告（`status=failed` / `blocked`），不得静默跳过。
 5. **P4 实验复核（P5a → P5b 接口，提案与裁判解耦）**：把每项 `experiment_reports/<item_id>.md` 与 `artifacts/experiment_reports.json` 交给独立于实施方的架构师/裁判运行 `npu-optimization-analysis`（`analysis_scope=experiment_review`），对照 `expected_gain_pct` / `confidence` / `measurement_plan` 与 `p6_gate` 判定 `accept`（含 `partial_accept`）/ `retry` / `rollback` / `replan` / `inconclusive`；只有 `accept` 项进入 P5b 串行叠加。
-6. **P5b 串行叠加（只叠加 P4 `accept` 项）**：
-   - 从 `baseline_commit`/Warm-start 后冻结基线新建干净集成分支或 worktree，按 P4 复核后的顺序逐个应用已接受 patch；
-   - 每叠加一个点，先 `git apply --check`/`patch --dry-run`，再按 P2 完整端到端（`tier=full`，禁止 `tier=screen`）同口径复测性能并重跑 P6；零/不显著 E2E 收益项默认回滚（`drop_no_e2e_gain`），除非明确标注 `retention_role=enabler`、`enables_item_ids` 及正向 `compound_e2e_gain_pct`；
-   - 台账同时记录该点的 `standalone_gain`（P5a 单点）与 `stacked_gain`（相对上一个集成栈的增量），并记录累计值；
-   - 若某一步 P6 失败或叠加后性能低于基线/低于最佳单点，立即回退最后一个 patch；仍无法解释时按叠加顺序二分定位；
+6. **P5b 串行叠加（只叠加 P4 `accept` 项，`manage_stack_p5b.py` 托管）**：
+   - 运行 `scripts/manage_stack_p5b.py init --out-dir <out_dir>` 初始化 `artifacts/p5b_stack.json`（跨层 Layer 0→4，**同层按 P5a 实测 `standalone_gain_pct` 降序**）；
+   - 每叠加一个点先 `git apply --check`，按 P2 完整端到端（`tier=full`，禁 `tier=screen`）复测并重跑 P6，随后 `manage_stack_p5b.py record`；
+   - 无显著收益/劣化/P6 失败时触发两级专家冲突分诊：先 **Tier 1 同专家** 排查本层前序项，无关则 `escalate` 至 **Tier 2 跨专家**（HBM/断图/Layout/CPU核/同文件）；`swap`/`adapt` 须实测 `S\{X}+B > S` 通过 `resolve` 硬门禁，高价值冲突对（均 `>=5%`）自动进入下轮 `compound_replan`；
+   - 台账同时记录 `standalone_gain`、`stacked_gain`、`swap`/淘汰决策与累计值；
    - 最终性能与最终交付以串行叠加后的全栈复测为准，P5a 的并行结果只用于筛选。
 7. **输出优化候选清单（机器可读 + 人类可读）**：
    - 将已实施/待实施的无侵入项与所有侵入性候选同步写入 `<out_dir>/artifacts/optimization_candidates.json`：`non_invasive` 项必须附 `experiment_spec`（patch、command、protocol、repeats、jitter_threshold_pct、precision_threshold），`invasive_pending_decision` 项只列不改；`priority_rank` 唯一且按预期收益升序；
@@ -105,6 +105,7 @@ P5 采用**两阶段验证**：
 |---|---|---|
 | `scripts/plan_experts.py` | 生成 4-Expert 无损路由、有损拦截、冲突组预检与 Wave 1/2 租约计划 | `--out-dir <dir>`, `--devices <0,1,...>`, `--world-size <N>`, `--slo-json`, `--analysis-json`, `--hbm-peak-pct`, `--oom-detected`, `--allow-lossy` |
 | `scripts/manage_worktree_lease.py` | P5a 卡锁、隔离 worktree/`ASCEND_OPP_CACHE` 与超时进程组强杀托管 | `acquire/run/release/status --out-dir <dir> --item-id <id>` |
+| `scripts/manage_stack_p5b.py` | P5b 串行叠加状态机：同层实测降序、Tier1/Tier2 专家冲突分诊与实测胜者置换 | `init/record/escalate/resolve/status --out-dir <dir>` |
 | `scripts/scan_fusion_ops.py` | 扫描当前 `torch_npu` 实际导出的 `npu_*` 融合算子并按族分组 | `--grep <kw>`, `--detail`, `--json <out>` |
 | `scripts/check_experiment_reports.py` | 校验 `artifacts/experiment_reports.json` 与 `experiment_reports/<id>.md` 的完整性、字段与精度门禁 | `--out-dir <dir>`, `--json <out>` |
 | `<skills_root>/npu-model-tuning/scripts/route_task.py` | Step 0：读取 `input_check.json` 并强制召回任务相关经验 | `--task op_optimize`, `--out-dir <dir>`, `--query`, `--force-recall` |

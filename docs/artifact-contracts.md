@@ -123,7 +123,7 @@
 - `stack_order`：按 `(edit_layer, priority_rank)` 升序，Layer 0（Warm-start Env）→ 1 → 2 → 3 → 4。
 - `conflict_groups`：同文件（剥离 `:line`）多补丁冲突组预检，P5b 叠加前须先 `git apply --check`。
 - `deferred_lossy_items`：默认拦截量化/DiT Cache/剪枝等有损项并注明原因；`check_experiment_reports.py` 自动豁免该集合并反向禁止越权执行。
-- 托管工具：`npu-op-optimize/scripts/manage_worktree_lease.py`；生成器：`npu-op-optimize/scripts/plan_experts.py`。
+- 托管工具：`npu-op-optimize/scripts/manage_worktree_lease.py`（P5a）、`npu-op-optimize/scripts/manage_stack_p5b.py`（P5b 状态机：`artifacts/p5b_stack.json`，含 `queue`、`active_stack`、`swaps`、`pending_triage`、`stack_conflict_pairs[]`）；生成器：`npu-op-optimize/scripts/plan_experts.py`。
 
 ### `experiment_review.json`
 - 顶层必备：`schema_version`、`mode`、`optimization_analysis_ref`、`experiment_reports_ref`、`generated_at`、`summary`、`reviews`。

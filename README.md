@@ -127,7 +127,7 @@ npu-skills/
     │   ├── SKILL.md
     │   ├── assets/
     │   ├── references/                    # expert-agents.md, optimization-loop.md, playbooks, fusion-op-catalog.md, warmstart-defaults.md
-    │   └── scripts/                       # plan_experts.py, manage_worktree_lease.py, scan_fusion_ops.py, check_experiment_reports.py
+    │   └── scripts/                       # plan_experts.py, manage_worktree_lease.py, manage_stack_p5b.py, scan_fusion_ops.py, check_experiment_reports.py
     └── npu-precision-compare/             # [P7 / 独立]
         ├── SKILL.md
         ├── references/
