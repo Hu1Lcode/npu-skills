@@ -184,6 +184,14 @@ def check_report(report, index, errors):
         el = report.get("edit_layer")
         if not isinstance(el, int) or isinstance(el, bool) or el not in EDIT_LAYERS:
             errors.append(f"reports[{index}].edit_layer 非法: {el!r}（允许 0..4 整数）")
+    if "compound_hint" in report and not isinstance(report.get("compound_hint"), str):
+        errors.append(f"reports[{index}].compound_hint 必须是字符串")
+    if "coupling_detected" in report and not isinstance(report.get("coupling_detected"), bool):
+        errors.append(f"reports[{index}].coupling_detected 必须是布尔值")
+    if "round" in report:
+        rn = report.get("round")
+        if not isinstance(rn, int) or isinstance(rn, bool) or not (1 <= rn <= 3):
+            errors.append(f"reports[{index}].round 必须是 1..3 的整数: {rn!r}")
 
     if status != "completed":
         if status == "inconclusive":

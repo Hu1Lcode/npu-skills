@@ -7,7 +7,7 @@
 - 模式：<inference / training>
 - 目标指标：<推理：E2E ms / DiT 单步 ms；训练：s/step / P50 / P99 / 吞吐>
 - 精度红线：<cosine >= 0.999 或用户指定>
-- 可改动范围：<只允许无侵入（环境变量/融合算子）/ 其他约束>
+- 可改动范围：<默认 lossless_only=true（4-Expert 无损可开关项自动实验；有损/改拓扑/自定义 C++ 算子列 invasive_candidates.md）>
 
 ## 当前状态
 

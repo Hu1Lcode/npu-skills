@@ -138,7 +138,7 @@ MindStudio Insight 采集的系统 trace 可分析：
 | 减少算子数 | 融合算子（RMSNorm/RoPE/Add+Norm 等） | 见 `fusion-op-catalog.md` |
 | 下发优化 | `TASK_QUEUE_ENABLE=2`（二级流水下发；旧版本不支持时再试 1） | 环境变量，无侵入 |
 | 绑核 | `CPU_AFFINITY_CONF=2` | 避免跨 NUMA |
-| 图模式 | torchair / npugraph_ex | 中侵入，列清单 |
+| 图模式 | ACLGraph / npugraph_ex | Layer 4 `memory_graph`，带开关在 P5a 实测 |
 | 数据加载 | `num_workers`、`pin_memory`、预取、`/dev/shm` 缓存 | 训练场景优先 |
 | Python 开销 | 去掉逐帧 PIL/numpy 转换、向量化、缓存 tokenizer | 扩散推理常见 |
 

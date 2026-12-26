@@ -85,7 +85,7 @@ metadata:
 
 ## Instructions
 
-默认启用**多 Agent 模式**（主控串行 + P5a 4-Expert 无损并行 + P4 独立裁判，见 `references/multi-agent-workflow.md`）；不支持子代理或轻量任务时降级为单 Agent，并在 `plan.md` 记录原因。
+默认启用**多 Agent 模式**（主控串行 + P4 4-Expert 并发只读侦察 + P5a 4-Expert 无损并行 + P4 独立裁判 + 最多 3 轮闭环，见 `references/multi-agent-workflow.md`）；不支持时降级为单 Agent 并在 `plan.md` 记录原因。
 
 ### 子任务分派（`task != end_to_end`）
 
@@ -127,7 +127,7 @@ metadata:
 3. **P2 无打点基线 + 分段拆解** → 委派 `npu-baseline-benchmark`：先在不打点条件下测权威基线（推理 warmup 1 次 + 3 次取平均并校验抖动 `<= 5%`；训练 1 个 20-step 任务、前 10 步 warmup、后 10 步取平均），写入 `<out_dir>/baseline.json`；再按 `<out_dir>/pipeline_breakdown.md` 的 `Tn` 打点位注入可开关打点，运行打点拆解并写入 `stage_breakdown`（**阶段最小粒度为模型组件维度**：推理拆 `preprocess` / `prompt_encode` / `image_encode`（如有）/ `dit_denoise` / `vae_decode` / `postprocess`；训练一级阶段为 `dataloader` / `forward` / `backward` / `optimizer` / `scheduler` / `zero_grad`（以及被 `s_per_step` 覆盖的可选 `preprocess` / `postprocess` / `save_io`），`forward` 内只拆 `forward.text_encode` / `forward.vae_encode` 或 `forward.vae_decode` / `forward.dit` / `forward.loss` 等模型组件，组件内部不再拆），导出 `<out_dir>/artifacts/probes.patch`（测完还原源码）；并在 P5 Warm-start / 环境变量组之前，按 P7.5 同口径采集 `<out_dir>/prof/baseline/` 与 `<out_dir>/prof/baseline/manifest.json`（`NPU_TUNE_PROBE=0`，同时用于 P3 `T_emp`、P4 分析与 P7.5 最终对照，不作性能数字）。
 4. **P3 SLO 可行性与 P4 Profiling / 优化点分析**
    - **P3**：委派 `npu-optimization-analysis` 先跑 `calibrate_hardware.py` 校准硬件，再计算 Roofline v2.0 三层下界（`T_emp` / `T_hw_achievable` / `T_hw`），产出 `<out_dir>/slo_feasibility.md` 与 `<out_dir>/artifacts/slo_feasibility.json`；`infeasible` / `undetermined` 阻断 P5，`marginal` 必须写 `<out_dir>/agent/slo_decision.json` 并经用户批准；
-   - **P4 profiling**：委派 `npu-profiling` 直接分析 P2 的 `<out_dir>/prof/baseline/`（默认不得重采），产出 `<out_dir>/profiling_analysis.md`；
+   - **P4 profiling**：委派 `npu-profiling` 分析 `<out_dir>/prof/baseline/`（Round 1 不覆盖；Round 2/3 采 `prof/round_<k>/` 并对比迁移热点），产出 `<out_dir>/profiling_analysis.md`；
    - **P4 优化点**：委派 `npu-optimization-analysis` 用 `plan_p4_scouts.py` 并发派发 4 个只读专家全组件（`>=5%`）深扫，按双轨阈值（全局 `>=max(2%,noise)` 或阶段 `>=10%`）合并输出 `optimization_analysis.{md,json}`；Round 2/3 先采 `prof/round_<k>/` 对比迁移热点。
 5. **P5 两阶段优化执行（P4 确定点，P5 做实验，P4 复核）** → 委派 `npu-op-optimize`：
    - **P5a 并行筛选**：先跑 `plan_experts.py` 与 Layer 0 Warm-start，再按 Wave 1（单卡并行）/ Wave 2（多卡独占）由 `manage_worktree_lease.py` 托管 4-Expert 隔离单变量实验（同卡 AB/BA、冻结基线、`check_cards.py`）；

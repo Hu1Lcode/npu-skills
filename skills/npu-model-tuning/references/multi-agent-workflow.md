@@ -1,4 +1,4 @@
-# 多 Agent 协作架构（总控串行 + P5a 4-Expert 并行 + P4 独立裁判）
+# 多 Agent 协作架构（总控串行 + P4 4-Expert 侦察 + P5a 并行筛选 + P4 独立裁判）
 
 本技能采用 **「主 Agent 单线程编排 + P4 4-Expert 并发只读侦察 + P5a 4-Expert 无损并行筛选 + P4 独立裁判（含高潜耦合派生） + P5b Layer 0→4 严格串行叠加 + 最多 3 轮自动重采闭环」** 架构。
 
@@ -13,7 +13,7 @@
 
 | 角色 | 执行形态 | 负责阶段 | 核心职责 | 严禁动作 | 主要产出 |
 |---|---|---|---|---|---|
-| **主 Agent（SOP 总控 / 架构师）** | 单 Agent 严格串行 | R0–R2、P0–P4 立项、P5 前置路由、P5b、P7/P7.5、P8/R5 | 统一输入门禁与经验召回；冻结只读锚点（SHA-256）；委派 P1–P4 子 Skill；运行 `plan_experts.py` 生成 Wave 1/2 租约并冻结 Layer 0；按 **Layer 0 → 1 → 2 → 3 → 4** 串行叠加 `accept` 项；验收 P7/P7.5；运行 `finalize_deliverables.py --prune` 收口并做 R5 经验回收 | 不越权绕过 P3/P6 硬门禁；不在 P5b 混入未复核补丁；不篡改冻结锚点 | `agent/state.json`、`artifacts/expert_plan.json`、`optimization_ledger.md`、`final_report.html`、`patches/` |
+| **主 Agent（SOP 总控 / 架构师）** | 单 Agent 严格串行 | R0–R2、P0–P3、P4 合并立项、P5 前置路由、P5b、P7/P7.5、P8/R5 | 统一输入门禁与经验召回；冻结只读锚点（SHA-256）；委派 P1–P4 子 Skill；运行 `plan_experts.py` 生成 Wave 1/2 租约并冻结 Layer 0；按 **Layer 0 → 1 → 2 → 3 → 4** 串行叠加 `accept` 项；验收 P7/P7.5；运行 `finalize_deliverables.py --prune` 收口并做 R5 经验回收 | 不越权绕过 P3/P6 硬门禁；不在 P5b 混入未复核补丁；不篡改冻结锚点 | `agent/state.json`、`artifacts/expert_plan.json`、`optimization_ledger.md`、`final_report.html`、`patches/` |
 | **P4 4-Expert 只读侦察子 Agent** | **多 Agent 只读并发**（CPU 无卡并行） | P4 优化点深扫（Round 1–3） | 由 `plan_p4_scouts.py plan` 分配组件矩阵（覆盖全部 `>=5%` 组件），分域深挖无损优化点，经 `merge` 校验双轨阈值与覆盖率 | 只读源码与 Profile，不改代码不上卡；严禁遗漏 `>=5%` 次级组件 | `artifacts/p4_scouts/scout_<role>.json` |
 | **P5a 4-Expert 无损专家子 Agent** | **多 Agent 并行**（Wave 1 真并行 / Wave 2 多卡独占） | P5a 单点筛选 + P6 单点红线 | 按 `artifacts/expert_plan.json` 切片，执行**全部无损可开关改动**（不限 env/简单融合），独占卡+隔离 worktree+AB/BA 配对测速（抖动 `≤ 5%`）与 P6 红线检查 | 严禁执行有损方案（量化/DiT Cache/剪枝）、改分布式拓扑或自定义 C++ 算子；严禁跨层改动 | `experiment_reports/<item_id>.md`、`artifacts/experiment_reports.json`（含 `expert_role`、`edit_layer`、`p6_gate`） |
 | **P4 独立裁判 Agent** | **独立 Agent（与 P5a 解耦）** | P4 实验复核（`experiment_review`） | 先跑 `sop_state.py verify-frozen` 校验锚点未漂移，再调用 `npu-optimization-analysis/scripts/review_experiment_reports.py`，对照预期收益、AB/BA 95% 置信区间、`baseline_noise_floor_pct` 与 `p6_gate` 做出裁决 | 严禁由 P5a 实施子 Agent 自审自批；严禁放行 `p6_gate.passed=false` 的项 | `experiment_review.md`、`artifacts/experiment_review.json` |
@@ -26,11 +26,12 @@
 flowchart TD
     U[用户目标 / 约束] --> M0["主 Agent（单）: R0-R2 入口 + P0 建档/冻结锚点"]
     M0 --> M1["主 Agent（单）: P1 调用链 -> P2 无打点基线(抖动<=5%) + prof/baseline"]
-    M1 --> M2["主 Agent（单）: P3 硬件校准 + Roofline v2.0 三层下界 -> P4 立项排序"]
-    M2 --> PLAN["主 Agent（单）: plan_experts.py (默认无损拦截 + 动态裁剪 + 冲突组 + Wave 1/2)"]
+    M1 --> P3["主 Agent（单）: P3 硬件校准 + Roofline v2.0 三层下界"]
+    P3 --> SCOUT["P4 4-Expert 并发只读侦察: route_task(--stage P4) + plan_p4_scouts.py plan/merge"]
+    SCOUT --> PLAN["主 Agent（单）: plan_experts.py (默认无损拦截 + 冲突组 + Wave 1/2)"]
     PLAN --> W0["主 Agent（单）: Layer 0 Warm-start 环境变量组（冻结 P5a 起点）"]
 
-    subgraph P5A["P5a · 多 Agent 并行筛选（manage_worktree_lease.py 硬隔离）"]
+    subgraph P5A["P5a · 4-Expert 无损并行筛选（manage_worktree_lease.py 硬隔离）"]
         W1["Wave 1 (parallel_single_card): cpu_host(L1) / npu_compute(L2) / memory_graph(L4 单卡)"]
         W2["Wave 2 (exclusive_multi_card): comm_parallel(L3) / memory_graph(L4 多卡)"]
         W1 --> W2
@@ -39,10 +40,10 @@ flowchart TD
     W0 --> W1
     P5A -- "experiment_reports/<id>.md + JSON + p6_gate" --> JUDGE["P4 独立裁判 Agent: verify-frozen + review_experiment_reports.py"]
     JUDGE -- "retry" --> P5A
-    JUDGE -- "replan" --> M2
+    JUDGE -- "compound_replan" --> SCOUT
     JUDGE -- "仅 accept 项" --> P5B["主 Agent（单）: P5b 按 Layer 0->1->2->3->4 严格串行叠加"]
-    P5B --> LOOP{"sop_state.py next-round"}
-    LOOP -- "continue" --> M2
+    P5B --> LOOP{"sop_state.py next-round (<=3轮)"}
+    LOOP -- "continue: 采 prof/round_<k>/" --> SCOUT
     LOOP -- "stop / 达标" --> P7["主 Agent（单）: P7/P7.5 全栈精度 + Shape 泛化 + prof/final 对比"]
     P7 --> P8["主 Agent（单）: R5 经验回收 -> finalize_deliverables.py --prune"]
 ```

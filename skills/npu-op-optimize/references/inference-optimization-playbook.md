@@ -17,7 +17,7 @@ cosmos 类 World Model 的推理链路通常也是 `text/condition encoder → w
 4. 显存与 VAE decode
 5. 多卡并行（中/高侵入，列清单）
 6. 计算削减（高级，中/高侵入）
-7. 图模式与调度（中侵入，列清单）
+7. 图模式与调度（Layer 4 `memory_graph`，带开关在 P5a 实测）
 8. 统一评测协议（所有优化点共用）
 9. 候选看板与状态机（探索式优化时使用）
 10. 常见症状 → 候选方向速查
@@ -213,7 +213,7 @@ rainfusion_config = {
 - MoE / 双专家（high-noise + low-noise）模型要分别量化两个子模型；
 - 量化后 dtype 与算子路径都变，**必须重新 profiling**，并逐模块验证精度与回退清单。
 
-## 7. 图模式与调度（中侵入，列清单）
+## 7. 图模式与调度（Layer 4 `memory_graph`，带开关在 P5a 实测）
 
 - 后端：`torchair` / `npugraph_ex`（按模型与 CANN 版本选型）；
 - 图模式适合**固定 shape 的 denoise 循环 / decode**；prefill 或动态 shape 段通常不开；

@@ -213,7 +213,7 @@ P5 只产出实验报告，不做采纳裁决。P4 `npu-optimization-analysis`�
 - `PYTORCH_ALLOC_CONF` 与 `PYTORCH_NPU_ALLOC_CONF` 互斥（同义，不能同设）。
 - 融合算子与 dtype/精度要求冲突（如 `npu_rms_norm` 只接受 fp16/bf16 输入，与 fp32 精度要求冲突）。
 - 两个优化互相抵消（一个改善通信、一个破坏重叠）。
-- 需要改模型代码的侵入性方案（P5b 清单中的项）。
+- 有损方案、改变分布式启动拓扑或自定义 C++/AscendC 编译算子（`invasive_candidates.md` 中的待决策项）。
 
 处理：在台账标 `[!] 待决策`，汇总成决策清单给用户（列：冲突点、各方案收益/代价、建议），等用户选择后再动。
 

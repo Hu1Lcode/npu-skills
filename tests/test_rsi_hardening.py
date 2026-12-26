@@ -384,6 +384,9 @@ def test_no_legacy_architecture_remnants():
         ("legacy_jitter_gt_10", re.compile(r"抖动\s*[>≤<=]+\s*10%")),
         ("legacy_only_env_fusion_1", re.compile(r"只自动做\*{0,2}环境变量与融合算子")),
         ("legacy_only_env_fusion_2", re.compile(r"只自动实施\*{0,2}无侵入\*{0,2}项——环境变量")),
+        ("legacy_p5b_decision_list", re.compile(r"(?:列|归入|进入)\s*P5b\s*(?:决策)?清单|P5b\s*(?:决策)?清单")),
+        ("legacy_only_env_fusion_ctx", re.compile(r"只允许无侵入（环境变量/融合算子）")),
+        ("legacy_graph_list_only", re.compile(r"图模式与调度（中侵入，列清单）")),
     ]
     targets = [ROOT / "README.md"]
     for sub in ("skills", "docs"):
@@ -398,3 +401,15 @@ def test_no_legacy_architecture_remnants():
             if m:
                 hits.append(f"{label} in {p.relative_to(ROOT)}: {m.group(0)!r}")
     assert hits == [], "发现残留老版本设计描述:\n" + "\n".join(hits)
+
+
+def test_rainfusion_lossy_parity_and_state_schema_fields():
+    pe = (ROOT / "skills" / "npu-op-optimize" / "scripts" / "plan_experts.py").read_text(encoding="utf-8").lower()
+    ps = (ROOT / "skills" / "npu-optimization-analysis" / "scripts" / "plan_p4_scouts.py").read_text(encoding="utf-8").lower()
+    assert "rainfusion" in pe and "rainfusion" in ps
+
+    schema = json.loads((ROOT / "skills" / "npu-model-tuning" / "assets" / "state.schema.json").read_text(encoding="utf-8"))
+    assert "execution_profile" in schema["properties"]
+    it_props = schema["properties"]["iteration"]["properties"]
+    assert {"round", "max_rounds", "converged", "stop_reason", "required_profile_dir"} <= set(it_props)
+    assert it_props["round"]["maximum"] == 3 and it_props["max_rounds"]["maximum"] == 3

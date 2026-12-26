@@ -81,7 +81,7 @@
 - 融合算子通常能减少下发/访存并带来正收益，但收益大小由热点占比决定；可能因 fp16/bf16 输入、累加顺序或近似激活产生舍入误差。训练中以固定 batch 前向输出 `cosine ≥ 0.999` 为主判据，loss / gradient norm 辅助监控；不通过先尝试精度保持变体或只替换非敏感层，仍不通过就回滚。
 - Attention 训练优先 `npu_fusion_attention`（按 dtype/layout/mask 选 v2/v3）；推理后端不直接套到训练。
 - 通算融合：`npu_all_gather_base_mm`、`npu_mm_all_reduce_base`、`npu_mm_reduce_scatter_base`，需确认并行策略与 shape 匹配。
-- 融合算子替换属于无侵入自动项；需要改模型结构/接口的归入 P5b。
+- 融合算子与带开关无损改写由 P5a 4-Expert 自动实测；涉及有损或改分布式启动拓扑/自定义 C++ 算子的列入 `invasive_candidates.md`。
 
 ## 7. 通信与重叠
 
@@ -92,7 +92,7 @@
 
 ## 8. 图模式、量化与缓存
 
-- 图模式（torchair / npugraph_ex / torch.compile）可减少下发开销，但会改变执行图；放在并行、dtype、layout 稳定之后，作为侵入性候选列清单。
+- 图模式（ACLGraph / `npugraph_ex` / `torch.compile`）固定在 Layer 4 `memory_graph`，待 Layer 1–3 稳定后带开关在 P5a 自动实测。
 - 量化（W8A8 等）会改变 dtype 与 kernel 路径；先做精度评估，再测性能；训练量化要与优化器/梯度 scale 一起验证。
 - 算子编译缓存（`ASCEND_OPP_CACHE`）用于减少首次编译，不改变稳态 step time；不要把它当成性能优化点上报。
 

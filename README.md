@@ -26,7 +26,8 @@ flowchart LR
     PLAN --> P5A["P5a 4-Expert 无损多 Agent<br/>Wave 1 单卡并行 / Wave 2 多卡独占"]
     P5A --> P4R["P4 独立裁判 Agent<br/>accept / retry / rollback / replan / inconclusive"]
     P4R -->|仅 accept 项| P5B["P5b 单 Agent 严格串行叠加<br/>Layer 0->1->2->3->4"]
-    P5B --> P7["npu-precision-compare + P7.5<br/>分级精度 / Shape 泛化 / prof/final"]
+    P5B -->|"next-round (<=3轮)<br/>prof/round_<k>"| P4
+    P5B -->|收敛/达标| P7["npu-precision-compare + P7.5<br/>分级精度 / Shape 泛化 / prof/final"]
     P7 --> P8["P8 收口 + R5 经验回收<br/>final_report.html + 阶段 MD + prune"]
     R3 -->|单个子任务| SUB["对应子 Skill"]
     P8 --> END["终局交付"]
@@ -41,10 +42,10 @@ flowchart LR
 |---|---|---|
 | **R0** 任务识别 | 判定 `task`、`mode`、`out_dir` 与目标 Skill；不明确先问用户 | `agent/route.json` |
 | **R1** 输入门禁 | 按 task 运行 `check_task_inputs.py` 检查 L1–L4；缺失则阻断询问 | `agent/input_check.json`、`agent/input_request.md` |
-| **R2** 经验召回 | 运行 `route_task.py` 按硬 Scoping（`soc/cann/torch_npu/mode`）召回经验 | `agent/experience_recall.json`、`agent/route.json` |
+| **R2** 经验召回 | 三段式递进召回（R2 均衡冷启动 → P0 硬作用域刷新 → P4 症状+4-Expert 配额） | `agent/experience_recall.json`、`agent/route.json` |
 | **R3** Skill 执行 | `end_to_end` → P0–P8（支持 `--profile lite`）；其他 task → 对应子 Skill | 各阶段标准产物 |
 | **R4** 结果总结 | 汇总门禁状态、关键指标、成本账本与经验使用情况 | `agent/result_summary.md` + `final_report.html` |
-| **R5** 经验回收 | 运行 `harvest_experience.py` 沉淀正/反模式经验；无则记录 `no_update` | `agent/experience_candidates.json`、`agent/experience_harvest.json` |
+| **R5** 经验回收 | `harvest_experience.py --draft` + 召回闭环回写；写本地 Skill 库并 `experience.py promote` 回合 Git 仓（78 条 3×14 经验） | `agent/experience_candidates.json`、`agent/experience_harvest.json` |
 
 ---
 
@@ -97,7 +98,7 @@ npu-skills/
 │   ├── artifact-contracts.md              # 阶段产物契约与终局 HTML/MD 保留白名单
 │   ├── quality-baseline.md                # SkillEvaluator 质量基线
 │   └── task-input-contract.md             # L1–L4 统一任务输入契约
-├── tests/                                 # 214+ 自动化回归与架构一致性测试
+├── tests/                                 # 232+ 自动化回归与架构一致性测试
 └── skills/
     ├── npu-model-tuning/                  # [SOP 总控]
     │   ├── SKILL.md

@@ -76,7 +76,7 @@ upper = hotspot_share_pct × elimination_high
 - **P5 `npu-op-optimize`**：完全按 `items[]` 逐项做多 Agent 实验；P5a 每个优化点一个独立 Agent、一个变量、一张独占空闲卡，从同一冻结基线出发，产出 `standalone_gain`；单点完成后立即做 P6 安全红线，再写独立实验小报告（`experiment_reports/<id>.md` + `artifacts/experiment_reports.json`，含性能、精度、抖动、`p6_gate`、结论、是否达到预期），不自行把“未验证”写成“固化收益”。只有 P4 `accept` 的项才进入 P5b 串行叠加；每叠加一步复测 P2 + P6，记录 `stacked_gain`。
 - **P4 复核**：P5 返回实验报告后，P4 对照 `expected_gain_pct` / `confidence` / `measurement_plan` 与 `p6_gate` 判断是否符合预期，给出 `accept` / `retry` / `rollback` / `replan` 结论，写 `experiment_review.md` / `artifacts/experiment_review.json`，必要时修正优化点清单；`accept` 只放行到 P5b 叠加，不等于最终固化。
 
-P5 执行时只允许从 `items[]` 选择候选；`do_not_pursue[]` 不得执行。环境变量组、融合算子替换仍按 `npu-op-optimize` 的单变量/成组测量规则执行；代码逻辑类候选若属于侵入性改动，先进入 P5b 决策清单，不自动实施。
+P5 执行时只允许从 `items[]` 选择候选；`do_not_pursue[]` 不得执行。4-Expert 域内全部无损可开关项均在 P5a 自动实测；仅**有损方案**、**改变分布式启动拓扑/`world_size`** 与**自定义 C++/AscendC 编译算子**写入 `invasive_candidates.md` 交用户决策。
 
 ## 5. `do_not_pursue` 的典型场景
 

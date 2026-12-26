@@ -64,6 +64,7 @@
     "branch": {"type": "string"},
     "baseline_commit": {"type": "string"},
     "out_dir": {"type": "string"},
+    "execution_profile": {"enum": ["full", "lite"]},
     "phase": {
       "enum": ["P0", "P1", "P2", "P3", "P4", "P5", "P6", "P7", "P7.5", "P8"]
     },
@@ -101,11 +102,14 @@
     "iteration": {
       "type": "object",
       "properties": {
-        "round": {"type": "integer"},
-        "max_rounds": {"type": "integer"},
+        "round": {"type": "integer", "minimum": 1, "maximum": 3},
+        "max_rounds": {"type": "integer", "minimum": 1, "maximum": 3},
         "stagnation_rounds": {"type": "integer"},
         "max_stagnation_rounds": {"type": "integer"},
-        "rounds_history": {"type": "array"}
+        "rounds_history": {"type": "array"},
+        "converged": {"type": ["boolean", "null"]},
+        "stop_reason": {"type": ["string", "null"]},
+        "required_profile_dir": {"type": ["string", "null"]}
       }
     }
   }
