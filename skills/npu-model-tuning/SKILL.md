@@ -58,10 +58,10 @@ metadata:
 |---|---|---|---|
 | **R0** | 任务识别 | 读取用户输入，判定 `task`（七个合法值之一）、`mode`、`out_dir` 与目标 Skill；任务不明确时先问用户，禁止替用户选择 | `<out_dir>/agent/route.json`（与 R2 一并落盘） |
 | **R1** | 输入门禁 | 按 `task` 运行 `scripts/check_task_inputs.py` 检查 L1–L4；`status=blocked` 时按 `<out_dir>/agent/input_request.md` 向用户询问准确值，禁止猜测 | `agent/input_check.json`、`agent/input_request.md` |
-| **R2** | 经验召回（强前置） | **在调用任何 Skill 之前**运行 `scripts/route_task.py --task <task> --out-dir <out_dir>`；按 task 映射检索 `code` / `device` / `optimization` 类经验，写入 `experience_recall.json`；无命中写空数组 `[]`，不得跳过 | `agent/experience_recall.json`、`agent/route.json` |
+| **R2** | 经验召回（强前置） | 调任何 Skill 前跑 `scripts/route_task.py --task <task> --out-dir <out_dir>`；P0/P4 按 `--stage P0/P4` 递进刷新硬作用域与 4-Expert 症状配额 | `agent/experience_recall.json`、`agent/route.json` |
 | **R3** | Skill 执行 | `end_to_end` → 本 SOP P0–P8；其他 task → 对应子 Skill。执行方必须读取 `experience_recall.json`，把命中项作为候选假设并记录采用/不采用原因 | 各任务标准产物 |
 | **R4** | 结果总结 | 汇总关键指标、经验使用情况、输出件路径与限制；向用户给出最终输出件 | `<out_dir>/agent/result_summary.md` + 任务主交付物 |
-| **R5** | 经验回收（收尾必做） | 先读 `agent/experience_recall.json` 逐条回写本次采用结果，再复盘是否有新经验：有效优化、设备/驱动坑、调用链与框架读码结论。有则写入 `agent/experience_candidates.json`（旧经验用 `update_id` + success / failed / inconclusive）并运行 `scripts/harvest_experience.py --out-dir <out_dir>` 去重沉淀；无则写 `[]` 并同样运行，记录 `no_update`，**不得跳过**。最后补齐 `result_summary.md` 第 6 节 | `agent/experience_candidates.json`、`agent/experience_harvest.json` |
+| **R5** | 经验回收（收尾必做） | 跑 `harvest_experience.py --draft` 生成召回回写桩与草稿，逐条回写 `update_id`（`success/failed/inconclusive/not_applicable`），新经验**写入本地 Skill 经验库**（禁留远端临时目录）并经 `experience.py promote` 回合 Git 仓；无候选写 `[]` 仍必跑 | `agent/experience_candidates.json`、`agent/experience_harvest.json` |
 
 ### R0 任务路由表
 

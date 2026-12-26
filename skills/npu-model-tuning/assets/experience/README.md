@@ -38,6 +38,14 @@
 - `observed`：实践中观察到，待当前环境成对复测；
 - `hypothesis`：先验假设，不得直接写入报告结论。
 
+## 三段式递进召回与 R5 闭环沉淀
+
+1. **R2 冷启动粗召回**：按 `task` 均衡召回 `code` / `device` / 4-Expert `optimization` 经验（避免全局 Top-10 饿死专家）。
+2. **P0 硬作用域刷新**：`env_check.py` 与 `model_info.json` 落盘后运行 `route_task.py --stage P0 --out-dir <out_dir>`，带真实 `soc_version` / `cann_version` / `torch_npu_version` / `mode` + `--lossless-only` 过滤。
+3. **P4 症状驱动 + 专家配额召回**：`profiling_analysis.md` / `slo_feasibility.json` 产出后运行 `route_task.py --stage P4 --out-dir <out_dir> --world-size <N>`，自动抽取 `op_families` 与 Ascend 报错词反查 `error_patterns`、每专家独立配额与 `anti_pattern`。
+4. **R5 草稿与闭环回写**：收尾先跑 `harvest_experience.py --out-dir <out_dir> --draft` 生成 `experience_candidates.draft.json`（含召回 `update_id` 回写桩、正向与反模式草稿）；`anti_pattern` 必填 `failure_boundary`；`source_run` 自动脱敏；R5 门禁检查 `recall_feedback.unaccounted_ids`。
+5. **本地 Skill 库写入 + 回合 Git 仓库**：新经验**严禁滞留在远程开发机临时目录**，统一先写入本地 Skill 经验库，再通过 `experience.py promote --from <local_skill_store> --to <repo_store>` 校验脱敏后回合 Git 仓库。
+
 ## 常用检索与维护命令
 
 ```bash
@@ -50,6 +58,10 @@ python scripts/experience.py search --sub-category profiler_and_roofline --soc-v
 # R2 强制召回与 R5 回收（所有任务必做）
 python <skills_root>/npu-model-tuning/scripts/route_task.py --task op_optimize --out-dir <out_dir> --query "sync nonzero"
 python <skills_root>/npu-model-tuning/scripts/harvest_experience.py --out-dir <out_dir>
+
+# R5 草稿生成与回合 Git 仓库
+python scripts/harvest_experience.py --out-dir <out_dir> --draft
+python scripts/experience.py promote --from <local_skill_store> --to <repo_store> --dry-run
 
 # 统计全库分类分布
 python scripts/experience.py stats

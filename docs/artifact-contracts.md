@@ -204,7 +204,7 @@
 
 ### `agent/route.json`
 - 由 `route_task.py` 生成，记录 R0 任务路由与 R2 经验召回结果；必备字段：`schema_version`、`status`（`ready` / `blocked`）、`task`、`mode`、`out_dir`、`target_skill`、`planned_skills`、`input_check`、`experience_recall`、`next_action`、`generated_at`。
-- `experience_recall` 至少含 `status`（`matched` / `no_match` / `reused` / `blocked`）、`count`、`categories`、`path`。
+- `experience_recall` 至少含 `status`（`matched` / `no_match` / `reused` / `refreshed_p0` / `refreshed_p4` / `refreshed_p5` / `blocked`）、`recall_stage`、`lossless_only`、`by_expert_counts`、`symptoms_extracted`、`count`、`categories`、`path`。
 - P0 产物校验（`validate_artifacts.py --stage P0`）要求该文件存在且 `status=ready`。
 
 ### `agent/experience_recall.json`
@@ -230,7 +230,8 @@
 
 ### `agent/experience_harvest.json`
 - R5 输出：由 `harvest_experience.py` 生成，记录 `status`（`updated` / `partial` / `no_update`）、`candidates_reviewed`、`added`、`updated`、`skipped`、`store` 与 `generated_at`。
-- `rejected`（全部候选被拒）不是合法终态：必须按提示改用 `update_id` 或补齐证据后重跑。
+- 含 `recall_feedback`（`recalled_count`、`accounted_ids`、`unaccounted_ids`、`not_applicable_ids`）闭环核对 R2/P4 召回项；`harvest_experience.py --draft` 可自动生成 `experience_candidates.draft.json` 草稿；`rejected`（全部候选被拒）不是合法终态。
+- 持久化约定：新经验写入本地 Skill 经验库（禁滞留远端临时目录），并通过 `experience.py promote --from <local_store> --to <repo_store>` 校验脱敏后回合 Git 仓库。
 - `validate_artifacts.py --stage R5` 会强制校验本文件与 `experience_candidates.json`、`result_summary.md`。
 
 ## 4. 每阶段可读 Markdown 交付清单

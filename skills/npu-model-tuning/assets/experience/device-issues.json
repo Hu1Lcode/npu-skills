@@ -1441,5 +1441,147 @@
     "expert_role": null,
     "edit_layer": null,
     "precision_impact": "n/a"
+  },
+  {
+    "id": "dev-20261223-ecd2b6",
+    "category": "device",
+    "sub_category": "distributed_runtime",
+    "sop_phases": [
+      "P0",
+      "P2",
+      "P5a"
+    ],
+    "expert_role": null,
+    "edit_layer": null,
+    "precision_impact": "n/a",
+    "polarity": "positive",
+    "title": "容器 host 网络下 HCCL 误选 down 状态网桥 br-* 导致 hcclGetRootInfo 错误码 19",
+    "symptom": "vllm serve --omni 启动正常，但首个请求在 _broadcast_rank0_exception 触发 hcclGetRootInfo ret[19] (host NIC link is down)",
+    "action": "在启动脚本显式设置 export HCCL_IF_IP=127.0.0.1 与 export HCCL_SOCKET_IFNAME=lo（单机多卡容器 host 网络场景）",
+    "evidence": {
+      "source": "run:minimax-h3-20261223_v2",
+      "result": "显式绑定 lo 后彻底消除 ret[19]，8 卡推理正常返回 HTTP 200"
+    },
+    "confidence": "verified",
+    "tags": [
+      "hccl",
+      "host-network",
+      "minimax-h3",
+      "err19",
+      "distributed"
+    ],
+    "error_patterns": [
+      "hcclGetRootInfo",
+      "ret[19]",
+      "host NIC link is down"
+    ],
+    "applies_to": {
+      "model_types": [
+        "any"
+      ],
+      "frameworks": [
+        "vllm-omni",
+        "torch_npu"
+      ],
+      "hardware": [
+        "Ascend910_9362"
+      ],
+      "software": {
+        "cann": "9.3.0",
+        "torch_npu": "2.10.0.post7"
+      },
+      "soc_versions": [
+        "Ascend910"
+      ],
+      "cann_versions": [
+        "9.3"
+      ],
+      "modes": [
+        "inference",
+        "training"
+      ]
+    },
+    "caveats": [
+      "仅适用于单机多卡 host 网络容器；多机跨节点通信须改为真实 RoCE/HCCS 物理网卡名"
+    ],
+    "source_run": "run:minimax-h3-20261223_v2",
+    "created_at": "2026-12-23",
+    "last_verified": "2026-12-23",
+    "usage": {
+      "applied": 1,
+      "success": 1,
+      "failed": 0
+    }
+  },
+  {
+    "id": "dev-20261223-fa161e",
+    "category": "device",
+    "sub_category": "card_and_baseline",
+    "sop_phases": [
+      "P2",
+      "P4"
+    ],
+    "expert_role": null,
+    "edit_layer": null,
+    "precision_impact": "n/a",
+    "polarity": "positive",
+    "title": "音视频 DiT 模型须区分冷启动 AudioVAE 编译 (~57s) 与稳态真实瓶颈",
+    "symptom": "冷启动首个请求中 audio_vae.decode_latent 高达 57.42s，极易误判为稳态头号瓶颈",
+    "action": "严格执行至少 1 次完整 warmup + 3 轮无打点基线后再采 profiling；稳态 AudioVAE 仅 1.04s，应聚焦 DiT/VideoVAE/DLO/Host 同步真实瓶颈",
+    "evidence": {
+      "source": "run:minimax-h3-20261223_v2",
+      "cold_audio_vae_s": 57.42,
+      "steady_audio_vae_s": 1.04,
+      "unprobed_10step_mean_ms": 35242.1,
+      "jitter_pct": 0.895
+    },
+    "confidence": "verified",
+    "tags": [
+      "minimax-h3",
+      "cold-start",
+      "audiovae",
+      "warmup",
+      "baseline",
+      "dit"
+    ],
+    "error_patterns": [
+      "decode_latent",
+      "cold start"
+    ],
+    "applies_to": {
+      "model_types": [
+        "DiT",
+        "AudioVAE",
+        "world-model"
+      ],
+      "frameworks": [
+        "vllm-omni",
+        "torch_npu"
+      ],
+      "hardware": [
+        "Ascend910_9362"
+      ],
+      "software": {
+        "cann": "9.3.0",
+        "torch_npu": "2.10.0.post7"
+      },
+      "soc_versions": [
+        "Ascend910"
+      ],
+      "modes": [
+        "inference"
+      ]
+    },
+    "caveats": [
+      "冷启动编译耗时应单独记录为启动时延，不得混入稳态 E2E 均值与抖动计算"
+    ],
+    "source_run": "run:minimax-h3-20261223_v2",
+    "created_at": "2026-12-23",
+    "last_verified": "2026-12-23",
+    "usage": {
+      "applied": 1,
+      "success": 1,
+      "failed": 0
+    }
   }
 ]

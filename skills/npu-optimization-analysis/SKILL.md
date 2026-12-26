@@ -82,8 +82,8 @@ python <skills_root>/npu-model-tuning/scripts/check_task_inputs.py \
 
 按需阅读：`references/analysis-method.md`（Roofline v2.0 三层下界公式、SLO 判定、收益区间估算）、`references/optimization-points.md`（双源证据模型、类别、收益与排序）、`references/code-optimization-playbook.md`（按阶段的代码逻辑审查清单）。
 
-0. **Recall prior experience（Step 0 · 经验召回，强制）**：在任何分析动作之前运行
-   `python <skills_root>/npu-model-tuning/scripts/route_task.py --task optimization_analysis --out-dir <out_dir> --query "<模型/阶段/SLO/优化点>"`。
+0. **Recall prior experience（Step 0 · P4 症状+专家配额召回，强制）**：在任何分析动作之前运行
+   `python <skills_root>/npu-model-tuning/scripts/route_task.py --task optimization_analysis --stage P4 --out-dir <out_dir> --world-size <N> --query "<模型/阶段/SLO/优化点>"`。
    该脚本读取 `agent/input_check.json`，按 task 映射召回 `optimization` 与 `device` 经验，写入 `<out_dir>/agent/experience_recall.json` 与 `agent/route.json`；上游已有召回结果时复用（`--force-recall` 可刷新）。无命中写 `[]` 并标记 `no_match`，不得跳过。经验只作候选假设，必须与当前 profiling/阶段证据交叉验证。
 1. **校验上游产物**：读取 `<out_dir>/baseline.json`、`<out_dir>/prof/baseline/`、`<out_dir>/pipeline_breakdown.md` 与 `<out_dir>/profiling_analysis.md`。若 `baseline.valid != true`，停止并回到 P2 重测；若 `prof/baseline/` 缺失，停止并说明不能在 P4 重新采集替代 P2 快照（P4 默认只分析 P2 快照，补充采集必须经用户确认并记录原因）。
 2. **SLO 可行性分析（`analysis_scope` 包含 `slo` 时）**：

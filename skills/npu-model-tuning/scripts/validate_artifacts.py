@@ -551,6 +551,23 @@ def check_stage(out_dir, stage, errors, warnings, repo=None):
                 errors.append("experience_harvest.json 标记 no_update 但 candidates_reviewed > 0")
             if harvest.get("skipped"):
                 warnings.append(f"experience_harvest.json 有 {len(harvest['skipped'])} 条候选被跳过，请复核")
+            recall_file = os.path.join(out_dir, "agent", "experience_recall.json")
+            if os.path.isfile(recall_file):
+                try:
+                    recall_items = json.load(open(recall_file, "r", encoding="utf-8"))
+                except (OSError, json.JSONDecodeError):
+                    recall_items = []
+                if isinstance(recall_items, list) and recall_items:
+                    rf = harvest.get("recall_feedback")
+                    if not isinstance(rf, dict):
+                        warnings.append(
+                            "R5 经验回收缺少 recall_feedback：请对 experience_recall.json 中召回的经验逐条回写 update_id"
+                        )
+                    elif rf.get("unaccounted_ids"):
+                        warnings.append(
+                            f"R5 经验回收未闭环全部召回项（unaccounted_ids={rf['unaccounted_ids']}）；"
+                            "请补写 update_id（result=success/failed/inconclusive/not_applicable）"
+                        )
         return
     if stage == "P0":
         for relative in ("agent/plan.md", "agent/state.json", "agent/route.json",

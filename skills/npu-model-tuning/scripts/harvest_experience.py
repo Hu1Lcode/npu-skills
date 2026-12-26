@@ -78,10 +78,32 @@ def as_list(value):
 def build_entry(candidate):
     category = exp.canonical_category(candidate.get("category"))
     today = date.today().isoformat()
-    applies = candidate.get("applies_to") or {}
-    if not isinstance(applies, dict):
-        applies = {}
+    applies = dict(candidate.get("applies_to") or {}) if isinstance(candidate.get("applies_to"), dict) else {}
+    # 自动兼容顶层平铺的 scope 字段
+    for key in ("model_types", "frameworks", "hardware", "soc_versions", "cann_versions", "torch_npu_versions", "modes"):
+        if key not in applies and candidate.get(key) is not None:
+            applies[key] = candidate.get(key)
+    if "software" not in applies and candidate.get("software") is not None:
+        applies["software"] = candidate.get("software")
     software = applies.get("software")
+    if isinstance(software, str) and software.strip():
+        software = {"summary": software.strip()}
+
+    polarity = candidate.get("polarity")
+    if not polarity:
+        polarity = "anti_pattern" if candidate.get("kind") == "anti_pattern" else "positive"
+
+    applies_norm = {
+        "model_types": as_list(applies.get("model_types")) or ["any"],
+        "frameworks": as_list(applies.get("frameworks")) or ["any"],
+        "hardware": as_list(applies.get("hardware")),
+        "software": software if isinstance(software, dict) else {},
+    }
+    for opt_key in ("soc_versions", "cann_versions", "torch_npu_versions", "modes"):
+        vals = as_list(applies.get(opt_key))
+        if vals:
+            applies_norm[opt_key] = vals
+
     entry = {
         "id": f"{PREFIXES[category]}-{today.replace('-', '')}-{uuid.uuid4().hex[:6]}",
         "category": category,
@@ -91,14 +113,10 @@ def build_entry(candidate):
         "evidence": candidate.get("evidence") or {},
         "confidence": candidate.get("confidence", "observed"),
         "tags": as_list(candidate.get("tags")),
-        "applies_to": {
-            "model_types": as_list(applies.get("model_types")) or ["any"],
-            "frameworks": as_list(applies.get("frameworks")) or ["any"],
-            "hardware": as_list(applies.get("hardware")),
-            "software": software if isinstance(software, dict) else {},
-        },
+        "polarity": polarity,
+        "applies_to": applies_norm,
         "caveats": as_list(candidate.get("caveats")),
-        "source_run": str(candidate.get("source_run") or ""),
+        "source_run": exp.sanitize_source_run(candidate.get("source_run") or ""),
         "created_at": today,
         "last_verified": today,
         "usage": {"applied": 0, "success": 0, "failed": 0},
@@ -106,7 +124,16 @@ def build_entry(candidate):
     error_patterns = as_list(candidate.get("error_patterns"))
     if error_patterns:
         entry["error_patterns"] = error_patterns
-    return entry
+    if candidate.get("failure_boundary"):
+        entry["failure_boundary"] = str(candidate["failure_boundary"]).strip()
+    if candidate.get("supersedes"):
+        entry["supersedes"] = as_list(candidate.get("supersedes"))
+    for key in ("sub_category", "expert_role", "edit_layer", "precision_impact"):
+        if candidate.get(key) is not None:
+            entry[key] = candidate.get(key)
+    if candidate.get("sop_phases") is not None:
+        entry["sop_phases"] = as_list(candidate.get("sop_phases"))
+    return exp.infer_taxonomy_fields(entry)
 
 
 def validate_add_candidate(candidate, store):
@@ -119,6 +146,19 @@ def validate_add_candidate(candidate, store):
     if confidence not in exp.CONFIDENCES:
         return f"非法 confidence: {confidence!r}（允许 {list(exp.CONFIDENCES)}）"
     entry = build_entry(candidate)
+    if entry.get("polarity") not in ("positive", "anti_pattern"):
+        return f"非法 polarity: {entry.get('polarity')!r}"
+    if entry.get("polarity") == "anti_pattern" and not str(entry.get("failure_boundary") or "").strip():
+        return "anti_pattern 必须填写 failure_boundary（说明失效前提与可能反转的组合条件）"
+    text_blob = " ".join([
+        entry.get("title", ""), entry.get("symptom", ""), entry.get("action", ""),
+        json.dumps(entry.get("evidence", {}), ensure_ascii=False),
+        json.dumps(entry.get("caveats", []), ensure_ascii=False),
+    ])
+    if exp.has_secret_pattern(text_blob):
+        return "候选包含疑似密钥/token，已拒绝入库"
+    if exp.has_private_path(" ".join([entry.get("title", ""), entry.get("symptom", ""), entry.get("action", "")])):
+        return "候选正文包含私有绝对路径（/mnt/、/home/、C:\\Users\\），请脱敏后重试"
     errors = exp.verified_errors(entry)
     if errors:
         return "；".join(errors)
@@ -136,6 +176,8 @@ def apply_update(store, candidate):
     if target is None:
         raise ValueError(f"update_id 不存在: {entry_id}")
     result = candidate.get("result")
+    if result == "not_applicable":
+        return target
     if result:
         if result not in ("success", "failed", "inconclusive"):
             raise ValueError(f"非法 result: {result!r}")
@@ -148,6 +190,14 @@ def apply_update(store, candidate):
                 target["confidence"] = "observed"
         elif result == "failed":
             usage["failed"] = int(usage.get("failed", 0)) + 1
+    if candidate.get("failure_boundary"):
+        target["failure_boundary"] = str(candidate["failure_boundary"]).strip()
+    if candidate.get("supersedes"):
+        existing_sup = list(target.get("supersedes") or [])
+        for sid in as_list(candidate.get("supersedes")):
+            if sid not in existing_sup:
+                existing_sup.append(sid)
+        target["supersedes"] = existing_sup
     note = candidate.get("note")
     if note:
         target.setdefault("notes", []).append(str(note))
@@ -171,6 +221,122 @@ def apply_update(store, candidate):
     return target
 
 
+def _safe_load_json(path):
+    if not os.path.isfile(path):
+        return None
+    try:
+        with open(path, "r", encoding="utf-8") as handle:
+            return json.load(handle)
+    except (OSError, json.JSONDecodeError):
+        return None
+
+
+def generate_draft(out_dir, draft_path):
+    """从本次运行产物确定性生成 R5 经验候选草稿（含召回回写桩、正向与反模式草稿）。"""
+    run_id = f"run:{os.path.basename(out_dir.rstrip(os.sep)) or 'session'}"
+    recall = _safe_load_json(os.path.join(out_dir, "agent", "experience_recall.json")) or []
+    env_info = _safe_load_json(os.path.join(out_dir, "artifacts", "env_info.json")) or {}
+    model_info = _safe_load_json(os.path.join(out_dir, "artifacts", "model_info.json")) or {}
+    reports_obj = _safe_load_json(os.path.join(out_dir, "artifacts", "experiment_reports.json")) or {}
+    review_obj = _safe_load_json(os.path.join(out_dir, "artifacts", "experiment_review.json")) or {}
+    analysis_obj = _safe_load_json(os.path.join(out_dir, "artifacts", "optimization_analysis.json")) or {}
+
+    applies = {
+        "model_types": [model_info["model_type"]] if model_info.get("model_type") not in (None, "", "unknown") else ["any"],
+        "frameworks": [model_info["framework"]] if model_info.get("framework") not in (None, "", "unknown") else ["any"],
+        "hardware": [env_info["chip"]] if env_info.get("chip") else [],
+        "software": {},
+    }
+    if env_info.get("soc_version") or env_info.get("chip"):
+        applies["soc_versions"] = [env_info.get("soc_version") or env_info.get("chip")]
+    if env_info.get("cann_version"):
+        applies["cann_versions"] = [env_info["cann_version"]]
+    if env_info.get("torch_npu_version"):
+        applies["torch_npu_versions"] = [env_info["torch_npu_version"]]
+    mode_val = review_obj.get("mode") or reports_obj.get("mode") or analysis_obj.get("mode")
+    if mode_val in ("inference", "training"):
+        applies["modes"] = [mode_val]
+
+    draft = []
+    recall_stubs = 0
+    for rec in recall:
+        if isinstance(rec, dict) and rec.get("id"):
+            draft.append({
+                "update_id": rec["id"],
+                "category": rec.get("category", "optimization"),
+                "result": "not_applicable",
+                "note": f"TODO: 复核本次是否采用 {rec.get('title', '')}（改为 success/failed/inconclusive/not_applicable）",
+            })
+            recall_stubs += 1
+
+    reports_by_id = {
+        r.get("id"): r for r in (reports_obj.get("reports") or [])
+        if isinstance(r, dict) and r.get("id")
+    }
+    items_by_id = {
+        it.get("id"): it for it in (analysis_obj.get("items") or [])
+        if isinstance(it, dict) and it.get("id")
+    }
+    pos_cnt = 0
+    anti_cnt = 0
+    for rev in (review_obj.get("reviews") or []):
+        if not isinstance(rev, dict) or not rev.get("id"):
+            continue
+        rid = rev["id"]
+        verdict = rev.get("verdict")
+        rep = reports_by_id.get(rid) or {}
+        item = items_by_id.get(rid) or {}
+        perf = rep.get("performance") if isinstance(rep.get("performance"), dict) else {}
+        if verdict == "accept":
+            draft.append({
+                "category": "optimization",
+                "title": f"{item.get('name') or rev.get('name') or rid}（实测 {perf.get('gain_pct', '?')}%）",
+                "symptom": f"TODO: 补充触发条件（阶段 {item.get('stage', '-')} / 组件 {item.get('component', '-')}）",
+                "action": str(rep.get("change_summary") or item.get("name") or ""),
+                "confidence": "verified",
+                "polarity": "positive",
+                "expert_role": rep.get("expert_role") or item.get("expert_role"),
+                "edit_layer": rep.get("edit_layer") if rep.get("edit_layer") is not None else item.get("edit_layer"),
+                "applies_to": applies,
+                "evidence": {
+                    "source": run_id,
+                    "gain_pct": perf.get("gain_pct"),
+                    "metric": perf.get("metric"),
+                },
+                "source_run": run_id,
+            })
+            pos_cnt += 1
+        elif verdict in ("rollback", "replan"):
+            cp = rev.get("compound_replan") if isinstance(rev.get("compound_replan"), dict) else {}
+            draft.append({
+                "category": "optimization",
+                "title": f"[反模式] {item.get('name') or rev.get('name') or rid}",
+                "symptom": str(rev.get("reason") or rep.get("failure_reason") or "单变量实验退化/阻塞"),
+                "action": f"避免在未满足前置条件时单独启用；建议：{cp.get('suggested_pairing') or '先排查耦合或跳过'}",
+                "confidence": "verified" if perf.get("gain_pct") is not None else "observed",
+                "polarity": "anti_pattern",
+                "failure_boundary": cp.get("suggested_pairing") or "TODO: 明确失效前提及可能反转结果的组合条件",
+                "expert_role": rep.get("expert_role") or item.get("expert_role"),
+                "edit_layer": rep.get("edit_layer") if rep.get("edit_layer") is not None else item.get("edit_layer"),
+                "applies_to": applies,
+                "evidence": {"source": run_id, "verdict": verdict, "gain_pct": perf.get("gain_pct")},
+                "source_run": run_id,
+            })
+            anti_cnt += 1
+
+    atomic_write_json(draft_path, draft)
+    summary = {
+        "ok": True,
+        "draft_path": draft_path,
+        "total_drafts": len(draft),
+        "recall_stubs": recall_stubs,
+        "positive_drafts": pos_cnt,
+        "anti_pattern_drafts": anti_cnt,
+    }
+    print(json.dumps(summary, ensure_ascii=False, indent=2))
+    return 0
+
+
 def main():
     parser = argparse.ArgumentParser(description="统一调用流程 R5：执行后经验回收与沉淀")
     parser.add_argument("--out-dir", required=True)
@@ -178,7 +344,13 @@ def main():
                         help="候选文件；缺省 <out_dir>/agent/experience_candidates.json")
     parser.add_argument("--store", default=None,
                         help="经验库目录；缺省使用 NPU_TUNE_EXPERIENCE_DIR 或内置库")
+    parser.add_argument("--draft", action="store_true",
+                        help="从本次运行产物自动生成 experience_candidates.draft.json 草稿")
     args = parser.parse_args()
+    if args.draft:
+        out_d = os.path.abspath(args.out_dir)
+        draft_p = os.path.abspath(args.candidates or os.path.join(out_d, "agent", "experience_candidates.draft.json"))
+        return generate_draft(out_d, draft_p)
 
     out_dir = os.path.abspath(args.out_dir)
     candidates_path = os.path.abspath(
@@ -247,6 +419,29 @@ def main():
         except (OSError, ValueError) as exc:
             report["skipped"].append({"index": index, "title": title, "reason": str(exc)})
             print(f"[harvest] skipped #{index}: {exc}", file=sys.stderr)
+
+    recall_file = os.path.join(out_dir, "agent", "experience_recall.json")
+    recall_data = _safe_load_json(recall_file)
+    if isinstance(recall_data, list) and recall_data:
+        recalled_ids = [str(r["id"]) for r in recall_data if isinstance(r, dict) and r.get("id")]
+        seen_update_ids = {
+            str(c.get("update_id")).strip()
+            for c in candidates
+            if isinstance(c, dict) and c.get("update_id")
+        }
+        not_app_ids = [
+            str(c.get("update_id")).strip()
+            for c in candidates
+            if isinstance(c, dict) and c.get("update_id") and c.get("result") == "not_applicable"
+        ]
+        accounted = [rid for rid in recalled_ids if rid in seen_update_ids]
+        unaccounted = [rid for rid in recalled_ids if rid not in seen_update_ids]
+        report["recall_feedback"] = {
+            "recalled_count": len(recalled_ids),
+            "accounted_ids": accounted,
+            "unaccounted_ids": unaccounted,
+            "not_applicable_ids": not_app_ids,
+        }
 
     if not candidates:
         report["status"] = "no_update"

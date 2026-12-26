@@ -158,6 +158,141 @@ def append_entry(store, category, entry):
     rewrite_category(store, category, entries)
 
 
+PRIVATE_PATH_RE = re.compile(r"(?:/mnt/|/home/|/root/|[A-Za-z]:\\Users\\|[A-Za-z]:/Users/)", re.I)
+SECRET_RE = re.compile(r"(?:ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16}|(?:password|passwd|api_key|secret_key|access_token)\s*[:=]\s*['\"]?[^\s'\"]{6,})", re.I)
+CJK_RUN_RE = re.compile(r"[\u4e00-\u9fff]+")
+TOKEN_SPLIT_RE = re.compile(r"[\s,，。；;、/|()\[\]{}:：]+")
+
+
+def tokenize_query(query):
+    """中英文混合轻量分词：保留英文/数字 token，对中文连续串提取短词与 2-gram。"""
+    if not query:
+        return []
+    tokens = []
+    seen = set()
+    def _add(tok):
+        t = tok.strip().lower()
+        if not t or t in seen:
+            return
+        seen.add(t)
+        tokens.append(t)
+    for chunk in TOKEN_SPLIT_RE.split(str(query)):
+        chunk = chunk.strip()
+        if not chunk:
+            continue
+        pos = 0
+        for m in CJK_RUN_RE.finditer(chunk):
+            if m.start() > pos:
+                asc = chunk[pos:m.start()].strip("-_.")
+                if len(asc) >= 2:
+                    _add(asc)
+                    for part in re.split(r"[-_]+", asc):
+                        if len(part) >= 2:
+                            _add(part)
+            cjk = m.group(0)
+            if len(cjk) <= 4:
+                _add(cjk)
+            if len(cjk) >= 2:
+                for i in range(len(cjk) - 1):
+                    _add(cjk[i:i + 2])
+            pos = m.end()
+        if pos < len(chunk):
+            asc = chunk[pos:].strip("-_.")
+            if len(asc) >= 2:
+                _add(asc)
+                for part in re.split(r"[-_]+", asc):
+                    if len(part) >= 2:
+                        _add(part)
+    return tokens
+
+
+def sanitize_source_run(raw):
+    """将私有绝对路径脱敏为相对运行标识 run:<basename>。"""
+    s = str(raw or "").strip()
+    if not s:
+        return ""
+    if has_private_path(s):
+        cleaned = s.replace("\\", "/").rstrip("/")
+        base = cleaned.split("/")[-1] or "sanitized_run"
+        return f"run:{base}"
+    return s
+
+
+def has_private_path(text):
+    return bool(PRIVATE_PATH_RE.search(str(text or "")))
+
+
+def has_secret_pattern(text):
+    return bool(SECRET_RE.search(str(text or "")))
+
+
+def infer_taxonomy_fields(entry):
+    """确保条目具备合法的 3x14 分类字段（向后兼容最小输入候选）。"""
+    cat = canonical_category(entry.get("category", "optimization"))
+    entry["category"] = cat
+    entry.setdefault("polarity", "positive")
+    blob = entry_text(entry)
+    sub = entry.get("sub_category")
+    if sub not in SUB_CATEGORIES[cat]:
+        if cat == "code":
+            if any(k in blob for k in ("patch", "monkey", "import", "补丁")):
+                sub = "patch_mechanism"
+            elif any(k in blob for k in ("cuda", "faq", "迁移", "audit")):
+                sub = "migration_audit"
+            else:
+                sub = "pipeline_structure"
+        elif cat == "device":
+            if any(k in blob for k in ("hccl", "rootinfo", "rank", "nic", "rdma", "ret[19]", "分布式")):
+                sub = "distributed_runtime"
+            elif any(k in blob for k in ("roofline", "profiler", "kernel_details", "calibration", "校准", "开销")):
+                sub = "profiler_and_roofline"
+            elif any(k in blob for k in ("baseline", "check_cards", "warmup", "冷启动", "基线", "抖动", "stagetimer")):
+                sub = "card_and_baseline"
+            elif any(k in blob for k in ("fp64", "compile", "matmul", "zero", "format_cast", "dtype")):
+                sub = "compiler_and_dtype"
+            else:
+                sub = "env_dependency"
+        else:
+            if any(k in blob for k in ("w8a8", "fp8", "int8", "teacache", "taylorseer", "pab", "rainfusion", "量化", "剪枝")):
+                sub = "lossy_deferred"
+            elif any(k in blob for k in ("aclgraph", "torch.compile", "npugraph", "recomput", "expandable_segments", "allocator", "dlo", "resident", "oom", "offload", "静态图", "重计算", "显存")):
+                sub = "layer4_memory_graph"
+            elif any(k in blob for k in ("fsdp", "ulysses", "ring", "allgather", "allreduce", "sequence parallel", "hccs", "zero_copy", "通信")):
+                sub = "layer3_comm_parallel"
+            elif any(k in blob for k in ("dataloader", "pin_memory", "nonzero", "unique", ".item(", "host-bound", "host bound", "sync", "调度", "同步", "缓存")):
+                sub = "layer1_cpu_host"
+            elif any(k in blob for k in ("task_queue", "cpu_affinity", "combined_enable", "warmstart", "环境变量")):
+                sub = "layer0_warmstart"
+            else:
+                sub = "layer2_npu_compute"
+    entry["sub_category"] = sub
+    if not isinstance(entry.get("sop_phases"), list) or not entry.get("sop_phases"):
+        default_phases = {
+            "pipeline_structure": ["P1", "P2"],
+            "patch_mechanism": ["P5a", "P5b"],
+            "migration_audit": ["P0", "P1", "P4"],
+            "env_dependency": ["P0", "P2"],
+            "card_and_baseline": ["P0", "P2", "P5a"],
+            "profiler_and_roofline": ["P3", "P4", "P7.5"],
+            "distributed_runtime": ["P0", "P2", "P5a"],
+            "compiler_and_dtype": ["P0", "P5a", "P7"],
+        }
+        entry["sop_phases"] = default_phases.get(sub, ["P4", "P5a"])
+    if cat == "optimization":
+        role_auto, layer_auto = SUB_TO_LAYER[sub]
+        if entry.get("expert_role") not in EXPERT_ROLES:
+            entry["expert_role"] = role_auto
+        if entry.get("edit_layer") not in (0, 1, 2, 3, 4) or isinstance(entry.get("edit_layer"), bool):
+            entry["edit_layer"] = layer_auto
+        if entry.get("precision_impact") not in PRECISION_IMPACTS:
+            entry["precision_impact"] = "lossy" if sub == "lossy_deferred" else "lossless"
+    else:
+        entry["expert_role"] = None
+        entry["edit_layer"] = None
+        entry.setdefault("precision_impact", "n/a")
+    return entry
+
+
 def entry_text(entry):
     parts = [
         str(entry.get("title", "")),
@@ -240,75 +375,96 @@ def _passes_hard_scope(entry, soc_version=None, cann_version=None, torch_npu_ver
     return True
 
 
-def score_entry(entry, terms, model_type=None, framework=None, query=None,
-                soc_version=None, cann_version=None, torch_npu_version=None, mode=None,
-                expert_role=None, phase=None):
+def score_entry_parts(entry, terms, model_type=None, framework=None, query=None,
+                      soc_version=None, cann_version=None, torch_npu_version=None, mode=None,
+                      expert_role=None, phase=None):
+    """拆分 text_score（查询/症状命中）与 prior_score（作用域/置信度/反馈权重）。"""
     title = str(entry.get("title", "")).lower()
     symptom = str(entry.get("symptom", "")).lower()
     action = str(entry.get("action", "")).lower()
     tags = [str(item).lower() for item in entry.get("tags", [])]
-    score = 0.0
+    err_pats = [str(item).lower() for item in entry.get("error_patterns", [])]
+    full_text = entry_text(entry)
+
+    text_score = 0.0
     query_text = (query or " ".join(terms)).strip().lower()
-    if query_text and query_text in entry_text(entry):
-        score += 3.0
+    if query_text and query_text in full_text:
+        text_score += 3.0
+    for ep in err_pats:
+        if ep and (ep in query_text or any(ep in t or t in ep for t in terms if len(t) >= 3)):
+            text_score += 6.0
     for term in terms:
         term = term.lower()
         if not term:
             continue
         if term in title:
-            score += 4.0
-        if term in tags:
-            score += 3.0
+            text_score += 4.0
+        if any(term == tg or term in tg for tg in tags):
+            text_score += 3.0
         if term in symptom or term in action:
-            score += 2.0
-        if term in entry_text(entry):
-            score += 1.0
+            text_score += 2.0
+        if term in full_text:
+            text_score += 1.0
+
+    prior_score = 0.0
     applies = entry.get("applies_to", {}) or {}
     model_types = [str(item).lower() for item in applies.get("model_types", [])]
     frameworks = [str(item).lower() for item in applies.get("frameworks", [])]
     if model_type:
         needle = model_type.lower()
         if needle in model_types:
-            score += 6.0
+            prior_score += 6.0
         elif "any" in model_types:
-            score += 2.0
+            prior_score += 2.0
         elif model_types:
-            score -= 1.5
+            prior_score -= 1.5
     if framework:
         needle = framework.lower()
         if needle in frameworks:
-            score += 6.0
+            prior_score += 6.0
         elif "any" in frameworks:
-            score += 2.0
+            prior_score += 2.0
         elif frameworks:
-            score -= 1.5
+            prior_score -= 1.5
     if soc_version and applies.get("soc_versions") and _scope_matches(applies.get("soc_versions"), soc_version):
         if "any" not in [str(x).lower() for x in applies.get("soc_versions", [])]:
-            score += 4.0
+            prior_score += 4.0
     if mode and applies.get("modes") and _scope_matches(applies.get("modes"), mode):
         if "any" not in [str(x).lower() for x in applies.get("modes", [])]:
-            score += 3.0
+            prior_score += 3.0
     if cann_version and applies.get("cann_versions") and _scope_matches(applies.get("cann_versions"), cann_version):
         if "any" not in [str(x).lower() for x in applies.get("cann_versions", [])]:
-            score += 2.0
+            prior_score += 2.0
     if torch_npu_version and applies.get("torch_npu_versions") and _scope_matches(applies.get("torch_npu_versions"), torch_npu_version):
         if "any" not in [str(x).lower() for x in applies.get("torch_npu_versions", [])]:
-            score += 2.0
+            prior_score += 2.0
     if expert_role and entry.get("expert_role") == expert_role:
-        score += 4.0
+        prior_score += 4.0
     if phase and phase in (entry.get("sop_phases") or []):
-        score += 2.5
+        prior_score += 2.5
     confidence = entry.get("confidence", "observed")
-    score += {"verified": 3.0, "observed": 1.0, "hypothesis": 0.0}.get(confidence, 0.0)
+    prior_score += {"verified": 3.0, "observed": 1.0, "hypothesis": 0.0}.get(confidence, 0.0)
     if entry.get("last_verified"):
-        score += 0.5
+        prior_score += 0.5
     usage = entry.get("usage", {}) or {}
     applied = int(usage.get("applied", 0) or 0)
     if applied:
         success = int(usage.get("success", 0) or 0)
         failed = int(usage.get("failed", 0) or 0)
-        score += max(-2.0, min(2.0, 2.0 * (success - failed) / applied))
-    return score
+        prior_score += max(-2.0, min(2.0, 2.0 * (success - failed) / applied))
+    return text_score, prior_score
+
+
+def score_entry(entry, terms, model_type=None, framework=None, query=None,
+                soc_version=None, cann_version=None, torch_npu_version=None, mode=None,
+                expert_role=None, phase=None):
+    t_s, p_s = score_entry_parts(
+        entry, terms, model_type=model_type, framework=framework, query=query,
+        soc_version=soc_version, cann_version=cann_version,
+        torch_npu_version=torch_npu_version, mode=mode,
+        expert_role=expert_role, phase=phase,
+    )
+    return t_s + p_s
 
 
 def format_entry(entry, index):
@@ -361,7 +517,7 @@ def search_entries(store, categories=None, query=None, model_type=None, framewor
                     continue
                 seen.add(key)
             entries.append(entry)
-    terms = [term for term in (query or "").split() if term]
+    terms = tokenize_query(query)
     scored = []
     for entry in entries:
         if confidence and entry.get("confidence") not in confidence.split(","):
@@ -388,7 +544,7 @@ def search_entries(store, categories=None, query=None, model_type=None, framewor
             continue
         if lossless_only and entry.get("precision_impact") == "lossy":
             continue
-        score = score_entry(
+        text_score, prior_score = score_entry_parts(
             entry,
             terms,
             model_type,
@@ -401,9 +557,9 @@ def search_entries(store, categories=None, query=None, model_type=None, framewor
             expert_role=expert_role,
             phase=phase,
         )
-        if terms and score <= 0 and not include_all:
+        if terms and text_score <= 0 and not include_all:
             continue
-        scored.append((score, entry))
+        scored.append((text_score + prior_score, entry))
     scored.sort(key=lambda item: (-item[0], str(item[1].get("last_verified", "")), str(item[1].get("title", ""))))
     return [entry for _score, entry in scored[:limit]]
 
@@ -575,6 +731,115 @@ def cmd_update(args):
     return 0
 
 
+def cmd_promote(args):
+    """将源经验库（如本地 Skill 经验库）中的合规经验合并回合到目标 Git 仓库经验库。"""
+    src_store = os.path.abspath(args.src_store)
+    dst_store = os.path.abspath(args.dst_store)
+    src_entries = load_entries(src_store)
+    dst_entries = load_entries(dst_store)
+    dst_by_id = {e.get("id"): e for e in dst_entries if e.get("id")}
+    added, updated, skipped_dups, rejected = [], [], [], []
+    dirty_cats = set()
+
+    for raw in src_entries:
+        entry = json.loads(json.dumps(raw, ensure_ascii=False))
+        eid = entry.get("id") or ""
+        if entry.get("source_run"):
+            entry["source_run"] = sanitize_source_run(entry["source_run"])
+        blob_check = " ".join([
+            str(entry.get("title", "")), str(entry.get("symptom", "")),
+            str(entry.get("action", "")), str(entry.get("source_run", "")),
+            json.dumps(entry.get("notes", []), ensure_ascii=False),
+            json.dumps(entry.get("evidence", {}), ensure_ascii=False),
+        ])
+        if has_secret_pattern(blob_check):
+            rejected.append({"id": eid, "title": entry.get("title"), "reason": "包含疑似密钥/token 模式"})
+            continue
+        body_check = " ".join([
+            str(entry.get("title", "")), str(entry.get("symptom", "")),
+            str(entry.get("action", "")), str(entry.get("source_run", "")),
+        ])
+        if has_private_path(body_check):
+            rejected.append({"id": eid, "title": entry.get("title"), "reason": "包含私有绝对路径（/mnt/、/home/、C:\\Users\\）"})
+            continue
+        v_errs = verified_errors(entry)
+        if v_errs:
+            rejected.append({"id": eid, "title": entry.get("title"), "reason": "；".join(v_errs)})
+            continue
+        if entry.get("polarity") == "anti_pattern" and not str(entry.get("failure_boundary") or "").strip():
+            rejected.append({"id": eid, "title": entry.get("title"), "reason": "anti_pattern 缺少 failure_boundary"})
+            continue
+        entry = infer_taxonomy_fields(entry)
+
+        if eid and eid in dst_by_id:
+            target = dst_by_id[eid]
+            changed = False
+            su = entry.get("usage") or {}
+            tu = target.setdefault("usage", {"applied": 0, "success": 0, "failed": 0})
+            for k in ("applied", "success", "failed"):
+                if int(su.get(k, 0) or 0) > int(tu.get(k, 0) or 0):
+                    tu[k] = int(su.get(k, 0) or 0)
+                    changed = True
+            for note in entry.get("notes") or []:
+                if note not in target.setdefault("notes", []):
+                    target["notes"].append(note)
+                    changed = True
+            if str(entry.get("last_verified") or "") > str(target.get("last_verified") or ""):
+                target["last_verified"] = entry["last_verified"]
+                changed = True
+            if entry.get("failure_boundary") and entry.get("failure_boundary") != target.get("failure_boundary"):
+                target["failure_boundary"] = entry["failure_boundary"]
+                changed = True
+            if changed:
+                updated.append({"id": eid, "category": target["category"], "title": target.get("title")})
+                dirty_cats.add(target["category"])
+            continue
+
+        cat = entry["category"]
+        cand_norm_title = _normalize_text(entry.get("title"))
+        dup = None
+        for existing in dst_entries:
+            if existing.get("category") != cat:
+                continue
+            sim = _similarity(
+                existing.get("title", "") + " " + existing.get("symptom", "") + " " + existing.get("action", ""),
+                entry.get("title", "") + " " + entry.get("symptom", "") + " " + entry.get("action", ""),
+            )
+            if _normalize_text(existing.get("title")) == cand_norm_title or sim >= 0.82:
+                dup = {"id": existing.get("id"), "title": existing.get("title"), "similarity": round(sim, 3)}
+                break
+        if dup:
+            skipped_dups.append({"id": eid, "title": entry.get("title"), "duplicate_of": dup})
+            continue
+        dst_entries.append(entry)
+        if eid:
+            dst_by_id[eid] = entry
+        added.append({"id": eid, "category": cat, "title": entry.get("title")})
+        dirty_cats.add(cat)
+
+    if not args.dry_run:
+        for cat in sorted(dirty_cats):
+            rewrite_category(dst_store, cat, [e for e in dst_entries if e.get("category") == cat])
+
+    report = {
+        "ok": True,
+        "dry_run": bool(args.dry_run),
+        "src_store": src_store,
+        "dst_store": dst_store,
+        "promoted_added": added,
+        "promoted_updated": updated,
+        "skipped_duplicates": skipped_dups,
+        "rejected": rejected,
+    }
+    if args.json:
+        os.makedirs(os.path.dirname(os.path.abspath(args.json)), exist_ok=True)
+        with open(args.json, "w", encoding="utf-8") as handle:
+            json.dump(report, handle, ensure_ascii=False, indent=2)
+            handle.write("\n")
+    print(json.dumps(report, ensure_ascii=False, indent=2))
+    return 0
+
+
 def cmd_stats(args):
     entries = load_entries(args.store)
     by_category = {}
@@ -675,6 +940,12 @@ def main():
     update.add_argument("--evidence", default=None)
     update.add_argument("--confidence", choices=CONFIDENCES, default=None)
 
+    promote = subparsers.add_parser("promote", help="将本地 Skill 经验库校验脱敏后回合到 Git 仓库经验库")
+    promote.add_argument("--from", dest="src_store", required=True, help="源经验库目录（如本地 Skill 经验库）")
+    promote.add_argument("--to", dest="dst_store", required=True, help="目标经验库目录（如 Git 仓库 assets/experience）")
+    promote.add_argument("--dry-run", action="store_true", help="仅预演，不写入目标目录")
+    promote.add_argument("--json", default=None, help="输出 promote JSON 报告路径")
+
     stats = subparsers.add_parser("stats", help="统计经验库")
 
     for subparser in (search, add, update, stats):
@@ -683,7 +954,7 @@ def main():
     args = parser.parse_args()
     if not getattr(args, "store", None):
         args.store = DEFAULT_STORE
-    handlers = {"search": cmd_search, "add": cmd_add, "update": cmd_update, "stats": cmd_stats}
+    handlers = {"search": cmd_search, "add": cmd_add, "update": cmd_update, "stats": cmd_stats, "promote": cmd_promote}
     return handlers[args.command](args)
 
 

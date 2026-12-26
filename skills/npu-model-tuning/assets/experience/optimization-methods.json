@@ -1944,5 +1944,235 @@
       "P5a",
       "P7"
     ]
+  },
+  {
+    "id": "opt-20261224-09a077",
+    "category": "optimization",
+    "sub_category": "layer4_memory_graph",
+    "sop_phases": [
+      "P4",
+      "P5a",
+      "P5b"
+    ],
+    "expert_role": "memory_graph",
+    "edit_layer": 4,
+    "precision_impact": "lossless",
+    "polarity": "positive",
+    "title": "流式 DLO 动态卸载场景移除 expandable_segments 可消除 956 对物理显存重映射 (decode -40%)",
+    "symptom": "vllm-omni 流式 DLO 模式下 decode staging gap 达 4.56s；api_statistic.csv 显示 aclrtFreePhysical + aclrtMallocPhysical 各 956 次耗时 4,443.74 ms",
+    "action": "在低常驻/流式 DLO 动态卸载下执行 unset PYTORCH_NPU_ALLOC_CONF 恢复默认 caching allocator，配合峰值 HBM 水位检查",
+    "evidence": {
+      "source": "run:minimax-h3-20261223_v2",
+      "standalone_gain_pct": 5.06,
+      "stacked_e2e_gain_pct": 5.74,
+      "decode_s": "9.86 -> 5.95 (-40%)",
+      "aclrt_physical_ops": "956 -> 0",
+      "cosine": 1.0
+    },
+    "confidence": "verified",
+    "tags": [
+      "memory",
+      "allocator",
+      "expandable_segments",
+      "dlo",
+      "minimax-h3",
+      "lossless"
+    ],
+    "error_patterns": [
+      "aclrtFreePhysical",
+      "aclrtMallocPhysical",
+      "expandable_segments"
+    ],
+    "applies_to": {
+      "model_types": [
+        "DiT",
+        "world-model"
+      ],
+      "frameworks": [
+        "vllm-omni",
+        "torch_npu"
+      ],
+      "hardware": [
+        "Ascend910_9362"
+      ],
+      "software": {
+        "cann": "9.3.0",
+        "torch_npu": "2.10.0.post7"
+      },
+      "soc_versions": [
+        "Ascend910"
+      ],
+      "cann_versions": [
+        "9.3"
+      ],
+      "modes": [
+        "inference"
+      ]
+    },
+    "caveats": [
+      "仅适用于流式 DLO 低常驻水位 (~25 GiB)；若切到高常驻模式（如 50 层常驻逼近 64 GiB），必须重新开启 expandable_segments:True 以防 14.4 GiB allocator 碎片 OOM"
+    ],
+    "source_run": "run:minimax-h3-20261223_v2",
+    "created_at": "2026-12-24",
+    "last_verified": "2026-12-24",
+    "usage": {
+      "applied": 1,
+      "success": 1,
+      "failed": 0
+    }
+  },
+  {
+    "id": "opt-20261224-ace144",
+    "category": "optimization",
+    "sub_category": "layer4_memory_graph",
+    "sop_phases": [
+      "P4",
+      "P5a"
+    ],
+    "expert_role": "memory_graph",
+    "edit_layer": 4,
+    "precision_impact": "lossless",
+    "polarity": "anti_pattern",
+    "title": "单独开启 --dlo-no-use-allgather --dlo-resident-layers 40/50 退化 32%~40%",
+    "symptom": "prof/baseline 中 allgatherAicpuKernel 达 10.56s (36%)，但直接改为高常驻层并关闭 AllGather 后 E2E 反而升至 46.30s~49.27s (+31.9%~+40.3%)",
+    "action": "禁止在未跳过请求边界 offload_resident_layers() Hook 的前提下单独提高常驻层数；若需高常驻收益，须配对跨请求常驻 Hook + expandable_segments:True + VAE 常驻省显存",
+    "failure_boundary": "仅在未跳过请求边界 offload_resident_layers() Hook 或未开 expandable_segments:True 时触发退化/OOM；配合跨请求常驻 Hook + expandable_segments:True + VAE 常驻省显存时反转为最优无损配方 (XG-03b: 29.19s, -16.84%)",
+    "evidence": {
+      "source": "run:minimax-h3-20261223_v2",
+      "oa01_no_dlo": "OOM 63.88 GiB",
+      "oa01b_40_layers_ms": 46304.69,
+      "oa01c_50_layers_ms": 49267.71,
+      "xg03b_paired_ms": 29192.47
+    },
+    "confidence": "verified",
+    "tags": [
+      "dlo",
+      "allgather",
+      "resident-layers",
+      "anti-pattern",
+      "minimax-h3",
+      "compound-replan"
+    ],
+    "error_patterns": [
+      "allgatherAicpuKernel",
+      "offload_resident_layers",
+      "dlo-resident-layers"
+    ],
+    "applies_to": {
+      "model_types": [
+        "DiT",
+        "world-model"
+      ],
+      "frameworks": [
+        "vllm-omni",
+        "torch_npu"
+      ],
+      "hardware": [
+        "Ascend910_9362"
+      ],
+      "software": {
+        "cann": "9.3.0",
+        "torch_npu": "2.10.0.post7"
+      },
+      "soc_versions": [
+        "Ascend910"
+      ],
+      "cann_versions": [
+        "9.3"
+      ],
+      "modes": [
+        "inference"
+      ]
+    },
+    "caveats": [
+      "属于典型高潜耦合案例：单测退化时不得永久丢弃，应在 P4 裁判触发 compound_replan 与 allocator/Hook 补丁配对复测"
+    ],
+    "source_run": "run:minimax-h3-20261223_v2",
+    "created_at": "2026-12-24",
+    "last_verified": "2026-12-24",
+    "usage": {
+      "applied": 2,
+      "success": 1,
+      "failed": 1
+    }
+  },
+  {
+    "id": "opt-20261224-vaenz1",
+    "category": "optimization",
+    "sub_category": "layer2_npu_compute",
+    "sop_phases": [
+      "P4",
+      "P5a",
+      "P5b"
+    ],
+    "expert_role": "npu_compute",
+    "edit_layer": 2,
+    "precision_impact": "op_approx",
+    "polarity": "positive",
+    "title": "次级组件 VideoVAE Decoder 常驻 + FP16 FRACTAL_NZ 预转 + npu_swiglu 融合 (decode 9.86s→4.39s)",
+    "symptom": "首轮只看 DiT 主干原生融合而漏扫次级组件 VideoVAE Decoder，实际仍含 36 个未融合 FeedForward 与 146 个动态转 FP16 的 nn.Linear",
+    "action": "在 VideoVAE/AudioVAE 首次加载后保持常驻，将 decoder 146 个 nn.Linear 预存为 FP16 FRACTAL_NZ (format=29)，36 个 FeedForward 接入 torch_npu.npu_swiglu（带环境变量开关可回退）",
+    "evidence": {
+      "source": "run:minimax-h3-20261223_v2",
+      "decode_s": "9.86 -> 4.39 (-55.4%)",
+      "e2e_ms": "34856.14 -> 31066.28 (best 29291.28)",
+      "peak_hbm_gib": "25.19 -> 16.00 (-9.19 GiB)",
+      "cosine": 0.99973,
+      "psnr_db": 39.74
+    },
+    "confidence": "verified",
+    "tags": [
+      "vae",
+      "fractal_nz",
+      "swiglu",
+      "fusion",
+      "format_cast",
+      "minimax-h3",
+      "dit"
+    ],
+    "error_patterns": [
+      "npu_swiglu",
+      "npu_format_cast",
+      "FRACTAL_NZ",
+      "video_vae"
+    ],
+    "applies_to": {
+      "model_types": [
+        "DiT",
+        "VAE",
+        "world-model"
+      ],
+      "frameworks": [
+        "vllm-omni",
+        "torch_npu"
+      ],
+      "hardware": [
+        "Ascend910_9362"
+      ],
+      "software": {
+        "cann": "9.3.0",
+        "torch_npu": "2.10.0.post7"
+      },
+      "soc_versions": [
+        "Ascend910"
+      ],
+      "cann_versions": [
+        "9.3"
+      ],
+      "modes": [
+        "inference"
+      ]
+    },
+    "caveats": [
+      "FP32 权重预存 FP16 FRACTAL_NZ 会带来末位舍入 (cosine=0.99973, PSNR=39.74dB)；DiT INT8 权重若做 NZ 转换必须用 npu_format_cast(w.t().contiguous(), 29).t()，不可直接 cast [in,out]"
+    ],
+    "source_run": "run:minimax-h3-20261223_v2",
+    "created_at": "2026-12-24",
+    "last_verified": "2026-12-24",
+    "usage": {
+      "applied": 1,
+      "success": 1,
+      "failed": 0
+    }
   }
 ]
