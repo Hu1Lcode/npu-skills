@@ -1583,5 +1583,72 @@
       "success": 1,
       "failed": 0
     }
+  },
+  {
+    "id": "dev-20261226-b09a0b",
+    "category": "device",
+    "title": "Relax TrainProfiler on Ascend must route to torch_npu.profiler",
+    "symptom": "Relax 的 TrainProfiler 使用 torch.profiler.profile；在 Ascend NPU 上默认只有 CPU op 事件，trace 中没有 NPU kernel，无法做 Computing/Communication/Free 分型。",
+    "action": "在 train 后端检测到设备为 npu 时，用 torch_npu.profiler.profile(activities=[CPU, NPU], ProfilerLevel.Level1, AiCMetrics.PipeUtilization) 替换 torch.profiler.profile；on_trace_ready 用 torch_npu.profiler.tensorboard_trace_handler(analyse_flag=True)；schedule 的 wait/warmup/active 仍按 profile_step_start/end 计算。",
+    "evidence": {
+      "source": "perf_reports/20261226_actor_train_time/profiling_analysis.md",
+      "detail": "torch.profiler 仅 74 个 CPU 事件；torch_npu.profiler 产出 step_trace_time/kernel_details/op_statistic CSV，并成功分析 3 个 active steps。"
+    },
+    "confidence": "observed",
+    "tags": [
+      "profiling",
+      "torch_npu",
+      "Relax",
+      "TrainProfiler",
+      "NPU"
+    ],
+    "polarity": "positive",
+    "applies_to": {
+      "model_types": [
+        "transformer",
+        "LLM"
+      ],
+      "frameworks": [
+        "PyTorch",
+        "torch_npu",
+        "Relax",
+        "Megatron"
+      ],
+      "hardware": [
+        "Ascend910"
+      ],
+      "software": {},
+      "soc_versions": [
+        "Ascend910"
+      ],
+      "modes": [
+        "training"
+      ]
+    },
+    "caveats": [
+      "修改 profile_utils 后需要同步到所有 Ray worker；只在 driver 打补丁不会生效。",
+      "torch_npu profiler 会引入额外开销，绝对性能仍以无打点日志为准。"
+    ],
+    "source_run": "perf_reports/20261226_actor_train_time",
+    "created_at": "2026-12-26",
+    "last_verified": "2026-12-26",
+    "usage": {
+      "applied": 0,
+      "success": 0,
+      "failed": 0
+    },
+    "sub_category": "profiler_and_roofline",
+    "sop_phases": [
+      "P2",
+      "P4",
+      "P7.5"
+    ],
+    "expert_role": null,
+    "edit_layer": null,
+    "precision_impact": "n/a",
+    "error_patterns": [
+      "torch.profiler.profile",
+      "TrainProfiler"
+    ]
   }
 ]
