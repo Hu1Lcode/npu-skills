@@ -42,10 +42,10 @@ flowchart LR
 |---|---|---|
 | **R0** 任务识别 | 判定 `task`、`mode`、`out_dir` 与目标 Skill；不明确先问用户 | `agent/route.json` |
 | **R1** 输入门禁 | 按 task 运行 `check_task_inputs.py` 检查 L1–L4；缺失则阻断询问 | `agent/input_check.json`、`agent/input_request.md` |
-| **R2** 经验召回 | 三段式递进召回（R2 均衡冷启动 → P0 硬作用域刷新 → P4 症状+4-Expert 配额） | `agent/experience_recall.json`、`agent/route.json` |
+| **R2** 经验召回 | 分阶段隔离召回（R2 均衡冷启动 → P0 `env_setup`+硬作用域 → P3 仅 `roofline_profiling` → P4/P5 仅 `optimization{common,4专家}` 内联卡片） | `agent/experience_recall.json`、`agent/route.json` |
 | **R3** Skill 执行 | `end_to_end` → P0–P8（支持 `--profile lite`）；其他 task → 对应子 Skill | 各阶段标准产物 |
 | **R4** 结果总结 | 汇总门禁状态、关键指标、成本账本与经验使用情况 | `agent/result_summary.md` + `final_report.html` |
-| **R5** 经验回收 | `harvest_experience.py --draft` + 召回闭环回写；写本地 Skill 库并 `experience.py promote` 回合 Git 仓（78 条 3×14 经验） | `agent/experience_candidates.json`、`agent/experience_harvest.json` |
+| **R5** 经验回收 | `harvest_experience.py --draft` + 召回闭环回写；写本地 Skill 库并 `experience.py promote` 自动分片回合 Git 仓（78 条：Roofline 13 / Env 13 / Opt 52） | `agent/experience_candidates.json`、`agent/experience_harvest.json` |
 
 ---
 
@@ -102,7 +102,7 @@ npu-skills/
 └── skills/
     ├── npu-model-tuning/                  # [SOP 总控]
     │   ├── SKILL.md
-    │   ├── assets/                        # 模板、handoff/context-pack、experience/*.json 经验库
+    │   ├── assets/                        # 模板、handoff/context-pack、experience/{roofline-profiling,env-setup,optimization/*}.json
     │   ├── references/                    # multi-agent-workflow.md, report-template.md, cli-and-troubleshooting.md
     │   └── scripts/                       # route_task.py, harvest_experience.py, check_task_inputs.py, env_check.py, check_cards.py, experience.py, verify_stack.py, make_patches.py, sop_state.py, validate_artifacts.py, cost_ledger.py, skill_eval.py, finalize_deliverables.py
     ├── npu-pipeline-analysis/             # [P1]

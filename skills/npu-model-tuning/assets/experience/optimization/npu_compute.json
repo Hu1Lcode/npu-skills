@@ -1,0 +1,965 @@
+[
+  {
+    "id": "dev-20261125-000003",
+    "category": "optimization",
+    "title": "NPU matmul 不支持 6 维以上张量，需 reshape 到 5D",
+    "symptom": "BEV/视图变换代码中 `torch.matmul` 输入为 6 维或更高，NPU 上报维度错误或结果异常。",
+    "action": "在 matmul 前把张量 reshape 成 5D，例如 `points = points.view(B, N, D*H*W, 3, 1)`，matmul 后再恢复目标形状；BEVDet 的 `get_lidar_coor` 是典型位置。",
+    "evidence": {
+      "source": "DrivingSDK/docs/zh/migration_tuning/model_migration.md",
+      "detail": "BEVDet 迁移适配第 8 步：NPU 上 matmul 不支持 6 维以上张量，文档给出 points.view(B, N, D*H*W, 3, 1) 的改法。"
+    },
+    "confidence": "observed",
+    "tags": [
+      "matmul",
+      "dimension",
+      "bev",
+      "reshape"
+    ],
+    "applies_to": {
+      "model_types": [
+        "BEV",
+        "point-cloud",
+        "autonomous-driving"
+      ],
+      "frameworks": [
+        "PyTorch",
+        "torch_npu"
+      ],
+      "hardware": [
+        "Ascend910"
+      ],
+      "software": {}
+    },
+    "caveats": [
+      "reshape 前后的维度语义要核对",
+      "不仅要能跑，还要验证数值一致性",
+      "类似限制也可能出现在高维 attention"
+    ],
+    "source_run": "DrivingSDK/docs/zh/migration_tuning/model_migration.md",
+    "error_patterns": [
+      "matmul",
+      "dimension exceeds",
+      ">6D"
+    ],
+    "created_at": "2026-11-25",
+    "last_verified": "2026-11-25",
+    "usage": {
+      "applied": 0,
+      "success": 0,
+      "failed": 0
+    },
+    "sub_category": "compiler_and_dtype",
+    "sop_phases": [
+      "P1",
+      "P5a",
+      "P4"
+    ],
+    "expert_role": "npu_compute",
+    "edit_layer": 2,
+    "precision_impact": "lossless",
+    "polarity": "positive",
+    "expert_scope": "npu_compute"
+  },
+  {
+    "id": "dev-20261125-000008",
+    "category": "optimization",
+    "title": "DeepSpeed ZeRO-1/2 在 NPU 上把 grad norm 的 double 改成 float",
+    "symptom": "FastWAM/Ascend 950 使用 DeepSpeed ZeRO-1/2 时性能异常或 dtype 报错，源码中 `g.data.double()` 参与 grad norm 计算。",
+    "action": "在 `site-packages/deepspeed/runtime/zero/stage_1_and_2.py` 执行 `sed -i 's/g\\.data\\.double()\\.detach()/g.data.float().detach()/g'` 后重跑训练。",
+    "evidence": {
+      "source": "DrivingSDK/model_examples/FastWAM/README.md",
+      "detail": "FastWAM 在 Ascend 950 训练前要求将 DeepSpeed stage_1_and_2.py 中 g.data.double() 改为 g.data.float()；ReCogDrive 也记录 ZeRO-1/2 gradient-norm FP64→FP32 patch。"
+    },
+    "confidence": "observed",
+    "tags": [
+      "deepspeed",
+      "zero",
+      "grad-norm",
+      "fp64",
+      "fp32"
+    ],
+    "applies_to": {
+      "model_types": [
+        "VLA",
+        "world-model",
+        "any"
+      ],
+      "frameworks": [
+        "DeepSpeed",
+        "PyTorch",
+        "torch_npu"
+      ],
+      "hardware": [
+        "Ascend910"
+      ],
+      "software": {}
+    },
+    "caveats": [
+      "site-packages 补丁在升级 DeepSpeed 后会丢失，需重新应用",
+      "改后检查 grad norm 数值和收敛"
+    ],
+    "source_run": "DrivingSDK/model_examples/FastWAM/README.md",
+    "error_patterns": [
+      "g.data.double()",
+      "grad norm",
+      "ZeRO-1",
+      "ZeRO-2"
+    ],
+    "created_at": "2026-11-25",
+    "last_verified": "2026-11-25",
+    "usage": {
+      "applied": 0,
+      "success": 0,
+      "failed": 0
+    },
+    "sub_category": "compiler_and_dtype",
+    "sop_phases": [
+      "P5a",
+      "P7",
+      "P4"
+    ],
+    "expert_role": "npu_compute",
+    "edit_layer": 2,
+    "precision_impact": "op_approx",
+    "polarity": "positive",
+    "expert_scope": "npu_compute"
+  },
+  {
+    "id": "dev-20261125-000017",
+    "category": "optimization",
+    "title": "离线构造 VLM backbone 时必须用 fp32，bf16 构造会把 fp32 权重静默舍入",
+    "symptom": "Spirit-v1.5 推理离线 backbone 与 GPU 结果偏差大；检查发现 backbone 按 Qwen 配置的 bf16 构造，fp32 checkpoint 权重被舍入。",
+    "action": "离线构造 backbone 时仅按配置结构创建模型并强制 fp32 初始化，再通过 `load_state_dict` 加载 Spirit checkpoint 的完整权重；不要用 bf16 构造后再加载 fp32 权重。",
+    "evidence": {
+      "source": "DrivingSDK/model_examples/Spirit-v1.5/inference/README.md",
+      "detail": "Spirit-v1.5 推理补丁 FAQ：离线骨干精度与 GPU 偏差大，原因是按 Qwen 配置 bf16 构造导致 fp32 权重被舍入；补丁已强制 fp32。"
+    },
+    "confidence": "observed",
+    "tags": [
+      "vlm",
+      "backbone",
+      "fp32",
+      "bf16",
+      "precision",
+      "inference"
+    ],
+    "applies_to": {
+      "model_types": [
+        "VLA",
+        "world-model"
+      ],
+      "frameworks": [
+        "PyTorch",
+        "torch_npu",
+        "transformers"
+      ],
+      "hardware": [
+        "Ascend910"
+      ],
+      "software": {}
+    },
+    "caveats": [
+      "fp32 构造会增加显存占用",
+      "若必须 bf16，需验证 cosine 和任务指标",
+      "构造 dtype 与 load_state_dict 的权重 dtype 要区分"
+    ],
+    "source_run": "DrivingSDK/model_examples/Spirit-v1.5/inference/README.md",
+    "error_patterns": [
+      "backbone",
+      "bf16",
+      "fp32",
+      "精度偏差"
+    ],
+    "created_at": "2026-11-25",
+    "last_verified": "2026-11-25",
+    "usage": {
+      "applied": 0,
+      "success": 0,
+      "failed": 0
+    },
+    "sub_category": "compiler_and_dtype",
+    "sop_phases": [
+      "P0",
+      "P7",
+      "P4",
+      "P5a"
+    ],
+    "expert_role": "npu_compute",
+    "edit_layer": 2,
+    "precision_impact": "lossless",
+    "polarity": "positive",
+    "expert_scope": "npu_compute"
+  },
+  {
+    "id": "opt-20260101-000001",
+    "category": "optimization",
+    "title": "AICPU 占比高时先查 float64 / numpy / 未实现算子",
+    "symptom": "profiler 的 kernel_details.csv 中 Task Type=AICPU 的耗时占比高（常见 30%–80%），AICore 利用率低",
+    "action": "优先把 float64 改为 float32、把 Python/numpy 逐元素逻辑向量化为 torch 操作、查找未落到 AI Core 的算子；确认热点后再做融合算子替换",
+    "evidence": {
+      "source": "npu-model-tuning 初始经验",
+      "detail": "参考历史调优记录与诊断手册；具体收益随模型而异"
+    },
+    "confidence": "observed",
+    "tags": [
+      "AICPU",
+      "float64",
+      "profiling"
+    ],
+    "applies_to": {
+      "model_types": [
+        "DiT",
+        "VAE",
+        "world-model",
+        "VLA",
+        "transformer",
+        "any"
+      ],
+      "frameworks": [
+        "PyTorch",
+        "torch_npu",
+        "any"
+      ]
+    },
+    "caveats": [
+      "float64 在 NPU 上支持差，HCCL 也不支持 float64",
+      "先定位具体热点算子，不要全局乱改 dtype"
+    ],
+    "source_run": "",
+    "created_at": "2026-01-01",
+    "last_verified": "2026-01-01",
+    "usage": {
+      "applied": 0,
+      "success": 0,
+      "failed": 0
+    },
+    "sub_category": "layer2_npu_compute",
+    "expert_role": "npu_compute",
+    "edit_layer": 2,
+    "precision_impact": "op_approx",
+    "sop_phases": [
+      "P4",
+      "P5a"
+    ],
+    "polarity": "positive",
+    "expert_scope": "npu_compute"
+  },
+  {
+    "id": "opt-20260101-000002",
+    "category": "optimization",
+    "title": "热点稳定后优先尝试 torch_npu 融合算子",
+    "symptom": "算子数量多、单个 kernel 小、Host 下发开销大，或 AICPU/AIV 占比高但计算量不大",
+    "action": "按热点逐个替换：attention → npu_fusion_attention / npu_fused_infer_attention_score，RMSNorm → npu_rms_norm，RoPE → npu_rotary_mul，SwiGLU/GELU → npu_swiglu/npu_fast_gelu；一次只换一个并做精度对比",
+    "evidence": {
+      "source": "npu-model-tuning 初始经验",
+      "detail": "融合算子通常能减少算子数量和访存；实际收益必须用当前模型 profiling 证实"
+    },
+    "confidence": "observed",
+    "tags": [
+      "fusion",
+      "AICPU",
+      "attention",
+      "rmsnorm",
+      "rope"
+    ],
+    "applies_to": {
+      "model_types": [
+        "DiT",
+        "VAE",
+        "world-model",
+        "VLA",
+        "transformer"
+      ],
+      "frameworks": [
+        "PyTorch",
+        "torch_npu",
+        "diffusers",
+        "cosmos-framework"
+      ]
+    },
+    "caveats": [
+      "融合算子对 layout/dtype/mask 形状有约束",
+      "替换后必须做输出级精度对比"
+    ],
+    "source_run": "",
+    "created_at": "2026-01-01",
+    "last_verified": "2026-01-01",
+    "usage": {
+      "applied": 0,
+      "success": 0,
+      "failed": 0
+    },
+    "sub_category": "layer2_npu_compute",
+    "expert_role": "npu_compute",
+    "edit_layer": 2,
+    "precision_impact": "op_approx",
+    "sop_phases": [
+      "P4",
+      "P5a"
+    ],
+    "polarity": "positive",
+    "expert_scope": "npu_compute"
+  },
+  {
+    "id": "opt-20261125-000003",
+    "category": "optimization",
+    "title": "训练优化器替换为 NpuFusedAdamW，减少参数更新小算子",
+    "symptom": "optimizer.step 中参数更新小算子多、Host 下发重，训练单步呈 Host Bound，AICore 利用率不高。",
+    "action": "把 `torch.optim.AdamW(model.parameters(), lr=args.lr)` 替换为 `torch_npu.optim.NpuFusedAdamW(model.parameters(), lr=args.lr)`；先确认参数组、weight decay、betas 与原实现一致，再做 loss/cosine 对比。",
+    "evidence": {
+      "source": "DrivingSDK/docs/zh/migration_tuning/model_optimization.md",
+      "detail": "BEVDet 优化示例替换 NpuFusedAdamW；PointTransformerV3 变更说明记录替换 NpuFusedAdam 融合算子优化；Spirit-v1.5 使用 fused AdamW。"
+    },
+    "confidence": "observed",
+    "tags": [
+      "optimizer",
+      "adamw",
+      "fusion",
+      "host-bound"
+    ],
+    "applies_to": {
+      "model_types": [
+        "DiT",
+        "world-model",
+        "VLA",
+        "transformer"
+      ],
+      "frameworks": [
+        "PyTorch",
+        "torch_npu",
+        "DrivingSDK"
+      ],
+      "hardware": [
+        "Ascend910"
+      ],
+      "software": {}
+    },
+    "caveats": [
+      "融合优化器只减少下发，不改变数学语义；仍需验证训练稳定性",
+      "参数组/lr/weight decay 配置必须与原优化器一致"
+    ],
+    "source_run": "DrivingSDK/docs/zh/migration_tuning/model_optimization.md",
+    "created_at": "2026-11-25",
+    "last_verified": "2026-11-25",
+    "usage": {
+      "applied": 0,
+      "success": 0,
+      "failed": 0
+    },
+    "sub_category": "layer2_npu_compute",
+    "expert_role": "npu_compute",
+    "edit_layer": 2,
+    "precision_impact": "op_approx",
+    "sop_phases": [
+      "P5a"
+    ],
+    "polarity": "positive",
+    "expert_scope": "npu_compute"
+  },
+  {
+    "id": "opt-20261125-000004",
+    "category": "optimization",
+    "title": "按 profiling 热点替换 mx_driving 融合算子（deform_conv2d / multi_scale_deformable_attn / bev_pool_v3 / SparseConv3d）",
+    "symptom": "BEV/检测模型的热点集中在可变形卷积、多尺度可变形注意力、BEV Pooling、3D 稀疏卷积等自定义 CUDA 算子；NPU 上走低效实现或 AICPU。",
+    "action": "先看 `kernel_details.csv` 的算子耗时占比，再做替换：`mx_driving.deform_conv2d`、`mx_driving.multi_scale_deformable_attn`、`mx_driving.bev_pool_v3`、`mx_driving.SparseConv3d/SubMConv3d`。BEVFormer 示例中 `MultiScaleDeformableAttnFunction` 正反向占比高时替换为 `mx_driving.multi_scale_deformable_attn`；BEVDet 把 `bev_pool_v2` 换成 `bev_pool_v3`。",
+    "evidence": {
+      "source": "DrivingSDK/docs/zh/migration_tuning/model_optimization.md",
+      "detail": "文档以 BEVFormer 的 multi_scale_deformable_attn 为 profiling-first 替换示例，并列出常用融合算子表；BEVDet 迁移文档给出 bev_pool_v2→bev_pool_v3。"
+    },
+    "confidence": "observed",
+    "tags": [
+      "mx_driving",
+      "fusion",
+      "profiling",
+      "bev",
+      "deformable-attention"
+    ],
+    "applies_to": {
+      "model_types": [
+        "BEV",
+        "point-cloud",
+        "autonomous-driving"
+      ],
+      "frameworks": [
+        "PyTorch",
+        "torch_npu",
+        "DrivingSDK",
+        "mmcv"
+      ],
+      "hardware": [
+        "Ascend910"
+      ],
+      "software": {}
+    },
+    "caveats": [
+      "mx_driving 版本要与 CANN/torch_npu 匹配",
+      "算子对 dtype/layout/参数顺序有约束",
+      "替换后必须做 cosine ≥ 0.999 精度对比并用 profiler 复测"
+    ],
+    "source_run": "DrivingSDK/docs/zh/migration_tuning/model_optimization.md",
+    "created_at": "2026-11-25",
+    "last_verified": "2026-11-25",
+    "usage": {
+      "applied": 0,
+      "success": 0,
+      "failed": 0
+    },
+    "sub_category": "layer2_npu_compute",
+    "expert_role": "npu_compute",
+    "edit_layer": 2,
+    "precision_impact": "op_approx",
+    "sop_phases": [
+      "P5a"
+    ],
+    "polarity": "positive",
+    "expert_scope": "npu_compute"
+  },
+  {
+    "id": "opt-20261125-000011",
+    "category": "optimization",
+    "title": "NPU 无对应算子导致 CPU 回退：用 torch.svd 拼接 custom_logdet 替代 torch.linalg.slogdet",
+    "symptom": "规控/轨迹预测模型单步中 `torch.linalg.slogdet` / `torch.logdet` 走 CPU 实现，Host 等待明显，端到端时延被拉长。",
+    "action": "用 SVD 求行列式：`U, S, V = torch.svd(covariance_matrices); abs_det = torch.prod(S); return torch.log(abs_det)`，替换 `torch.logdet`。U/V 变量可不使用。",
+    "evidence": {
+      "source": "DrivingSDK/docs/zh/migration_tuning/model_optimization.md",
+      "detail": "MultiPath++ 的 nll_with_covariances 调用 torch.linalg.slogdet，在昇腾上无 NPU 算子而回退 CPU；文档给出基于 torch.svd 的 custom_logdet 替换。"
+    },
+    "confidence": "observed",
+    "tags": [
+      "host-bound",
+      "cpu-fallback",
+      "slogdet",
+      "svd",
+      "planner"
+    ],
+    "applies_to": {
+      "model_types": [
+        "BEV",
+        "point-cloud",
+        "autonomous-driving"
+      ],
+      "frameworks": [
+        "PyTorch",
+        "torch_npu",
+        "DrivingSDK"
+      ],
+      "hardware": [
+        "Ascend910"
+      ],
+      "software": {}
+    },
+    "caveats": [
+      "仅适用于协方差矩阵正定的场景",
+      "SVD 与 logdet 的数值稳定性需验证",
+      "若协方差矩阵非正定，需要等价数学变换"
+    ],
+    "source_run": "DrivingSDK/docs/zh/migration_tuning/model_optimization.md",
+    "created_at": "2026-11-25",
+    "last_verified": "2026-11-25",
+    "usage": {
+      "applied": 0,
+      "success": 0,
+      "failed": 0
+    },
+    "sub_category": "layer2_npu_compute",
+    "expert_role": "npu_compute",
+    "edit_layer": 2,
+    "precision_impact": "op_approx",
+    "sop_phases": [
+      "P5a"
+    ],
+    "polarity": "positive",
+    "expert_scope": "npu_compute"
+  },
+  {
+    "id": "opt-20261125-000014",
+    "category": "optimization",
+    "title": "VLA 视觉塔：融合 Gemma/SigLIP QKV 权重，SigLIP 视觉塔用 FP16 Q/K/V PFA",
+    "symptom": "VLA policy 的视觉塔/语言塔 QKV 线性层分开执行，小算子多；SigLIP attention 在 NPU 上走通用实现，视觉编码慢。",
+    "action": "将 Gemma 和 SigLIP 的 Q/K/V 权重离线融合为一个线性层；采用独立 SigLIP NPU 视觉塔，固定 FP16 Q/K/V 执行 PFA，输出恢复视觉塔原 dtype；关闭 checkpoint 中通用 compile_model 后显式启用这些路径。",
+    "evidence": {
+      "source": "DrivingSDK/model_examples/Pi-0.5/inference/README.md",
+      "detail": "Pi-0.5 推理优化范围明确列出融合 Gemma/SigLIP QKV 权重、独立 SigLIP NPU 视觉塔、FP16 Q/K/V PFA 后恢复 dtype。"
+    },
+    "confidence": "observed",
+    "tags": [
+      "qkv",
+      "fusion",
+      "siglip",
+      "pfa",
+      "vla",
+      "vision"
+    ],
+    "applies_to": {
+      "model_types": [
+        "VLA",
+        "transformer"
+      ],
+      "frameworks": [
+        "LeRobot",
+        "PyTorch",
+        "torch_npu"
+      ],
+      "hardware": [
+        "Ascend910"
+      ],
+      "software": {}
+    },
+    "caveats": [
+      "FP16 PFA 需做 cosine 对比",
+      "QKV 融合后权重布局和 checkpoint 加载要重写",
+      "不同 VLA 的视觉塔结构可能不同"
+    ],
+    "source_run": "DrivingSDK/model_examples/Pi-0.5/inference/README.md",
+    "created_at": "2026-11-25",
+    "last_verified": "2026-11-25",
+    "usage": {
+      "applied": 0,
+      "success": 0,
+      "failed": 0
+    },
+    "sub_category": "layer2_npu_compute",
+    "expert_role": "npu_compute",
+    "edit_layer": 2,
+    "precision_impact": "op_approx",
+    "sop_phases": [
+      "P5a"
+    ],
+    "polarity": "positive",
+    "expert_scope": "npu_compute"
+  },
+  {
+    "id": "opt-20261125-000015",
+    "category": "optimization",
+    "title": "避免 NCHW/NHWC 反复转置，AdaRMS 融合并预计算 modulation",
+    "symptom": "图像 resize/preprocess 和视觉塔前后多次 permute/contiguous；AdaRMS 每步重新计算 modulation，Host 小算子多。",
+    "action": "让 `resize_with_pad_torch` 直接识别并保留 NCHW/NHWC 原布局，避免 NPU 上重复转置；AdaRMS 使用 NPU 融合实现并预计算 modulation，确保 eager 条件张量与 fp32 权重 dtype 对齐。",
+    "evidence": {
+      "source": "DrivingSDK/model_examples/Pi-0.5/inference/README.md",
+      "detail": "Pi-0.5 推理补丁说明：图像缩放保留 NCHW/NHWC 原布局，避免重复转置；AdaRMS NPU 融合与预计算 modulation，对齐 eager 条件张量和 fp32 权重 dtype。"
+    },
+    "confidence": "observed",
+    "tags": [
+      "layout",
+      "nchw",
+      "nhwc",
+      "adarms",
+      "fusion",
+      "vla"
+    ],
+    "applies_to": {
+      "model_types": [
+        "VLA",
+        "transformer"
+      ],
+      "frameworks": [
+        "LeRobot",
+        "PyTorch",
+        "torch_npu"
+      ],
+      "hardware": [
+        "Ascend910"
+      ],
+      "software": {}
+    },
+    "caveats": [
+      "layout 优化依赖具体算子支持",
+      "AdaRMS 融合后需验证条件注入数值一致",
+      "转置消除后要检查下游算子是否仍按预期 layout 读取"
+    ],
+    "source_run": "DrivingSDK/model_examples/Pi-0.5/inference/README.md",
+    "created_at": "2026-11-25",
+    "last_verified": "2026-11-25",
+    "usage": {
+      "applied": 0,
+      "success": 0,
+      "failed": 0
+    },
+    "sub_category": "layer2_npu_compute",
+    "expert_role": "npu_compute",
+    "edit_layer": 2,
+    "precision_impact": "op_approx",
+    "sop_phases": [
+      "P5a"
+    ],
+    "polarity": "positive",
+    "expert_scope": "npu_compute"
+  },
+  {
+    "id": "opt-20261125-000022",
+    "category": "optimization",
+    "title": "图/点云模型：用 NPU 的 radius、npu_index_select、graph_softmax 替换低效算子",
+    "symptom": "图注意力/邻域构建中 radius、index_select、graph_softmax 走 CPU 或 AICPU，单步 Host 等待明显。",
+    "action": "逐算子 profiling 后，把 `radius`、`index_select`、`graph_softmax` 替换为 NPU 亲和实现（QCNet 变更说明中的 npu radius、npu_index_select、graph_softmax）；保持索引/排序语义，替换后做精度对比。",
+    "evidence": {
+      "source": "DrivingSDK/model_examples/QCNet/README.md",
+      "detail": "QCNet 2025.8.2 变更：新增数据加载优化，npu 的 radius 算子替换、npu_index_select 算子替换、graph_softmax 算子替换等。"
+    },
+    "confidence": "observed",
+    "tags": [
+      "graph",
+      "point-cloud",
+      "radius",
+      "index-select",
+      "graph-softmax",
+      "fusion"
+    ],
+    "applies_to": {
+      "model_types": [
+        "BEV",
+        "point-cloud",
+        "autonomous-driving"
+      ],
+      "frameworks": [
+        "PyTorch",
+        "torch_npu",
+        "DrivingSDK"
+      ],
+      "hardware": [
+        "Ascend910"
+      ],
+      "software": {}
+    },
+    "caveats": [
+      "图数据通常有变长索引，需检查动态 shape",
+      "替换后验证邻接关系/排序与输出一致",
+      "先定位实际热点，不要全量替换"
+    ],
+    "source_run": "DrivingSDK/model_examples/QCNet/README.md",
+    "created_at": "2026-11-25",
+    "last_verified": "2026-11-25",
+    "usage": {
+      "applied": 0,
+      "success": 0,
+      "failed": 0
+    },
+    "sub_category": "layer2_npu_compute",
+    "expert_role": "npu_compute",
+    "edit_layer": 2,
+    "precision_impact": "op_approx",
+    "sop_phases": [
+      "P5a"
+    ],
+    "polarity": "positive",
+    "expert_scope": "npu_compute"
+  },
+  {
+    "id": "opt-20261125-000023",
+    "category": "optimization",
+    "title": "点云模型：修复 sort 类算子 AICPU 回退，并用 Hilbert SFC 专用算子",
+    "symptom": "profiler 中 sort 类算子 Task Type=AICPU；点云序列化/邻域构建耗时高，Host Bound 明显。",
+    "action": "检查 sort 输入 dtype 和精度相关 bug（如 uint64/int64 转换），修复后让 sort 落 AICore；使用 Hilbert SFC 算子优化点云排序；同时替换 NpuFusedAdam、做 hostbound 相关优化。",
+    "evidence": {
+      "source": "DrivingSDK/model_examples/PointTransformerV3/README.md",
+      "detail": "PointTransformerV3 2025.12.12 变更：新增 hostbound 相关优化、Hilbert SFC 算子优化、替换 NpuFusedAdam 融合算子，修复 sort 类算子走 AICPU 和部分算子输入数据类型/精度影响性能的 bug。"
+    },
+    "confidence": "observed",
+    "tags": [
+      "sort",
+      "aicpu",
+      "hilbert",
+      "point-cloud",
+      "host-bound"
+    ],
+    "applies_to": {
+      "model_types": [
+        "BEV",
+        "point-cloud",
+        "autonomous-driving"
+      ],
+      "frameworks": [
+        "PyTorch",
+        "torch_npu",
+        "Pointcept"
+      ],
+      "hardware": [
+        "Ascend910"
+      ],
+      "software": {}
+    },
+    "caveats": [
+      "Hilbert 曲线顺序需与模型预处理一致",
+      "sort 修复后要确认稳定排序语义",
+      "AICPU 回退也可能是其他 dtype 问题，需逐算子看 Task Type"
+    ],
+    "source_run": "DrivingSDK/model_examples/PointTransformerV3/README.md",
+    "created_at": "2026-11-25",
+    "last_verified": "2026-11-25",
+    "usage": {
+      "applied": 0,
+      "success": 0,
+      "failed": 0
+    },
+    "sub_category": "layer2_npu_compute",
+    "expert_role": "npu_compute",
+    "edit_layer": 2,
+    "precision_impact": "lossless",
+    "sop_phases": [
+      "P5a"
+    ],
+    "polarity": "positive",
+    "expert_scope": "npu_compute"
+  },
+  {
+    "id": "opt-20261204-be00d2",
+    "category": "optimization",
+    "title": "Qwen-Image 2.1 DiT 的共享 modulation 在每个 block 重复 select/tanh",
+    "symptom": "DiT 每个 denoise step 对 32 个 block 重复做相同的 modulation 行选择和 gate tanh，SelectV2+Tanh 占 kernel 时间约 5.3%",
+    "action": "在 QwenImage21Transformer2DModel.forward 的 block 循环外预计算 _select_modulation_rows 结果和 tanh(gate)，block 内复用",
+    "evidence": {
+      "detail": "transformer_qwenimage21.py:965 只计算一次 modulation；631-647 每个 block 重复 4 次 _select_modulation_rows 与 2 次 tanh；profiling SelectV2 3.364% + Tanh 1.932%"
+    },
+    "confidence": "hypothesis",
+    "tags": [
+      "qwen-image",
+      "dit",
+      "modulation",
+      "select",
+      "tanh",
+      "fusion"
+    ],
+    "applies_to": {
+      "model_types": [
+        "DiT"
+      ],
+      "frameworks": [
+        "diffusers"
+      ],
+      "hardware": [
+        "Ascend910"
+      ],
+      "software": {}
+    },
+    "caveats": [
+      "尚未在 P5 实测，需验证 block 间 modulation 相同且精度 bit-exact"
+    ],
+    "source_run": "qwen-image-21-turbo/perf_reports/20261204",
+    "created_at": "2026-12-04",
+    "last_verified": "2026-12-04",
+    "usage": {
+      "applied": 0,
+      "success": 0,
+      "failed": 0
+    },
+    "sub_category": "layer2_npu_compute",
+    "expert_role": "npu_compute",
+    "edit_layer": 2,
+    "precision_impact": "lossless",
+    "sop_phases": [
+      "P4",
+      "P5a"
+    ],
+    "polarity": "positive",
+    "expert_scope": "npu_compute"
+  },
+  {
+    "id": "opt-20261222-dit002",
+    "category": "optimization",
+    "polarity": "anti_pattern",
+    "title": "npu_rms_norm 在 fp32 输入下可能触发精度降级（fp32→bf16）或隐式 Cast/AICPU 开销",
+    "symptom": "盲目替换 RMSNorm 后 cosine < 0.999 或 kernel_details.csv 新增 Cast/AI_CPU 节点",
+    "action": "替换前先用 scan_fusion_ops.py --detail 核验导出签名；保持 fp32 方差或跳过敏感归一化层，不提前把 fp32 输入降为 bf16，替换后立即跑 P6 精度与 fallback 检查",
+    "failure_boundary": "要求严格 fp32 数值等价且无 Cast 融合收益的敏感归一化层",
+    "evidence": {
+      "detail": "Ascend DiT 无损门禁要求 lossless/op_approx 严格达标且不引入新增 Cast 往返"
+    },
+    "confidence": "hypothesis",
+    "tags": [
+      "rmsnorm",
+      "fusion",
+      "fp32",
+      "cast",
+      "dit",
+      "anti-pattern"
+    ],
+    "applies_to": {
+      "model_types": [
+        "diffusion",
+        "DiT"
+      ],
+      "frameworks": [
+        "torch_npu"
+      ],
+      "hardware": [
+        "Ascend910",
+        "Ascend910B",
+        "Ascend910C"
+      ],
+      "soc_versions": [
+        "Ascend910B",
+        "Ascend910C"
+      ],
+      "modes": [
+        "inference",
+        "training"
+      ]
+    },
+    "caveats": [
+      "bf16/fp16 主干通常可安全融合并降低访存",
+      "npu_rms_norm 只接受 fp16/bf16 输入",
+      "精度校验要做逐层 dump，不只看最终输出",
+      "已合并旧条目 opt-20260101-000003（npu_rms_norm fp32→bf16 精度陷阱）"
+    ],
+    "source_run": "npu-skills/curated-dit-seed",
+    "created_at": "2026-12-22",
+    "last_verified": "2026-12-22",
+    "usage": {
+      "applied": 0,
+      "success": 0,
+      "failed": 0
+    },
+    "sub_category": "layer2_npu_compute",
+    "expert_role": "npu_compute",
+    "edit_layer": 2,
+    "precision_impact": "op_approx",
+    "sop_phases": [
+      "P5a",
+      "P7"
+    ],
+    "expert_scope": "npu_compute"
+  },
+  {
+    "id": "opt-20261222-dit003",
+    "category": "optimization",
+    "polarity": "positive",
+    "title": "访存受限 DiT 优先降低 HBM 往返并叠加 npu_prefetch 权重预取",
+    "symptom": "Roofline v2 6 桶诊断显示 memory_bound 或 eliminable_overhead 占比高，Cube 利用率低",
+    "action": "HBM 级通过算子融合与消除 TransData/Cast/Transpose 减少中间张量落回 HBM；片上 UB/L1 级对权重热点使用 torch_npu.npu_prefetch 与 16/32 shape 对齐",
+    "evidence": {
+      "detail": "区分片外 HBM 少往返与片上 UB double-buffer 预取，避免误调放大片外搬运"
+    },
+    "confidence": "hypothesis",
+    "tags": [
+      "memory-bound",
+      "npu_prefetch",
+      "hbm",
+      "alignment",
+      "dit",
+      "lossless"
+    ],
+    "applies_to": {
+      "model_types": [
+        "diffusion",
+        "DiT"
+      ],
+      "frameworks": [
+        "torch_npu"
+      ],
+      "hardware": [
+        "Ascend910B",
+        "Ascend910C",
+        "Ascend950"
+      ],
+      "soc_versions": [
+        "Ascend910B",
+        "Ascend910C",
+        "Ascend950"
+      ],
+      "modes": [
+        "inference",
+        "training"
+      ]
+    },
+    "caveats": [
+      "需在 P5a 单点隔离测量并检查显存峰值是否触发 OOM"
+    ],
+    "source_run": "npu-skills/curated-dit-seed",
+    "created_at": "2026-12-22",
+    "last_verified": "2026-12-22",
+    "usage": {
+      "applied": 0,
+      "success": 0,
+      "failed": 0
+    },
+    "sub_category": "layer2_npu_compute",
+    "expert_role": "npu_compute",
+    "edit_layer": 2,
+    "precision_impact": "lossless",
+    "sop_phases": [
+      "P4",
+      "P5a"
+    ],
+    "expert_scope": "npu_compute"
+  },
+  {
+    "id": "opt-20261224-vaenz1",
+    "category": "optimization",
+    "sub_category": "layer2_npu_compute",
+    "sop_phases": [
+      "P4",
+      "P5a",
+      "P5b"
+    ],
+    "expert_role": "npu_compute",
+    "edit_layer": 2,
+    "precision_impact": "op_approx",
+    "polarity": "positive",
+    "title": "次级组件 VideoVAE Decoder 常驻 + FP16 FRACTAL_NZ 预转 + npu_swiglu 融合 (decode 9.86s→4.39s)",
+    "symptom": "首轮只看 DiT 主干原生融合而漏扫次级组件 VideoVAE Decoder，实际仍含 36 个未融合 FeedForward 与 146 个动态转 FP16 的 nn.Linear",
+    "action": "在 VideoVAE/AudioVAE 首次加载后保持常驻，将 decoder 146 个 nn.Linear 预存为 FP16 FRACTAL_NZ (format=29)，36 个 FeedForward 接入 torch_npu.npu_swiglu（带环境变量开关可回退）",
+    "evidence": {
+      "source": "run:minimax-h3-20261223_v2",
+      "decode_s": "9.86 -> 4.39 (-55.4%)",
+      "e2e_ms": "34856.14 -> 31066.28 (best 29291.28)",
+      "peak_hbm_gib": "25.19 -> 16.00 (-9.19 GiB)",
+      "cosine": 0.99973,
+      "psnr_db": 39.74
+    },
+    "confidence": "verified",
+    "tags": [
+      "vae",
+      "fractal_nz",
+      "swiglu",
+      "fusion",
+      "format_cast",
+      "minimax-h3",
+      "dit"
+    ],
+    "error_patterns": [
+      "npu_swiglu",
+      "npu_format_cast",
+      "FRACTAL_NZ",
+      "video_vae"
+    ],
+    "applies_to": {
+      "model_types": [
+        "DiT",
+        "VAE",
+        "world-model"
+      ],
+      "frameworks": [
+        "vllm-omni",
+        "torch_npu"
+      ],
+      "hardware": [
+        "Ascend910_9362"
+      ],
+      "software": {
+        "cann": "9.3.0",
+        "torch_npu": "2.10.0.post7"
+      },
+      "soc_versions": [
+        "Ascend910"
+      ],
+      "cann_versions": [
+        "9.3"
+      ],
+      "modes": [
+        "inference"
+      ]
+    },
+    "caveats": [
+      "FP32 权重预存 FP16 FRACTAL_NZ 会带来末位舍入 (cosine=0.99973, PSNR=39.74dB)；DiT INT8 权重若做 NZ 转换必须用 npu_format_cast(w.t().contiguous(), 29).t()，不可直接 cast [in,out]"
+    ],
+    "source_run": "run:minimax-h3-20261223_v2",
+    "created_at": "2026-12-24",
+    "last_verified": "2026-12-24",
+    "usage": {
+      "applied": 1,
+      "success": 1,
+      "failed": 0
+    },
+    "expert_scope": "npu_compute"
+  }
+]

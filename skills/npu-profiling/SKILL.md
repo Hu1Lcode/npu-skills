@@ -34,7 +34,7 @@ metadata:
 - `<out_dir>/baseline.json`（用于将算子热点映射回各阶段耗时占比）；
 - `<out_dir>/pipeline_breakdown.md`（用于将热点算子回指到模型代码 `file:line`）。
 
-- `<out_dir>/agent/experience_recall.json`：Step 0 / R2 强制召回的 `device` / `optimization` 类瓶颈诊断经验（无命中为空数组 `[]`）。
+- `<out_dir>/agent/experience_recall.json`：Step 0 / R2 强制召回的 `roofline_profiling` / `optimization` 类瓶颈诊断经验（无命中为空数组 `[]`）。
 
 ### Standardized Outputs
 - `<out_dir>/prof/` 与 `<out_dir>/prof/manifest.json`（采集模式下持久化原始产物及配置元数据）；
@@ -50,7 +50,7 @@ metadata:
 
 0. **Recall prior experience（Step 0 · 经验召回，强制）**：在任何采集/分析动作之前运行
    `python <skills_root>/npu-model-tuning/scripts/route_task.py --task profiling --out-dir <out_dir> --query "<模型类型/AICPU/HCCL/Hostbound>"`。
-   该脚本读取 `agent/input_check.json`，按 task 映射召回 `device` 与 `optimization` 类典型瓶颈经验，写入 `<out_dir>/agent/experience_recall.json` 与 `agent/route.json`；上游已有召回结果时复用（`--force-recall` 可刷新）。无命中时写入空数组 `[]` 并标记 `no_match`，**不得跳过**。经验仅作候选假设，须以当前 trace 实证为准。
+   该脚本读取 `agent/input_check.json`，按 task 映射召回 `roofline_profiling` 与 `optimization` 域典型瓶颈经验，写入 `<out_dir>/agent/experience_recall.json` 与 `agent/route.json`；上游已有召回结果时复用（`--force-recall` 可刷新）。无命中时写入空数组 `[]` 并标记 `no_match`，**不得跳过**。经验仅作候选假设，须以当前 trace 实证为准。
 1. **Run profiler collection（SOP P4 默认复用 P2 快照；仅独立采集或补充采集时执行）**：
    - **SOP P4（Round 1）**：若 `<out_dir>/prof/baseline/` 存在，直接分析该快照，**不得覆盖 `prof/baseline/`**；
    - **SOP P4（Round 2/3 中间重采，最多 3 轮）**：当 `sop_state.py next-round` 返回 `continue` 且指定 `required_profile_dir=prof/round_<k>` 时，在当前 P5b 集成栈按同口径采集 `<out_dir>/prof/round_<k>/` 与 `manifest.json`（`purpose="round_<k>"`），运行 `profile_compare.py --baseline <out_dir>/prof/baseline --final <out_dir>/prof/round_<k> --json <out_dir>/artifacts/profile_compare_round_<k>.json` 暴露瓶颈迁移后的新热点，绝不覆盖 `prof/baseline/`；

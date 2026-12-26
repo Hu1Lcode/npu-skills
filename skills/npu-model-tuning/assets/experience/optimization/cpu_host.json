@@ -1,0 +1,625 @@
+[
+  {
+    "id": "opt-20261125-000006",
+    "category": "optimization",
+    "title": "Host 侧频繁小对象分配：用 tcmalloc 替换默认 malloc",
+    "symptom": "训练或数据预处理 Host 时间高、内存分配碎片化；profiling 中 CPU 侧 malloc/free 或 Python 对象创建占比高。",
+    "action": "按 OS 编译 gperftools 2.16：openEuler 用 `./configure --prefix=/usr/local/lib --with-tcmalloc-pagesize=64`，随后通过动态链接器预加载生成的 tcmalloc 动态库；Ubuntu 先装 libunwind，再以同样方式预加载。找不到库时用 `find /usr -name 'libtcmalloc*'` 定位安装路径。",
+    "evidence": {
+      "source": "DrivingSDK/docs/zh/migration_tuning/model_optimization.md",
+      "detail": "文档推荐频繁内存操作训练场景使用 tcmalloc；UniAD、Sparse4D、QCNet、StreamPETR、OpenVLA、MapTR、PointTransformerV3 等多个模型 README 均给出安装步骤。"
+    },
+    "confidence": "observed",
+    "tags": [
+      "tcmalloc",
+      "malloc",
+      "host-bound",
+      "memory"
+    ],
+    "applies_to": {
+      "model_types": [
+        "any"
+      ],
+      "frameworks": [
+        "PyTorch",
+        "torch_npu",
+        "DrivingSDK"
+      ],
+      "hardware": [
+        "Ascend910"
+      ],
+      "software": {}
+    },
+    "caveats": [
+      "只对 Host Bound 有效，算子计算瓶颈不会有明显收益",
+      "与 jemalloc/ASAN 等内存工具可能冲突",
+      "不同 OS 的 so 名称不同（libtcmalloc.so.4 vs libtcmalloc.so）"
+    ],
+    "source_run": "DrivingSDK/docs/zh/migration_tuning/model_optimization.md",
+    "created_at": "2026-11-25",
+    "last_verified": "2026-11-25",
+    "usage": {
+      "applied": 0,
+      "success": 0,
+      "failed": 0
+    },
+    "sub_category": "layer1_cpu_host",
+    "expert_role": "cpu_host",
+    "edit_layer": 1,
+    "precision_impact": "lossless",
+    "sop_phases": [
+      "P5a"
+    ],
+    "polarity": "positive",
+    "expert_scope": "cpu_host"
+  },
+  {
+    "id": "opt-20261125-000007",
+    "category": "optimization",
+    "title": "Python/PyTorch/TorchNPU 用 LTO+PGO 编译优化降低框架 Host 开销",
+    "symptom": "算子耗时正常但端到端单步仍慢；profiling 显示 Host 侧 Python/框架调度占比高，且模型版本稳定、需要反复跑。",
+    "action": "按 Ascend 编译优化文档用毕昇编译器构建 Python、PyTorch、TorchNPU；PyTorch/TorchNPU 采用 PGO：第一轮插桩运行典型用例收集分支执行次数，第二轮按 profile 做 LTO/PGO 优化。",
+    "evidence": {
+      "source": "DrivingSDK/model_examples/StreamPETR/README.md",
+      "detail": "StreamPETR 编译优化前后 0.79s→0.615s，FPS 20.253→26.016；PivotNet 0.89→0.82s；LaneSegNet 15.9→18.0 FPS；MapTR、StreamPETR README 均给出编译优化章节。"
+    },
+    "confidence": "verified",
+    "tags": [
+      "compile",
+      "lto",
+      "pgo",
+      "host-bound",
+      "framework"
+    ],
+    "applies_to": {
+      "model_types": [
+        "any"
+      ],
+      "frameworks": [
+        "PyTorch",
+        "torch_npu",
+        "DrivingSDK"
+      ],
+      "hardware": [
+        "Ascend910"
+      ],
+      "software": {}
+    },
+    "caveats": [
+      "编译链重、耗时长，适合稳定模型和长期运行场景",
+      "Python/PyTorch/TorchNPU 与 CANN 版本必须严格匹配",
+      "只优化 Host 侧，不改变算子计算"
+    ],
+    "source_run": "DrivingSDK/model_examples/StreamPETR/README.md",
+    "created_at": "2026-11-25",
+    "last_verified": "2026-11-25",
+    "usage": {
+      "applied": 0,
+      "success": 0,
+      "failed": 0
+    },
+    "sub_category": "layer1_cpu_host",
+    "expert_role": "cpu_host",
+    "edit_layer": 1,
+    "precision_impact": "lossless",
+    "sop_phases": [
+      "P5a"
+    ],
+    "polarity": "positive",
+    "expert_scope": "cpu_host"
+  },
+  {
+    "id": "opt-20261125-000008",
+    "category": "optimization",
+    "title": "数据加载长尾用 DynamicDataset + DynamicSampler 做动态负载均衡（CenterPoint3D 约 18%）",
+    "symptom": "dataloader 阶段耗时长且各 rank 不均衡，batch 内样本难度/点数/图像数差异大，NPU 经常等数据。",
+    "action": "按样本成本排序 → 分桶 → bucket_arange → 分布式采样；使用 `UniformBucketingDynamicDataset` + `DynamicDistributedSampler` 或 `CapacityBucketingDynamicDataset` + `ReplicasDistributedSampler`，预处理配合 `DynamicTransforms` 保持分桶后的数据局部性。",
+    "evidence": {
+      "source": "DrivingSDK/docs/zh/features/dataload_balance.md",
+      "detail": "文档以 CenterPoint3D 为例，动态负载均衡带来约 18% 训练性能提升；机制只改变样本顺序和分布，不改变样本内容。"
+    },
+    "confidence": "verified",
+    "tags": [
+      "dataloader",
+      "load-balance",
+      "dynamic-sampler",
+      "training"
+    ],
+    "applies_to": {
+      "model_types": [
+        "perception",
+        "point-cloud",
+        "world-model",
+        "any"
+      ],
+      "frameworks": [
+        "PyTorch",
+        "torch_npu",
+        "DrivingSDK"
+      ],
+      "hardware": [
+        "Ascend910"
+      ],
+      "software": {}
+    },
+    "caveats": [
+      "只改样本顺序/分布，不改样本内容；必须验证每个 epoch 全覆盖和精度",
+      "样本成本估计偏差会削弱收益",
+      "分布式 sampler 的分桶策略要与卡数/global batch 对齐"
+    ],
+    "source_run": "DrivingSDK/docs/zh/features/dataload_balance.md",
+    "created_at": "2026-11-25",
+    "last_verified": "2026-11-25",
+    "usage": {
+      "applied": 0,
+      "success": 0,
+      "failed": 0
+    },
+    "sub_category": "layer1_cpu_host",
+    "expert_role": "cpu_host",
+    "edit_layer": 1,
+    "precision_impact": "lossless",
+    "sop_phases": [
+      "P5a"
+    ],
+    "polarity": "positive",
+    "expert_scope": "cpu_host"
+  },
+  {
+    "id": "opt-20261125-000009",
+    "category": "optimization",
+    "title": "数据管道优化：缓存预处理结果、提高 num_workers、统一 ffmpeg/torchcodec",
+    "symptom": "dataloader/预处理阶段成为瓶颈；日志中 shard dataset 或 data loading 耗时长，NPU 等数据；重复解析 pickle、重复计算指标。",
+    "action": "DiffusionDriveV2 用 `run_dataset_caching.py` / `run_metric_caching.py` 缓存数据集、特征和 PDMS 指标；需要低开销时用未压缩 `.plane` 缓存避免 unpickle 开销（磁盘约 30GB→120GB）。GR00T-N1.6 提高 `--num_workers=10`，并确保使用 conda 版 ffmpeg、移走系统旧 ffmpeg 后重编 torchcodec。",
+    "evidence": {
+      "source": "DrivingSDK/model_examples/DiffusionDriveV2/README.md",
+      "detail": "DiffusionDriveV2 指出 NAVSIM 数据加载/预处理是瓶颈，提供 dataset/metric caching；GR00T-N1.6 FAQ 建议 num_workers=10 并修复 ffmpeg/torchcodec。"
+    },
+    "confidence": "observed",
+    "tags": [
+      "dataloader",
+      "cache",
+      "num-workers",
+      "ffmpeg",
+      "torchcodec"
+    ],
+    "applies_to": {
+      "model_types": [
+        "world-model",
+        "VLA",
+        "DiT",
+        "perception"
+      ],
+      "frameworks": [
+        "PyTorch",
+        "torch_npu",
+        "DrivingSDK"
+      ],
+      "hardware": [
+        "Ascend910"
+      ],
+      "software": {}
+    },
+    "caveats": [
+      "缓存占大量磁盘，数据/配置变更要有失效策略",
+      "workers 过大会争抢 CPU/内存",
+      "ffmpeg 版本需与 decord/torchcodec 匹配"
+    ],
+    "source_run": "DrivingSDK/model_examples/DiffusionDriveV2/README.md",
+    "created_at": "2026-11-25",
+    "last_verified": "2026-11-25",
+    "usage": {
+      "applied": 0,
+      "success": 0,
+      "failed": 0
+    },
+    "sub_category": "layer1_cpu_host",
+    "expert_role": "cpu_host",
+    "edit_layer": 1,
+    "precision_impact": "lossless",
+    "sop_phases": [
+      "P5a"
+    ],
+    "polarity": "positive",
+    "expert_scope": "cpu_host"
+  },
+  {
+    "id": "opt-20261125-000010",
+    "category": "optimization",
+    "title": "Host Bound：循环逐点插值改为张量向量化（PivotNet interpolate）",
+    "symptom": "单步内同一小函数被调用几十次（PivotNet interpolate 单 Step 约 90 次），产生大量小算子、Free time 和 Host 下发开销。",
+    "action": "用 `torch.arange(1, inter_num+1, dtype=..., device=...)/(inter_num+1)` 构造 ratios，view(-1,1) 后一次广播计算 `(1-ratios)*start_pt + ratios*end_pt`，替代 Python for 循环逐点赋值。",
+    "evidence": {
+      "source": "DrivingSDK/docs/zh/migration_tuning/model_optimization.md",
+      "detail": "文档以 PivotNet 的 interpolate 为典型场景：单 Step 调用 90 次，循环单点计算带来大量小算子和 Free time；向量化后一次下发完成所有插值点。"
+    },
+    "confidence": "observed",
+    "tags": [
+      "host-bound",
+      "vectorization",
+      "interpolate",
+      "small-op"
+    ],
+    "applies_to": {
+      "model_types": [
+        "BEV",
+        "point-cloud",
+        "autonomous-driving"
+      ],
+      "frameworks": [
+        "PyTorch",
+        "torch_npu",
+        "DrivingSDK"
+      ],
+      "hardware": [
+        "Ascend910"
+      ],
+      "software": {}
+    },
+    "caveats": [
+      "注意 dtype/device 与边界点数一致",
+      "向量化后内存占用略增",
+      "适用于规控/车道线/多边形等批量几何计算"
+    ],
+    "source_run": "DrivingSDK/docs/zh/migration_tuning/model_optimization.md",
+    "created_at": "2026-11-25",
+    "last_verified": "2026-11-25",
+    "usage": {
+      "applied": 0,
+      "success": 0,
+      "failed": 0
+    },
+    "sub_category": "layer1_cpu_host",
+    "expert_role": "cpu_host",
+    "edit_layer": 1,
+    "precision_impact": "lossless",
+    "sop_phases": [
+      "P5a"
+    ],
+    "polarity": "positive",
+    "expert_scope": "cpu_host"
+  },
+  {
+    "id": "opt-20261125-000012",
+    "category": "optimization",
+    "title": "去掉循环内 .item()/.cpu()/.npu() 同步，改用向量化 mask（PivotNet 匈牙利匹配）",
+    "symptom": "profiler 中 `aclrtSynchronizeStream` 很多、流水被打断；代码在 for 循环里取 `valid_len` 标量生成 mask。",
+    "action": "把 valid_lens 放到设备上，用 `row_indices = torch.arange(n_pt, device=...).expand(len(valid_lens), -1)`，再 `gt_pts_mask = (row_indices < valid_lens.unsqueeze(1)).to(torch.float32)`，替代逐样本 `.item()` 式切片赋值。",
+    "evidence": {
+      "source": "DrivingSDK/docs/zh/migration_tuning/model_optimization.md",
+      "detail": "PivotNet 匈牙利算法 forward 中大量 aclrtSynchronizeStream 由 aten::item、.npu()、.cpu() 触发；文档给出向量化 mask 写法。"
+    },
+    "confidence": "observed",
+    "tags": [
+      "host-bound",
+      "sync",
+      "item",
+      "mask",
+      "hungarian"
+    ],
+    "applies_to": {
+      "model_types": [
+        "BEV",
+        "point-cloud",
+        "autonomous-driving"
+      ],
+      "frameworks": [
+        "PyTorch",
+        "torch_npu",
+        "DrivingSDK"
+      ],
+      "hardware": [
+        "Ascend910"
+      ],
+      "software": {}
+    },
+    "caveats": [
+      "需保证 valid_lens 与实际数据长度一致",
+      "mask 形状/dtype 要与原逻辑完全一致",
+      "类似问题也常见于动态 shape 数据处理和后处理"
+    ],
+    "source_run": "DrivingSDK/docs/zh/migration_tuning/model_optimization.md",
+    "created_at": "2026-11-25",
+    "last_verified": "2026-11-25",
+    "usage": {
+      "applied": 0,
+      "success": 0,
+      "failed": 0
+    },
+    "sub_category": "layer1_cpu_host",
+    "expert_role": "cpu_host",
+    "edit_layer": 1,
+    "precision_impact": "lossless",
+    "sop_phases": [
+      "P5a"
+    ],
+    "polarity": "positive",
+    "expert_scope": "cpu_host"
+  },
+  {
+    "id": "opt-20261125-000018",
+    "category": "optimization",
+    "title": "Cosmos-Predict2 启动优化：跳过 EMA CPU 随机初始化，安全检查模型放 CPU",
+    "symptom": "训练启动慢：EMA 模型先在 CPU 随机初始化（消耗大量随机数）后被主模型权重覆盖；单卡推理显存不足，安全模型无法加载。",
+    "action": "跳过 `pipe.dit_ema` 的 CPU 随机初始化，直接加载预训练权重；推理时设置 `--use_safety_checker True`，默认把安全检查模型放在 CPU 加载和运行。",
+    "evidence": {
+      "source": "DrivingSDK/model_examples/Cosmos-Predict2/README.md",
+      "detail": "FAQ 说明原始逻辑 EMA 模型先在 CPU 随机初始化再被预训练权重覆盖；NPU 版本跳过冗余步骤直接加载，加快启动；安全检查模型默认 CPU 以支持单卡。"
+    },
+    "confidence": "observed",
+    "tags": [
+      "cosmos",
+      "ema",
+      "startup",
+      "safety-checker",
+      "memory"
+    ],
+    "applies_to": {
+      "model_types": [
+        "world-model",
+        "DiT"
+      ],
+      "frameworks": [
+        "cosmos-framework",
+        "PyTorch",
+        "torch_npu"
+      ],
+      "hardware": [
+        "Ascend910"
+      ],
+      "software": {}
+    },
+    "caveats": [
+      "跳过 EMA 初始化会改变 RNG 状态；要与 GPU 严格对齐时在 GPU 侧做同样修改",
+      "安全检查模型占 CPU 内存，单卡场景才建议 CPU",
+      "不影响训练效果，但需复测一致性"
+    ],
+    "source_run": "DrivingSDK/model_examples/Cosmos-Predict2/README.md",
+    "created_at": "2026-11-25",
+    "last_verified": "2026-11-25",
+    "usage": {
+      "applied": 0,
+      "success": 0,
+      "failed": 0
+    },
+    "sub_category": "layer1_cpu_host",
+    "expert_role": "cpu_host",
+    "edit_layer": 1,
+    "precision_impact": "lossless",
+    "sop_phases": [
+      "P5a"
+    ],
+    "polarity": "positive",
+    "expert_scope": "cpu_host"
+  },
+  {
+    "id": "opt-20261125-000019",
+    "category": "optimization",
+    "title": "WAM 训练前预计算文本 embedding，并用 bf16 预生成 ActionDiT backbone",
+    "symptom": "每步重复跑冻结文本编码器浪费算力；ActionDiT backbone 初始化 dtype 与训练精度不一致。",
+    "action": "用 `scripts/precompute_text_embeds.py` 按训练 task 离线生成 text embedding（多卡可用 torchrun）；用 `--device npu --dtype bfloat16` 预生成 ActionDiT backbone，再开始训练。",
+    "evidence": {
+      "source": "DrivingSDK/model_examples/FastWAM/README.md",
+      "detail": "FastWAM README 在训练前提供 precompute_text_embeds.py，并支持预生成 ActionDiT backbone；训练采用 ZeRO-1，Atlas 950 8p 16 batch SPS 129.62。"
+    },
+    "confidence": "observed",
+    "tags": [
+      "wam",
+      "text-embedding",
+      "precompute",
+      "bfloat16",
+      "training"
+    ],
+    "applies_to": {
+      "model_types": [
+        "world-model",
+        "VLA",
+        "DiT"
+      ],
+      "frameworks": [
+        "FastWAM",
+        "PyTorch",
+        "torch_npu",
+        "DeepSpeed"
+      ],
+      "hardware": [
+        "Ascend910"
+      ],
+      "software": {}
+    },
+    "caveats": [
+      "embedding 缓存与数据集/任务绑定，换数据要重建",
+      "backbone 预生成要匹配 checkpoint 结构",
+      "bf16 预生成后需验证与 fp32 加载的一致性"
+    ],
+    "source_run": "DrivingSDK/model_examples/FastWAM/README.md",
+    "created_at": "2026-11-25",
+    "last_verified": "2026-11-25",
+    "usage": {
+      "applied": 0,
+      "success": 0,
+      "failed": 0
+    },
+    "sub_category": "layer1_cpu_host",
+    "expert_role": "cpu_host",
+    "edit_layer": 1,
+    "precision_impact": "lossless",
+    "sop_phases": [
+      "P5a"
+    ],
+    "polarity": "positive",
+    "expert_scope": "cpu_host"
+  },
+  {
+    "id": "opt-20261125-000020",
+    "category": "optimization",
+    "title": "PyTorch/TorchNPU 2.11 升级带来约 20% 训练吞吐（Host 侧开销下降）",
+    "symptom": "NPU 算子计算与 HCCL 通信和竞品持平，但单步吞吐低；profiling 显示 host 同步等待、内存拷贝、kernel 下发开销高。",
+    "action": "在相同硬件/配置下升级 PyTorch 2.7.1 → 2.11（配套 torch_npu）；GR00T-N1.7 实测 FPS 1123→1350（约 20%），host 单步 417ms→379ms，约省 90ms/step。",
+    "evidence": {
+      "source": "DrivingSDK/model_examples/GR00T-N1.7/README.md",
+      "detail": "Atlas 950 SuperPoD、8 卡、global batch 640、libero_10_no_noops 稳态：PyTorch 2.7.1 约 1.76 it/s（FPS≈1123），2.11 约 2.11 it/s（FPS≈1350）；NPU 算子计算与 HCCL 差异<0.1%，提升来自 host 侧优化。"
+    },
+    "confidence": "verified",
+    "tags": [
+      "pytorch-version",
+      "host-bound",
+      "throughput",
+      "upgrade"
+    ],
+    "applies_to": {
+      "model_types": [
+        "any"
+      ],
+      "frameworks": [
+        "PyTorch",
+        "torch_npu",
+        "GR00T"
+      ],
+      "hardware": [
+        "Ascend910"
+      ],
+      "software": {}
+    },
+    "caveats": [
+      "版本升级需检查自定义算子/三方库兼容性",
+      "提升来自 Host 侧，不改变 NPU 计算",
+      "不同模型/硬件收益可能不同"
+    ],
+    "source_run": "DrivingSDK/model_examples/GR00T-N1.7/README.md",
+    "created_at": "2026-11-25",
+    "last_verified": "2026-11-25",
+    "usage": {
+      "applied": 0,
+      "success": 0,
+      "failed": 0
+    },
+    "sub_category": "layer1_cpu_host",
+    "expert_role": "cpu_host",
+    "edit_layer": 1,
+    "precision_impact": "lossless",
+    "sop_phases": [
+      "P0",
+      "P5a"
+    ],
+    "polarity": "positive",
+    "expert_scope": "cpu_host"
+  },
+  {
+    "id": "opt-20261204-c1ecc1",
+    "category": "optimization",
+    "title": "Qwen-Image 2.1 VAE tile blend 的 Python 逐行循环会产生数万次 aclnnMuls",
+    "symptom": "VAE tiled_decode 的 blend_v/blend_h 每个 tile 边界 64 次 Python 循环，host API 数量异常",
+    "action": "将 blend_v/blend_h 改为张量切片一次性权重斜坡 lerp；检查 aclnnMuls/aclnnAdd 调用数是否下降",
+    "evidence": {
+      "detail": "autoencoder_kl_qwenimage21.py:1363-1378；本次 profile aclnnMuls 33,536 次 / 780.935 ms，device Muls 33,273 kernel；约 229 次 blend 调用 × 64 次循环"
+    },
+    "confidence": "hypothesis",
+    "tags": [
+      "qwen-image",
+      "vae",
+      "tiled_decode",
+      "blend",
+      "host-overhead"
+    ],
+    "applies_to": {
+      "model_types": [
+        "VAE"
+      ],
+      "frameworks": [
+        "diffusers"
+      ],
+      "hardware": [
+        "Ascend910"
+      ],
+      "software": {}
+    },
+    "caveats": [
+      "尚未在 P5 实测，需验证输出 cosine >= 0.999 与边界权重一致"
+    ],
+    "source_run": "qwen-image-21-turbo/perf_reports/20261204",
+    "created_at": "2026-12-04",
+    "last_verified": "2026-12-04",
+    "usage": {
+      "applied": 0,
+      "success": 0,
+      "failed": 0
+    },
+    "sub_category": "layer1_cpu_host",
+    "expert_role": "cpu_host",
+    "edit_layer": 1,
+    "precision_impact": "lossless",
+    "sop_phases": [
+      "P4",
+      "P5a"
+    ],
+    "polarity": "positive",
+    "expert_scope": "cpu_host"
+  },
+  {
+    "id": "opt-20261224-h3sync",
+    "category": "optimization",
+    "polarity": "positive",
+    "title": "DiT/VAE 推理消除 nonzero 与隐式同步并缓存静态行索引（比特级无损）",
+    "symptom": "Profile 显示大量 aclnnNonzeroV2、aclrtSynchronizeStream 与 aclrtLaunchKernelWithHostArgs，AI_CPU 占比偏高",
+    "action": "预计算并缓存静态行索引张量，消除循环内 nonzero/主机同步点并配合无损环境变量组合；按 P5a 单变量筛选后 P5b 串行叠加验证",
+    "evidence": {
+      "source_run": "H3-workflow/perf_reports/20261223_v2",
+      "e2e_gain_pct": 5.74,
+      "best_gain_pct": 9.36,
+      "precision": "cosine=1.0, max_abs_diff=0.0",
+      "aclnnNonzeroV2_delta_pct": -98.0,
+      "aclrtSynchronizeStream_delta_pct": -94.8
+    },
+    "confidence": "verified",
+    "tags": [
+      "dit",
+      "sync",
+      "nonzero",
+      "static-cache",
+      "lossless",
+      "cpu-host"
+    ],
+    "applies_to": {
+      "model_types": [
+        "DiT",
+        "diffusion",
+        "world-model"
+      ],
+      "frameworks": [
+        "torch_npu",
+        "vllm-ascend"
+      ],
+      "hardware": [
+        "Ascend910C"
+      ],
+      "soc_versions": [
+        "Ascend910C"
+      ],
+      "modes": [
+        "inference"
+      ]
+    },
+    "caveats": [
+      "仅缓存跨步不变的静态索引，严禁缓存动态激活值"
+    ],
+    "source_run": "H3-workflow/perf_reports/20261223_v2",
+    "created_at": "2026-12-24",
+    "last_verified": "2026-12-24",
+    "usage": {
+      "applied": 1,
+      "success": 1,
+      "failed": 0
+    },
+    "sub_category": "layer1_cpu_host",
+    "expert_role": "cpu_host",
+    "edit_layer": 1,
+    "precision_impact": "lossless",
+    "sop_phases": [
+      "P4",
+      "P5a",
+      "P5b"
+    ],
+    "expert_scope": "cpu_host"
+  }
+]

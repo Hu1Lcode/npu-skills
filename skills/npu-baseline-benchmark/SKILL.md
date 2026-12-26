@@ -49,7 +49,7 @@ metadata:
 ### Optional Inputs
 
 - `<out_dir>/pipeline_breakdown.md`：**打点拆解阶段强烈建议提供**；直接复用其中第 2 节阶段表与第 4 节 `T1`/`T2`… 打点位。若不存在，先快速定位主循环与核心阶段边界，并在 `baseline_report.md` 标注“未基于正式调用链报告”；
-- `<out_dir>/agent/experience_recall.json`：Step 0 / R2 强制召回的 `device` 类环境与计时经验（无命中为空数组 `[]`）。
+- `<out_dir>/agent/experience_recall.json`：Step 0 / R2 强制召回的 `roofline_profiling` 类选卡、冷启动与基线计时经验（无命中为空数组 `[]`）。
 
 ### Standardized Outputs
 
@@ -68,7 +68,7 @@ metadata:
 
 0. **Recall prior experience（Step 0 · 经验召回，强制）**：在任何业务动作之前运行
    `python <skills_root>/npu-model-tuning/scripts/route_task.py --task baseline_benchmark --out-dir <out_dir> --query "<模型/打点/抖动>"`。
-   该脚本读取 `agent/input_check.json`，按 task 映射召回 `device` 类设备抢卡、冷启动与同步计时经验，写入 `<out_dir>/agent/experience_recall.json` 与 `agent/route.json`；上游已有召回结果时复用（`--force-recall` 可刷新）。无命中时写入空数组 `[]` 并标记 `no_match`，**不得跳过**。命中条目仅作候选假设，须以实测证据为准。
+   该脚本读取 `agent/input_check.json`，按 task 映射召回 `roofline_profiling` 域设备抢卡、冷启动与同步计时经验，写入 `<out_dir>/agent/experience_recall.json` 与 `agent/route.json`；上游已有召回结果时复用（`--force-recall` 可刷新）。无命中时写入空数组 `[]` 并标记 `no_match`，**不得跳过**。命中条目仅作候选假设，须以实测证据为准。
 1. **Verify idle NPU cards（卡空闲门禁）**：运行 `scripts/check_cards.py` 确认目标 NPU 卡无其他进程占用（不能只看 HBM 显存）。
 2. **Measure the uninstrumented baseline（无打点基线）**：
    - 确认本阶段**不启用任何 StageTimer/profiler**：不应用 `probes.patch`，`NPU_TUNE_PROBE=0`；避免在模型内部逐阶段 `synchronize()`。

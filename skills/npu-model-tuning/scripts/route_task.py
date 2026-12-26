@@ -1,19 +1,14 @@
 #!/usr/bin/env python3
-"""统一调用流程 R0/R2：任务路由记录 + 强制经验召回。
+"""统一调用流程 R0/R2：任务路由记录 + 分阶段隔离经验召回（Scheme A）。
 
 前置条件：先运行 check_task_inputs.py，且 `<out_dir>/agent/input_check.json`
 的 status 为 `ok`、task 与本脚本一致。
 
-本脚本负责：
-1. 校验输入检查结果并记录任务路由（task -> target skill）；
-2. 在调用任何 Skill 之前检索对应类别的经验，写入
-   `<out_dir>/agent/experience_recall.json`（无命中写空数组 `[]`）；
-3. 写入 `<out_dir>/agent/route.json`，供后续 Skill 与交付摘要引用。
-
-用法:
-    python route_task.py --task baseline_benchmark --out-dir <out_dir> \
-        --query "MiniMind 训练 打点 抖动"
-    python route_task.py --task end_to_end --out-dir <out_dir> --force-recall
+支持递进/隔离召回阶段：
+  - R2 : 冷启动均衡召回（roofline_profiling + optimization{common,活跃专家} + 命中查询的 env_setup）
+  - P0 : 环境与启动阶段（env_setup + roofline_profiling + 硬作用域过滤）
+  - P3 : Roofline / Profiling 阶段（仅 roofline_profiling，零环境与优化噪音）
+  - P4/P5 : 优化分析与实验阶段（仅 optimization：症状命中 + common + 活跃专家 + anti_pattern）
 """
 from __future__ import annotations
 
@@ -61,11 +56,7 @@ SKILL_TASK = {skill: task for task, skill in TASK_SKILL.items()}
 
 
 def recall_categories(task, planned_skills):
-    """按主 task 与实际计划执行的子 Skill 合并召回类别，去重保序。
-
-    局部组合（如 task=baseline_benchmark + planned_skills=pipeline_analysis,
-    baseline_benchmark）必须同时召回 code 与 device 经验，不能只看主 task。
-    """
+    """按主 task 与实际计划执行的子 Skill 合并召回领域，去重保序。"""
     categories = list(exp.TASK_CATEGORIES[task])
     for skill in planned_skills:
         for category in exp.TASK_CATEGORIES.get(SKILL_TASK.get(skill, ""), []):
@@ -118,10 +109,12 @@ SYMPTOM_TOKENS = (
 def extract_profiling_symptoms(out_dir):
     """从 slo_feasibility.json / profile_summary.json / profiling_analysis.md 自动提取症状关键词。"""
     found = []
+
     def _push(tok):
         t = str(tok or "").strip()
         if t and t.lower() not in {x.lower() for x in found}:
             found.append(t)
+
     slo_p = os.path.join(out_dir, "artifacts", "slo_feasibility.json")
     if os.path.isfile(slo_p):
         try:
@@ -182,24 +175,39 @@ def _merge_unique(existing, incoming):
 
 def _balanced_expert_recall(store, *, query, model_type, framework, soc_version,
                             cann_version, torch_npu_version, mode, world_size,
-                            per_expert_limit, lossless_only, include_code_device=True,
-                            code_limit=4, device_limit=4, anti_limit=4):
+                            per_expert_limit, lossless_only,
+                            include_roofline=False, roofline_limit=5,
+                            include_env=False, env_limit=3, env_include_all=False,
+                            anti_limit=4):
     merged = []
-    if include_code_device:
-        c_hits = exp.search_entries(
-            store, categories=["code"], query=query, model_type=model_type,
-            framework=framework, limit=code_limit, include_all=True,
+    if include_roofline:
+        rf_hits = exp.search_entries(
+            store, categories=["roofline_profiling"], query=query, model_type=model_type,
+            framework=framework, limit=roofline_limit, include_all=True,
             soc_version=soc_version, cann_version=cann_version,
             torch_npu_version=torch_npu_version, mode=mode,
         )
-        d_hits = exp.search_entries(
-            store, categories=["device"], query=query, model_type=model_type,
-            framework=framework, limit=device_limit, include_all=True,
+        merged = _merge_unique(merged, rf_hits)
+    if include_env:
+        env_hits = exp.search_entries(
+            store, categories=["env_setup"], query=query, model_type=model_type,
+            framework=framework, limit=env_limit, include_all=env_include_all,
             soc_version=soc_version, cann_version=cann_version,
             torch_npu_version=torch_npu_version, mode=mode,
         )
-        merged = _merge_unique(merged, c_hits + d_hits)
-    roles = ["warmstart", "cpu_host", "npu_compute", "memory_graph"]
+        merged = _merge_unique(merged, env_hits)
+
+    # Always recall optimization/common with a generous floor so L0/patch/lossy_guardrail aren't starved
+    common_hits = exp.search_entries(
+        store, categories=["optimization"], query=query, model_type=model_type,
+        framework=framework, limit=max(per_expert_limit, 6), include_all=True,
+        soc_version=soc_version, cann_version=cann_version,
+        torch_npu_version=torch_npu_version, mode=mode,
+        expert_scope="common", lossless_only=lossless_only,
+    )
+    merged = _merge_unique(merged, common_hits)
+
+    roles = ["cpu_host", "npu_compute", "memory_graph"]
     if world_size > 1:
         roles.append("comm_parallel")
     for role in roles:
@@ -208,11 +216,12 @@ def _balanced_expert_recall(store, *, query, model_type, framework, soc_version,
             framework=framework, limit=per_expert_limit, include_all=True,
             soc_version=soc_version, cann_version=cann_version,
             torch_npu_version=torch_npu_version, mode=mode,
-            expert_role=role, lossless_only=lossless_only,
+            expert_scope=role, lossless_only=lossless_only,
         )
         merged = _merge_unique(merged, r_hits)
+
     anti_hits = exp.search_entries(
-        store, categories=["device", "optimization"], query=query,
+        store, categories=["optimization"], query=query,
         model_type=model_type, framework=framework, limit=anti_limit, include_all=True,
         soc_version=soc_version, cann_version=cann_version,
         torch_npu_version=torch_npu_version, mode=mode,
@@ -251,7 +260,7 @@ def blocked_route(task, out_dir, reason, input_check_path="", provided=None):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="统一调用流程 R0/R2：任务路由与经验召回")
+    parser = argparse.ArgumentParser(description="统一调用流程 R0/R2：任务路由与分阶段隔离经验召回")
     parser.add_argument("--task", choices=TASKS, required=True)
     parser.add_argument("--out-dir", required=True)
     parser.add_argument("--query", default=None, help="经验检索关键词；缺省由 task/repo/entry/mode 自动拼接")
@@ -266,8 +275,8 @@ def main():
                         help="计划执行的 Skill；可重复，缺省按 task 自动生成")
     parser.add_argument("--scope", default=None,
                         help="执行范围记录，如 `end_to_end`、`subtask`、`P1+P2`")
-    parser.add_argument("--stage", choices=("R2", "P0", "P4", "P5"), default=None,
-                        help="递进召回阶段：R2 粗召回 / P0 环境硬作用域刷新 / P4 症状+4-Expert配额刷新 / P5 专家配额")
+    parser.add_argument("--stage", choices=("R2", "P0", "P3", "P4", "P5"), default=None,
+                        help="递进/隔离召回阶段：R2 冷启动 / P0 环境硬作用域 / P3 仅 Roofline / P4-P5 仅优化(common+4专家)")
     parser.add_argument("--world-size", type=int, default=1, help="多卡规模（>1 时启用 comm_parallel 配额）")
     parser.add_argument("--per-expert-limit", type=int, default=5, help="P4/P5 每位专家独立召回配额")
     parser.add_argument("--allow-lossy", action="store_true", help="允许召回 precision_impact=lossy 条目")
@@ -353,7 +362,7 @@ def main():
     should_refresh = (
         args.force_recall
         or existing is None
-        or stage in ("P0", "P4", "P5")
+        or stage in ("P0", "P3", "P4", "P5")
     )
 
     store = args.store or exp.DEFAULT_STORE
@@ -361,12 +370,31 @@ def main():
     if not should_refresh:
         matched = existing
         recall_status = "reused"
+    elif stage == "P3":
+        # P3 Roofline / Profiling stage: ONLY roofline_profiling domain (zero env/opt noise)
+        matched = exp.search_entries(
+            store,
+            categories=["roofline_profiling"],
+            query=query,
+            model_type=model_type,
+            framework=framework,
+            limit=max(args.limit, 15),
+            include_all=True,
+            soc_version=soc_version,
+            cann_version=cann_version,
+            torch_npu_version=torch_npu_version,
+            mode=mode_val,
+        )
+        categories = ["roofline_profiling"]
+        recall_status = "refreshed_p3"
+        atomic_write_json(recall_path, matched)
     elif stage in ("P4", "P5"):
+        # P4/P5 Optimization stage: ONLY optimization domain (common + active experts + anti_pattern)
         symptom_list = extract_profiling_symptoms(out_dir)
         sym_query = " ".join(part for part in [query, *symptom_list] if part).strip()
         sym_hits = exp.search_entries(
             store,
-            categories=["device", "optimization"],
+            categories=["optimization"],
             query=sym_query,
             model_type=model_type,
             framework=framework,
@@ -382,27 +410,44 @@ def main():
             soc_version=soc_version, cann_version=cann_version,
             torch_npu_version=torch_npu_version, mode=mode_val,
             world_size=args.world_size, per_expert_limit=args.per_expert_limit,
-            lossless_only=lossless_only, include_code_device=False, anti_limit=4,
+            lossless_only=lossless_only,
+            include_roofline=False, include_env=False, anti_limit=4,
         )
         prior_scoped = [
             item for item in (existing or [])
             if isinstance(item, dict)
+            and exp.canonical_category(item.get("category", "optimization"), entry=item) == "optimization"
             and exp._passes_hard_scope(item, soc_version, cann_version, torch_npu_version, mode_val)
             and (not lossless_only or item.get("precision_impact") != "lossy")
         ]
         matched = _merge_unique(sym_hits, _merge_unique(role_hits, prior_scoped))
+        categories = ["optimization"]
         recall_status = f"refreshed_{stage.lower()}"
         atomic_write_json(recall_path, matched)
     elif stage == "P0":
         if args.task == "end_to_end":
-            matched = _balanced_expert_recall(
+            # P0 env intake + hard scope refresh (keeps scoped optimization entries for legacy/end-to-end continuity)
+            p0_comm = []
+            q_low = (query or "").lower()
+            if args.world_size > 1 or any(k in q_low for k in ("hccl", "dist", "torchrun", "多卡", "rank")):
+                p0_comm = exp.search_entries(
+                    store, categories=["optimization"], query=query, model_type=model_type,
+                    framework=framework, limit=4, include_all=True,
+                    soc_version=soc_version, cann_version=cann_version,
+                    torch_npu_version=torch_npu_version, mode=mode_val,
+                    expert_scope="comm_parallel", phase="P0", lossless_only=lossless_only,
+                )
+            base_hits = _balanced_expert_recall(
                 store, query=query, model_type=model_type, framework=framework,
                 soc_version=soc_version, cann_version=cann_version,
                 torch_npu_version=torch_npu_version, mode=mode_val,
                 world_size=args.world_size, per_expert_limit=min(args.per_expert_limit, 4),
-                lossless_only=lossless_only, include_code_device=True,
-                code_limit=4, device_limit=4, anti_limit=3,
+                lossless_only=lossless_only,
+                include_roofline=True, roofline_limit=6,
+                include_env=True, env_limit=6, env_include_all=True,
+                anti_limit=3,
             )
+            matched = _merge_unique(p0_comm, base_hits)
         else:
             matched = exp.search_entries(
                 store,
@@ -425,8 +470,10 @@ def main():
             soc_version=soc_version, cann_version=cann_version,
             torch_npu_version=torch_npu_version, mode=mode_val,
             world_size=args.world_size, per_expert_limit=3,
-            lossless_only=lossless_only, include_code_device=True,
-            code_limit=4, device_limit=4, anti_limit=2,
+            lossless_only=lossless_only,
+            include_roofline=True, roofline_limit=5,
+            include_env=True, env_limit=3, env_include_all=False,
+            anti_limit=2,
         )
         recall_status = "matched" if matched else "no_match"
         atomic_write_json(recall_path, matched)
@@ -446,11 +493,16 @@ def main():
         recall_status = "matched" if matched else "no_match"
         atomic_write_json(recall_path, matched)
 
+    by_domain_counts = {}
     by_expert_counts = {}
     for item in matched:
-        if isinstance(item, dict) and item.get("expert_role"):
-            r = item["expert_role"]
-            by_expert_counts[r] = by_expert_counts.get(r, 0) + 1
+        if not isinstance(item, dict):
+            continue
+        dom = item.get("category") or "unknown"
+        by_domain_counts[dom] = by_domain_counts.get(dom, 0) + 1
+        scope = item.get("expert_scope") or item.get("expert_role")
+        if dom == "optimization" and scope:
+            by_expert_counts[scope] = by_expert_counts.get(scope, 0) + 1
 
     route_payload = {
         "schema_version": 1,
@@ -469,6 +521,7 @@ def main():
             "count": len(matched),
             "recall_stage": stage or "R2",
             "lossless_only": lossless_only if (stage in ("P0", "P4", "P5") or args.task == "end_to_end") else False,
+            "by_domain_counts": by_domain_counts,
             "by_expert_counts": by_expert_counts,
             "symptoms_extracted": symptom_list,
             "anti_pattern_count": sum(1 for item in matched if isinstance(item, dict) and item.get("polarity") == "anti_pattern"),

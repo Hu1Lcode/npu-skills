@@ -1,0 +1,520 @@
+[
+  {
+    "id": "code-20261125-000001",
+    "category": "optimization",
+    "title": "DrivingSDK model_examples 的阅读顺序：README → install 脚本 → patch → test → migrate_to_ascend",
+    "symptom": "第一次看 DrivingSDK 模型示例，不知道适配代码在哪里、怎么跑性能/精度，容易直接改上游源码。",
+    "action": "先读 README 的版本表、安装步骤、训练/性能脚本和结果表；再看 `install_<Model>.sh` 如何拉源码、打 patch、编译 mmcv；`migrate_to_ascend/` 下通常有 `patch.py`、`train.py`、`test.py`、`train_8p.sh`；原始模型源码保持不改，适配通过 runtime Patcher 加载。",
+    "evidence": {
+      "source": "DrivingSDK/docs/zh/features/patcher.md",
+      "detail": "Patcher 文档推荐 migrate_to_ascend 目录布局；Sparse4D、UniAD、PanoOcc、DiffusionDrive 等 README 均采用该结构。"
+    },
+    "confidence": "observed",
+    "tags": [
+      "model-examples",
+      "migrate-to-ascend",
+      "patcher",
+      "code-reading"
+    ],
+    "applies_to": {
+      "model_types": [
+        "any"
+      ],
+      "frameworks": [
+        "DrivingSDK",
+        "PyTorch",
+        "torch_npu"
+      ],
+      "hardware": [
+        "Ascend910"
+      ],
+      "software": {}
+    },
+    "caveats": [
+      "不同模型目录结构略有差异，以 README 和 install 脚本为准",
+      "不要把示例 README 的版本表当成当前环境实际版本，先核对"
+    ],
+    "source_run": "DrivingSDK/docs/zh/features/patcher.md",
+    "created_at": "2026-11-25",
+    "last_verified": "2026-11-25",
+    "usage": {
+      "applied": 0,
+      "success": 0,
+      "failed": 0
+    },
+    "sub_category": "patch_mechanism",
+    "sop_phases": [
+      "P1",
+      "P5a"
+    ],
+    "expert_role": "common",
+    "edit_layer": 0,
+    "precision_impact": "lossless",
+    "polarity": "positive",
+    "expert_scope": "common"
+  },
+  {
+    "id": "code-20261125-000002",
+    "category": "optimization",
+    "title": "一键 Patcher：apply() 必须在所有 import 之前，replace_import 对已导入模块无效",
+    "symptom": "加了 `default_patcher.apply()` 但 patch 不生效，或 `replace_import` 只打印 warning。",
+    "action": "把 `from mx_driving.patcher import default_patcher; default_patcher.apply()` 放在训练/测试脚本最顶部、任何模型/三方库 import 之前；`replace_import` 在目标模块已进入 `sys.modules` 时会跳过，需要把 apply 提前或改用其他导入控制。`skip_import` 用于顶层 import 但实际不走 CUDA 的模块，`inject_import` 用于父模块未导出的类。",
+    "evidence": {
+      "source": "DrivingSDK/docs/zh/features/patcher.md",
+      "detail": "Patcher 文档明确 apply() 必须在所有其他 import 之前；replace_import 对已导入模块会跳过并 warning；给出 skip_import/replace_import/inject_import 的适用场景。"
+    },
+    "confidence": "observed",
+    "tags": [
+      "patcher",
+      "import-order",
+      "replace-import",
+      "skip-import",
+      "inject-import"
+    ],
+    "applies_to": {
+      "model_types": [
+        "any"
+      ],
+      "frameworks": [
+        "DrivingSDK",
+        "PyTorch",
+        "torch_npu"
+      ],
+      "hardware": [
+        "Ascend910"
+      ],
+      "software": {}
+    },
+    "caveats": [
+      "Patcher 2.0 与 1.0 API 不同",
+      "关闭必需兼容补丁可能导致模型无法运行",
+      "allow_internal_format 默认关闭"
+    ],
+    "source_run": "DrivingSDK/docs/zh/features/patcher.md",
+    "created_at": "2026-11-25",
+    "last_verified": "2026-11-25",
+    "usage": {
+      "applied": 0,
+      "success": 0,
+      "failed": 0
+    },
+    "sub_category": "patch_mechanism",
+    "sop_phases": [
+      "P1",
+      "P5a"
+    ],
+    "expert_role": "common",
+    "edit_layer": 0,
+    "precision_impact": "lossless",
+    "polarity": "positive",
+    "expert_scope": "common"
+  },
+  {
+    "id": "code-20261125-000005",
+    "category": "optimization",
+    "title": "区分模型补丁、依赖补丁和推理增量补丁，按 README 顺序应用",
+    "symptom": "补丁 apply 失败或应用后功能异常；训练补丁和推理补丁混用，或跨 commit 强行打补丁。",
+    "action": "模型补丁改上游源码；依赖补丁改 mmcv/mmdet/mmdet3d/site-packages；NPU 推理补丁可能是训练补丁之上的增量（如 Spirit-v1.5 先训练补丁再 `spirit_v15_npu_inference_inc.patch`；Cosmos-Drive-Dreams 先 `Cosmos_Drive_Dreams.patch` 再子仓 `Cosmos_Transfer1.patch`）。应用前 `git apply --check`，严格匹配 README 的 commit id。",
+    "evidence": {
+      "source": "DrivingSDK/model_examples/Spirit-v1.5/inference/README.md",
+      "detail": "Spirit-v1.5 推理补丁明确要求先训练补丁、再推理增量；Cosmos-Drive-Dreams README 说明两级 patch 链；Sparse4D README 固定上游 commit 并只应用检查通过的 patch。"
+    },
+    "confidence": "observed",
+    "tags": [
+      "patch",
+      "apply-order",
+      "inference",
+      "dependency",
+      "code-reading"
+    ],
+    "applies_to": {
+      "model_types": [
+        "any"
+      ],
+      "frameworks": [
+        "DrivingSDK",
+        "PyTorch",
+        "torch_npu"
+      ],
+      "hardware": [
+        "Ascend910"
+      ],
+      "software": {}
+    },
+    "caveats": [
+      "补丁只保证指定 commit，不要用 --reject 强行应用到其他版本",
+      "补丁顺序错会冲突",
+      "推理补丁可能依赖训练补丁的文件改动"
+    ],
+    "source_run": "DrivingSDK/model_examples/Spirit-v1.5/inference/README.md",
+    "created_at": "2026-11-25",
+    "last_verified": "2026-11-25",
+    "usage": {
+      "applied": 0,
+      "success": 0,
+      "failed": 0
+    },
+    "sub_category": "patch_mechanism",
+    "sop_phases": [
+      "P1",
+      "P5a"
+    ],
+    "expert_role": "common",
+    "edit_layer": 0,
+    "precision_impact": "lossless",
+    "polarity": "positive",
+    "expert_scope": "common"
+  },
+  {
+    "id": "code-20261125-000006",
+    "category": "optimization",
+    "title": "用 --disable-patch / --no-legacy-optimizations 隔离单个补丁做单点测试",
+    "symptom": "Patcher 2.0 集成后性能变化不知道来自哪个补丁；某个可选性能补丁引入精度问题，需要单独回退。",
+    "action": "Sparse4D migrate_to_ascend 支持 `--disable-patch=NAME`（可重复）、`SPARSE4D_PATCH_DISABLE` 逗号分隔；`--no-legacy-optimizations` 或 `SPARSE4D_PATCH_DISABLE='*'` 只关可选性能补丁（sparse4d_project_points/detection_blocks/detection_target/head，A5 focal_loss），保留算子加载、并行和优化器等兼容补丁；`--no-sparse4d-patch` 跳过全部模型补丁仅用于诊断。",
+    "evidence": {
+      "source": "DrivingSDK/model_examples/Sparse4D/README.md",
+      "detail": "Sparse4D README 明确列出 --disable-patch、--no-legacy-optimizations、--no-sparse4d-patch 的语义和可选性能补丁名单。"
+    },
+    "confidence": "observed",
+    "tags": [
+      "patcher",
+      "single-point-test",
+      "disable-patch",
+      "ablation"
+    ],
+    "applies_to": {
+      "model_types": [
+        "perception",
+        "BEV",
+        "any"
+      ],
+      "frameworks": [
+        "DrivingSDK",
+        "PyTorch",
+        "torch_npu"
+      ],
+      "hardware": [
+        "Ascend910"
+      ],
+      "software": {}
+    },
+    "caveats": [
+      "关闭必需兼容补丁可能导致无法运行",
+      "单点测试保持其他条件一致",
+      "用 patch 名精确控制，不要直接改源码"
+    ],
+    "source_run": "DrivingSDK/model_examples/Sparse4D/README.md",
+    "created_at": "2026-11-25",
+    "last_verified": "2026-11-25",
+    "usage": {
+      "applied": 0,
+      "success": 0,
+      "failed": 0
+    },
+    "sub_category": "patch_mechanism",
+    "sop_phases": [
+      "P5a",
+      "P5b"
+    ],
+    "expert_role": "common",
+    "edit_layer": 0,
+    "precision_impact": "lossless",
+    "polarity": "positive",
+    "expert_scope": "common"
+  },
+  {
+    "id": "code-20261125-000008",
+    "category": "optimization",
+    "title": "推理补丁常见坑：权重构造 dtype、采样噪声原地写、可选依赖",
+    "symptom": "推理结果与 GPU 偏差大；重复调用时输入噪声被修改；缺少 wandb 等非必要依赖导致 import 失败。",
+    "action": "离线构造 backbone 用 fp32（见 Spirit-v1.5 推理补丁）；Euler 采样对调用方传入的 `noise` 做 `clone()`，避免 denoise 原地更新覆写输入；wandb 改可选导入；推理补丁通常要在训练补丁之上按顺序应用。",
+    "evidence": {
+      "source": "DrivingSDK/model_examples/Spirit-v1.5/inference/README.md",
+      "detail": "README 主要改动包括 transfer_to_npu、离线骨干构造强制 fp32、Euler 采样 noise clone、wandb 可选导入；常见问题列出 backbone 精度偏差和 ModuleNotFoundError wandb。"
+    },
+    "confidence": "observed",
+    "tags": [
+      "inference",
+      "backbone",
+      "noise",
+      "clone",
+      "wandb",
+      "patch"
+    ],
+    "applies_to": {
+      "model_types": [
+        "VLA",
+        "DiT",
+        "world-model"
+      ],
+      "frameworks": [
+        "PyTorch",
+        "torch_npu"
+      ],
+      "hardware": [
+        "Ascend910"
+      ],
+      "software": {}
+    },
+    "caveats": [
+      "推理补丁与训练补丁可能修改同一文件，按 README 顺序应用",
+      "合成输入测试只能测时延，不能评估精度/任务成功率"
+    ],
+    "source_run": "DrivingSDK/model_examples/Spirit-v1.5/inference/README.md",
+    "created_at": "2026-11-25",
+    "last_verified": "2026-11-25",
+    "usage": {
+      "applied": 0,
+      "success": 0,
+      "failed": 0
+    },
+    "sub_category": "patch_mechanism",
+    "sop_phases": [
+      "P1",
+      "P5a"
+    ],
+    "expert_role": "common",
+    "edit_layer": 0,
+    "precision_impact": "lossless",
+    "polarity": "positive",
+    "expert_scope": "common"
+  },
+  {
+    "id": "opt-20261125-000001",
+    "category": "optimization",
+    "title": "P5 无损优化分层顺序：Layer 0 (Warm-start) → L1 (cpu_host) → L2 (npu_compute) → L3 (comm_parallel) → L4 (memory_graph)",
+    "symptom": "模型刚迁移完可跑，但性能低于竞品；不知道先做哪类优化，或一上来就改模型代码导致验证成本高。",
+    "action": "严格按 plan_experts.py 的确定性 stack_order 推进：Layer 0 基础环境变量组 → Layer 1 cpu_host（同步点/冗余/异步加载）→ Layer 2 npu_compute（融合算子/16-32对齐/npu_prefetch）→ Layer 3 comm_parallel（多卡通信计算掩盖）→ Layer 4 memory_graph（静态图/重计算/显存治理，最后叠加）；P5a 在 Wave 1/2 沙箱并行筛选，P5b 单 Agent 严格串行叠加",
+    "evidence": {
+      "source": "DrivingSDK/docs/zh/migration_tuning/model_optimization.md",
+      "detail": "DrivingSDK 把优化分为框架级、算子级、Host Bound 脚本级三层，并强调 profiling-first。"
+    },
+    "confidence": "observed",
+    "tags": [
+      "optimization-order",
+      "layer-order",
+      "4-expert",
+      "lossless",
+      "warmstart"
+    ],
+    "applies_to": {
+      "model_types": [
+        "DiT",
+        "world-model",
+        "VLA",
+        "transformer",
+        "any"
+      ],
+      "frameworks": [
+        "PyTorch",
+        "torch_npu",
+        "DrivingSDK"
+      ],
+      "hardware": [
+        "Ascend910"
+      ],
+      "software": {}
+    },
+    "caveats": [
+      "不要跳过基线；每个优化点都要单独验证性能和精度",
+      "融合算子不是越多越好，要看 profiling 热点和精度约束"
+    ],
+    "source_run": "DrivingSDK/docs/zh/migration_tuning/model_optimization.md",
+    "created_at": "2026-11-25",
+    "last_verified": "2026-11-25",
+    "usage": {
+      "applied": 0,
+      "success": 0,
+      "failed": 0
+    },
+    "sub_category": "layer0_warmstart",
+    "expert_role": "common",
+    "edit_layer": 0,
+    "precision_impact": "lossless",
+    "sop_phases": [
+      "P4",
+      "P5a",
+      "P5b"
+    ],
+    "polarity": "positive",
+    "expert_scope": "common"
+  },
+  {
+    "id": "opt-20261125-000002",
+    "category": "optimization",
+    "title": "Host 侧优先启用 TorchNPU 基础环境变量组",
+    "symptom": "NPU 算力未跑满、AICore 利用率低，单步时间中 Host 下发/调度占比高，或存在小算子多、显存碎片；常见于检测、规控和世界模型训练。",
+    "action": "默认先启用基础组：`TASK_QUEUE_ENABLE=2`（二级流水下发）、`CPU_AFFINITY_CONF=2`（细粒度绑核）、`PYTORCH_NPU_ALLOC_CONF=expandable_segments:True`（显存碎片）；再按需验证 `COMBINED_ENABLE=1`（相邻非连续算子合并下发）。成组应用、成组测量，记录单步/E2E 时间与精度；若某项明显无效或负收益，可在组内移除并说明。",
+    "evidence": {
+      "source": "DrivingSDK/docs/zh/migration_tuning/model_optimization.md",
+      "detail": "DrivingSDK 文档示例使用 TASK_QUEUE_ENABLE=2、COMBINED_ENABLE=1；本经验按当前实践采用 CPU_AFFINITY_CONF=2（细粒度绑核），具体取值按版本实测。"
+    },
+    "confidence": "observed",
+    "tags": [
+      "host-bound",
+      "env",
+      "task-queue",
+      "affinity",
+      "allocator",
+      "pipeline"
+    ],
+    "applies_to": {
+      "model_types": [
+        "DiT",
+        "world-model",
+        "VLA",
+        "transformer",
+        "any"
+      ],
+      "frameworks": [
+        "PyTorch",
+        "torch_npu",
+        "DrivingSDK"
+      ],
+      "hardware": [
+        "Ascend910"
+      ],
+      "software": {}
+    },
+    "caveats": [
+      "不同 torch_npu 版本对变量支持不同；开启后需重测基线",
+      "COMBINED_ENABLE 只对相邻非连续算子组合有效",
+      "环境变量组作为整体成组测量；组内排查时一次只改一个",
+      "PYTORCH_NPU_ALLOC_CONF 与 PYTORCH_ALLOC_CONF 不能同时设置"
+    ],
+    "source_run": "DrivingSDK/docs/zh/migration_tuning/model_optimization.md",
+    "created_at": "2026-11-25",
+    "last_verified": "2026-11-25",
+    "usage": {
+      "applied": 0,
+      "success": 0,
+      "failed": 0
+    },
+    "sub_category": "layer0_warmstart",
+    "expert_role": "common",
+    "edit_layer": 0,
+    "precision_impact": "lossless",
+    "sop_phases": [
+      "P5a",
+      "P5b"
+    ],
+    "polarity": "positive",
+    "expert_scope": "common"
+  },
+  {
+    "id": "opt-20261125-000005",
+    "category": "optimization",
+    "title": "NPU 内部格式 allow_internal_format 是性能/精度开关，默认先关闭",
+    "symptom": "图模式或 Patcher 开启 NPU 内部格式后性能提升，但输出精度异常；或与竞品精度对不上。",
+    "action": "先用 `patcher.disallow_internal_format()` 保持禁用；确认模型精度通过后，再尝试 `default_patcher.allow_internal_format()`，逐模块比较 cosine 与 max_abs_diff，只有收益明确大于精度风险才保留。",
+    "evidence": {
+      "source": "DrivingSDK/docs/zh/features/patcher.md",
+      "detail": "Patcher 文档把 allow_internal_format 列为可能提升性能但需验证精度的开关；Sparse4D README 说明旧适配显式设为 False，当前入口用 patcher.disallow_internal_format() 保持关闭。"
+    },
+    "confidence": "observed",
+    "tags": [
+      "internal-format",
+      "precision",
+      "patcher",
+      "layout"
+    ],
+    "applies_to": {
+      "model_types": [
+        "DiT",
+        "world-model",
+        "VLA",
+        "transformer"
+      ],
+      "frameworks": [
+        "PyTorch",
+        "torch_npu",
+        "DrivingSDK"
+      ],
+      "hardware": [
+        "Ascend910"
+      ],
+      "software": {}
+    },
+    "caveats": [
+      "内部格式会改变 layout，部分算子不支持",
+      "VAE/attention 等精度敏感模块尤其要谨慎",
+      "关闭内部格式是保精度基线，不是性能优化"
+    ],
+    "source_run": "DrivingSDK/docs/zh/features/patcher.md",
+    "created_at": "2026-11-25",
+    "last_verified": "2026-11-25",
+    "usage": {
+      "applied": 0,
+      "success": 0,
+      "failed": 0
+    },
+    "sub_category": "layer0_warmstart",
+    "expert_role": "common",
+    "edit_layer": 0,
+    "precision_impact": "op_approx",
+    "sop_phases": [
+      "P5a",
+      "P7"
+    ],
+    "polarity": "positive",
+    "expert_scope": "common"
+  },
+  {
+    "id": "opt-20261224-lossyguard",
+    "category": "optimization",
+    "polarity": "anti_pattern",
+    "title": "默认无损策略下严禁自动实施量化（W8A8/FP8/INT8）与 DiT Cache/稀疏跳步",
+    "symptom": "Cube 计算主导且距 SLO 仍有缺口时，Agent 倾向直接引入 W8A8/FP8 量化、TeaCache/TaylorSeer/PAB 或 RainFusion 稀疏注意力",
+    "action": "在默认 lossless_only=true 下，所有有损候选一律经 plan_experts.py 拦截至 deferred_lossy_items[] 并在报告中列出缺口与审批项；仅当用户显式批准并传入 --allow-lossy 后才允许进入 P5a 实验队列",
+    "failure_boundary": "未取得用户显式批准及 --allow-lossy 参数前禁止实施",
+    "evidence": {
+      "detail": "由 plan_experts.py 与 check_experiment_reports.py 双向硬门禁强制执行"
+    },
+    "confidence": "verified",
+    "tags": [
+      "lossless-only",
+      "quantization",
+      "dit-cache",
+      "teacache",
+      "anti-pattern",
+      "policy"
+    ],
+    "applies_to": {
+      "model_types": [
+        "DiT",
+        "diffusion",
+        "world-model"
+      ],
+      "frameworks": [
+        "torch_npu"
+      ],
+      "hardware": [
+        "any"
+      ],
+      "modes": [
+        "inference",
+        "training"
+      ]
+    },
+    "caveats": [
+      "若无损叠加后仍未达 SLO，应在终局报告中明确剩余差距并交用户拍板"
+    ],
+    "source_run": "npu-skills/policy-v2",
+    "created_at": "2026-12-24",
+    "last_verified": "2026-12-24",
+    "usage": {
+      "applied": 1,
+      "success": 1,
+      "failed": 0
+    },
+    "sub_category": "lossy_guardrail",
+    "expert_role": "common",
+    "edit_layer": 0,
+    "precision_impact": "lossless",
+    "sop_phases": [
+      "P4",
+      "P5a"
+    ],
+    "expert_scope": "common"
+  }
+]

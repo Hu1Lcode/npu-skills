@@ -64,7 +64,7 @@ python <skills_root>/npu-model-tuning/scripts/check_task_inputs.py \
 ### Optional Inputs
 - `<out_dir>/artifacts/model_info.json`：读取 `theoretical_flops_per_step`、`theoretical_bytes_per_step` 计算 `T_hw`；
 - `<out_dir>/artifacts/hardware_spec.json`：记录芯片真实峰值计算能力与 HBM 带宽（模板见 `assets/hardware-spec-template.json`）；
-- `<out_dir>/agent/experience_recall.json`：R2 强制召回的 `optimization` / `device` 经验；
+- `<out_dir>/agent/experience_recall.json`：P3 隔离召回的 `roofline_profiling` 或 P4 隔离召回的 `optimization`（`common` + 4 专家）经验；
 - `analysis_scope=optimization_points` 时不要求 SLO 输入，只产出优化点分析。
 
 ### Standardized Outputs
@@ -82,9 +82,8 @@ python <skills_root>/npu-model-tuning/scripts/check_task_inputs.py \
 
 按需阅读：`references/analysis-method.md`（Roofline v2.0 三层下界公式、SLO 判定、收益区间估算）、`references/optimization-points.md`（双源证据模型、类别、收益与排序）、`references/code-optimization-playbook.md`（按阶段的代码逻辑审查清单）。
 
-0. **Recall prior experience（Step 0 · P4 症状+专家配额召回，强制）**：在任何分析动作之前运行
-   `python <skills_root>/npu-model-tuning/scripts/route_task.py --task optimization_analysis --stage P4 --out-dir <out_dir> --world-size <N> --query "<模型/阶段/SLO/优化点>"`。
-   该脚本读取 `agent/input_check.json`，按 task 映射召回 `optimization` 与 `device` 经验，写入 `<out_dir>/agent/experience_recall.json` 与 `agent/route.json`；上游已有召回结果时复用（`--force-recall` 可刷新）。无命中写 `[]` 并标记 `no_match`，不得跳过。经验只作候选假设，必须与当前 profiling/阶段证据交叉验证。
+0. **Recall prior experience（Step 0 · P3/P4 分阶段隔离召回，强制）**：P3 算 SLO/Roofline 前运行 `--stage P3`（仅召回 `roofline_profiling`，隔离环境与优化噪音）；P4 分析优化点前运行
+   `python <skills_root>/npu-model-tuning/scripts/route_task.py --task optimization_analysis --stage P4 --out-dir <out_dir> --world-size <N> --query "<模型/阶段/SLO/优化点>"`（仅召回 `optimization` 域的 `common` + 4 专家配额 + `anti_pattern`，并由 `plan_p4_scouts.py` 内联 `effective_experience_cards` 注入 `scout_plan.json`）。无命中写 `[]` 并标记 `no_match`，不得跳过。经验只作候选假设，必须与当前 profiling/阶段证据交叉验证。
 1. **校验上游产物**：读取 `<out_dir>/baseline.json`、`<out_dir>/prof/baseline/`、`<out_dir>/pipeline_breakdown.md` 与 `<out_dir>/profiling_analysis.md`。若 `baseline.valid != true`，停止并回到 P2 重测；若 `prof/baseline/` 缺失，停止并说明不能在 P4 重新采集替代 P2 快照（P4 默认只分析 P2 快照，补充采集必须经用户确认并记录原因）。
 2. **SLO 可行性分析（`analysis_scope` 包含 `slo` 时）**：
    - 运行 `python scripts/compute_slo_bounds.py --baseline <out_dir>/baseline.json --profile-dir <out_dir>/prof/baseline --model-info <out_dir>/artifacts/model_info.json --hardware-spec <out_dir>/artifacts/hardware_spec.json --metric <metric> --target "<= <值>" --unit <ms|s> --out <out_dir>/artifacts/slo_feasibility.json`；

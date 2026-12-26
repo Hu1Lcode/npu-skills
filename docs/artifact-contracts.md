@@ -68,7 +68,7 @@
 | `npu-op-optimize` | 代码目录 + 启动脚本 | `<out_dir>/artifacts/slo_feasibility.json`、`<out_dir>/artifacts/optimization_analysis.json`、`<out_dir>/profiling_analysis.md`、`<out_dir>/pipeline_breakdown.md`、`<out_dir>/baseline.json` | `<out_dir>/artifacts/experiment_reports.json`、`<out_dir>/experiment_reports/<item_id>.md`、`<out_dir>/artifacts/fusion_ops.json`、`<out_dir>/artifacts/env.applied.sh`、`<out_dir>/artifacts/optimization_candidates.json`、`<out_dir>/optimization_ledger.md`、`<out_dir>/invasive_candidates.md` |
 | `npu-precision-compare` | 参考输出 vs 候选输出（文件/目录）**或** 两组运行命令 | `<out_dir>/pipeline_breakdown.md` | `<out_dir>/precision_report.md`、`<out_dir>/artifacts/precision/precision_report.json`（及可选逐层 dump） |
 
-> **Step 0 经验召回约定（强制）**：所有 6 个子 Skill 在执行任何业务动作前都必须完成 Step 0 经验召回——运行 `<skills_root>/npu-model-tuning/scripts/route_task.py --task <task> --out-dir <out_dir>`；该脚本读取 `agent/input_check.json`，按 task 映射检索 `code` / `device` / `optimization` 类经验，并写入 `<out_dir>/agent/experience_recall.json` 与 `agent/route.json`。SOP 模式下上游已召回时直接复用；独立调用同样必须执行，**无命中时写入空数组 `[]` 并标记 `no_match`，不得跳过或静默省略该环节**。
+> **Step 0 经验召回约定（强制）**：所有 6 个子 Skill 在执行任何业务动作前都必须完成 Step 0 经验召回——运行 `<skills_root>/npu-model-tuning/scripts/route_task.py --task <task> --out-dir <out_dir>`；该脚本读取 `agent/input_check.json`，按 task 与 `--stage P0/P3/P4` 隔离检索 `roofline_profiling` / `optimization`（`common` + 4 专家）/ `env_setup` 经验，并写入 `<out_dir>/agent/experience_recall.json` 与 `agent/route.json`。SOP 模式下上游已召回时直接复用；独立调用同样必须执行，**无命中时写入空数组 `[]` 并标记 `no_match`，不得跳过或静默省略该环节**。
 
 ## 3. 关键 JSON Schema 约定
 
@@ -204,7 +204,7 @@
 
 ### `agent/route.json`
 - 由 `route_task.py` 生成，记录 R0 任务路由与 R2 经验召回结果；必备字段：`schema_version`、`status`（`ready` / `blocked`）、`task`、`mode`、`out_dir`、`target_skill`、`planned_skills`、`input_check`、`experience_recall`、`next_action`、`generated_at`。
-- `experience_recall` 至少含 `status`（`matched` / `no_match` / `reused` / `refreshed_p0` / `refreshed_p4` / `refreshed_p5` / `blocked`）、`recall_stage`、`lossless_only`、`by_expert_counts`、`symptoms_extracted`、`count`、`categories`、`path`。
+- `experience_recall` 至少含 `status`（`matched` / `no_match` / `reused` / `refreshed_p0` / `refreshed_p3` / `refreshed_p4` / `refreshed_p5` / `blocked`）、`recall_stage`、`lossless_only`、`by_domain_counts`、`by_expert_counts`、`symptoms_extracted`、`count`、`categories`、`path`。
 - P0 产物校验（`validate_artifacts.py --stage P0`）要求该文件存在且 `status=ready`。
 
 ### `agent/experience_recall.json`

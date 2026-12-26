@@ -1,0 +1,551 @@
+[
+  {
+    "id": "dev-20260101-000001",
+    "category": "optimization",
+    "title": "HCCL 不支持 float64，可能导致训练挂起或报错",
+    "symptom": "多卡训练初始化/通信阶段挂起、超时或报 dtype 相关错误；模型里有 float64 张量参与集合通信",
+    "action": "把参与通信和计算的 float64 张量改为 float32；检查 RoPE、位置编码、统计量等容易使用 float64 的代码",
+    "evidence": {
+      "source": "OpenWAM/SIMATE NPU 适配记录",
+      "detail": "HCCL 对 float64 支持差或直接不支持"
+    },
+    "confidence": "observed",
+    "tags": [
+      "HCCL",
+      "float64",
+      "distributed",
+      "hang"
+    ],
+    "applies_to": {
+      "model_types": [
+        "world-model",
+        "VLA",
+        "transformer",
+        "any"
+      ],
+      "frameworks": [
+        "PyTorch",
+        "torch_npu",
+        "DeepSpeed",
+        "any"
+      ]
+    },
+    "caveats": [
+      "改 dtype 后要检查数值精度"
+    ],
+    "source_run": "",
+    "created_at": "2026-01-01",
+    "last_verified": "2026-01-01",
+    "usage": {
+      "applied": 0,
+      "success": 0,
+      "failed": 0
+    },
+    "sub_category": "distributed_runtime",
+    "sop_phases": [
+      "P0",
+      "P5a",
+      "P4"
+    ],
+    "expert_role": "comm_parallel",
+    "edit_layer": 3,
+    "precision_impact": "lossless",
+    "polarity": "positive",
+    "expert_scope": "comm_parallel"
+  },
+  {
+    "id": "dev-20260101-000002",
+    "category": "optimization",
+    "title": "torchrun --standalone 在部分环境会挂起，改用静态 rendezvous",
+    "symptom": "多卡启动时 torchrun --standalone 卡住，没有正常建立 HCCL 通信",
+    "action": "改用静态 rendezvous（显式 MASTER_ADDR/MASTER_PORT/rank/world_size），或按当前 torch_npu 版本使用已验证的启动方式；init_process_group 用 hccl 并指定 device_id",
+    "evidence": {
+      "source": "OpenWAM/SIMATE NPU 适配记录",
+      "detail": "参考历史适配经验；不同 torch_npu/CANN 版本行为可能不同"
+    },
+    "confidence": "observed",
+    "tags": [
+      "torchrun",
+      "HCCL",
+      "rendezvous",
+      "distributed"
+    ],
+    "applies_to": {
+      "model_types": [
+        "any"
+      ],
+      "frameworks": [
+        "PyTorch",
+        "torch_npu",
+        "DeepSpeed"
+      ]
+    },
+    "caveats": [
+      "先确认版本和网络环境",
+      "单卡不要启用 HCCL 相关变量"
+    ],
+    "source_run": "",
+    "created_at": "2026-01-01",
+    "last_verified": "2026-01-01",
+    "usage": {
+      "applied": 0,
+      "success": 0,
+      "failed": 0
+    },
+    "sub_category": "distributed_runtime",
+    "sop_phases": [
+      "P0",
+      "P2",
+      "P4",
+      "P5a"
+    ],
+    "expert_role": "comm_parallel",
+    "edit_layer": 3,
+    "precision_impact": "lossless",
+    "polarity": "positive",
+    "expert_scope": "comm_parallel"
+  },
+  {
+    "id": "dev-20261125-000004",
+    "category": "optimization",
+    "title": "HCCL error code 1/7 或 ACL stream synchronize 507018：先清残留进程",
+    "symptom": "多机训练出现 HCCL error code 1/7；或 `RuntimeError: ACL stream synchronize failed, error code:507018`。",
+    "action": "执行 `pkill -9 python; pkill -9 torchrun` 清理残留进程；用 `npu-smi info` 检查目标卡进程表和 AICore 占用；确认没有其他程序占用后重启训练。",
+    "evidence": {
+      "source": "DrivingSDK/model_examples/Cosmos-Predict2/README.md",
+      "detail": "Cosmos-Predict2 FAQ：多机 HCCL error code 1 或 7 优先考虑进程残留，给出 pkill 命令；BEVFusion FAQ 中 ACL stream synchronize error 507018 也建议清理残留进程。"
+    },
+    "confidence": "observed",
+    "tags": [
+      "hccl",
+      "residual-process",
+      "acl",
+      "distributed",
+      "hang"
+    ],
+    "applies_to": {
+      "model_types": [
+        "any"
+      ],
+      "frameworks": [
+        "PyTorch",
+        "torch_npu"
+      ],
+      "hardware": [
+        "Ascend910"
+      ],
+      "software": {}
+    },
+    "caveats": [
+      "清理前确认不误杀他人任务",
+      "若清理后仍报错，检查 MASTER_ADDR/PORT、rank 和网络配置",
+      "npu-smi 进程表比 HBM 更可靠"
+    ],
+    "source_run": "DrivingSDK/model_examples/Cosmos-Predict2/README.md",
+    "error_patterns": [
+      "HCCL error code 1",
+      "HCCL error code 7",
+      "ACL stream synchronize failed",
+      "error code:507018"
+    ],
+    "created_at": "2026-11-25",
+    "last_verified": "2026-11-25",
+    "usage": {
+      "applied": 0,
+      "success": 0,
+      "failed": 0
+    },
+    "sub_category": "distributed_runtime",
+    "sop_phases": [
+      "P0",
+      "P5a",
+      "P4"
+    ],
+    "expert_role": "comm_parallel",
+    "edit_layer": 3,
+    "precision_impact": "lossless",
+    "polarity": "positive",
+    "expert_scope": "comm_parallel"
+  },
+  {
+    "id": "dev-20261125-000013",
+    "category": "optimization",
+    "title": "DinoV3 reduce 报 PREMUL_SUM 不支持：factor=1 时替换为 SUM",
+    "symptom": "DinoV3 训练 reduce 算子报错，提示当前昇腾版本不支持 `PREMUL_SUM` reduce 算子。",
+    "action": "确认 factor=1 时 `PREMUL_SUM` 与 `SUM` 等价；在 `torch/distributed/distributed_c10d.py` 把 `opts.reduceOp = op` 改为 `opts.reduceOp = torch.distributed.ReduceOp.SUM`；或升级支持 PREMUL_SUM 的 torch_npu。",
+    "evidence": {
+      "source": "DrivingSDK/model_examples/DinoV3/README.md",
+      "detail": "DinoV3 FAQ：PREMUL_SUM 不支持时，factor 为 1 的情况下与 SUM 等价，给出修改 distributed_c10d.py 第 4434 行的方案。"
+    },
+    "confidence": "observed",
+    "tags": [
+      "reduce",
+      "premul-sum",
+      "sum",
+      "dinov3",
+      "distributed"
+    ],
+    "applies_to": {
+      "model_types": [
+        "perception",
+        "transformer",
+        "any"
+      ],
+      "frameworks": [
+        "PyTorch",
+        "torch_npu"
+      ],
+      "hardware": [
+        "Ascend910"
+      ],
+      "software": {}
+    },
+    "caveats": [
+      "只适用于 factor=1 的等价场景",
+      "修改 site-packages 要记录并随 torch 升级重应用"
+    ],
+    "source_run": "DrivingSDK/model_examples/DinoV3/README.md",
+    "error_patterns": [
+      "PREMUL_SUM",
+      "reduceOp",
+      "distributed_c10d.py"
+    ],
+    "created_at": "2026-11-25",
+    "last_verified": "2026-11-25",
+    "usage": {
+      "applied": 0,
+      "success": 0,
+      "failed": 0
+    },
+    "sub_category": "distributed_runtime",
+    "sop_phases": [
+      "P5a",
+      "P4"
+    ],
+    "expert_role": "comm_parallel",
+    "edit_layer": 3,
+    "precision_impact": "lossless",
+    "polarity": "positive",
+    "expert_scope": "comm_parallel"
+  },
+  {
+    "id": "dev-20261125-000016",
+    "category": "optimization",
+    "title": "分布式启动常见错误：HCCL_IF_IP 格式、29500 端口占用、CANN 未 source",
+    "symptom": "`Environment variable [HCCL_IF_IP] is invalid. Reason: it should be 'ip[%ifname]'`；`The server socket has failed to bind to [::]:29500 (errno: 98)`；`ModuleNotFoundError: No module named 'tbe'` 或 import torch_npu 失败。",
+    "action": "HCCL_IF_IP 按 `ip[%ifname]` 格式设置或注释该 export；端口占用时修改 `tools/dist_train.sh` 的 PORT 或 MASTER_PORT；每个新终端先 `source /path/to/Ascend/ascend-toolkit/set_env.sh` 再 import torch_npu；确认 conda 环境与 pip 一致。",
+    "evidence": {
+      "source": "DrivingSDK/model_examples/BEVFusion/README.md",
+      "detail": "BEVFusion FAQ 记录 HCCL_IF_IP 格式和 29500 端口占用；Pi-0.5 inference FAQ 记录找不到 tbe 时需 source CANN set_env.sh。"
+    },
+    "confidence": "observed",
+    "tags": [
+      "distributed",
+      "hccl-if-ip",
+      "port",
+      "cann",
+      "tbe",
+      "torch_npu"
+    ],
+    "applies_to": {
+      "model_types": [
+        "any"
+      ],
+      "frameworks": [
+        "PyTorch",
+        "torch_npu"
+      ],
+      "hardware": [
+        "Ascend910"
+      ],
+      "software": {}
+    },
+    "caveats": [
+      "端口冲突也可能来自残留进程",
+      "HCCL_IF_IP 的网卡名必须实际存在",
+      "source CANN 环境要放在每个新终端"
+    ],
+    "source_run": "DrivingSDK/model_examples/BEVFusion/README.md",
+    "error_patterns": [
+      "HCCL_IF_IP",
+      "errno: 98",
+      "Address already in use",
+      "No module named 'tbe'"
+    ],
+    "created_at": "2026-11-25",
+    "last_verified": "2026-11-25",
+    "usage": {
+      "applied": 0,
+      "success": 0,
+      "failed": 0
+    },
+    "sub_category": "distributed_runtime",
+    "sop_phases": [
+      "P0",
+      "P2",
+      "P4",
+      "P5a"
+    ],
+    "expert_role": "comm_parallel",
+    "edit_layer": 3,
+    "precision_impact": "lossless",
+    "polarity": "positive",
+    "expert_scope": "comm_parallel"
+  },
+  {
+    "id": "dev-20261223-ecd2b6",
+    "category": "optimization",
+    "sub_category": "distributed_runtime",
+    "sop_phases": [
+      "P0",
+      "P2",
+      "P5a",
+      "P4"
+    ],
+    "expert_role": "comm_parallel",
+    "edit_layer": 3,
+    "precision_impact": "lossless",
+    "polarity": "positive",
+    "title": "容器 host 网络下 HCCL 误选 down 状态网桥 br-* 导致 hcclGetRootInfo 错误码 19",
+    "symptom": "vllm serve --omni 启动正常，但首个请求在 _broadcast_rank0_exception 触发 hcclGetRootInfo ret[19] (host NIC link is down)",
+    "action": "在启动脚本显式设置 export HCCL_IF_IP=127.0.0.1 与 export HCCL_SOCKET_IFNAME=lo（单机多卡容器 host 网络场景）",
+    "evidence": {
+      "source": "run:minimax-h3-20261223_v2",
+      "result": "显式绑定 lo 后彻底消除 ret[19]，8 卡推理正常返回 HTTP 200"
+    },
+    "confidence": "verified",
+    "tags": [
+      "hccl",
+      "host-network",
+      "minimax-h3",
+      "err19",
+      "distributed"
+    ],
+    "error_patterns": [
+      "hcclGetRootInfo",
+      "ret[19]",
+      "host NIC link is down"
+    ],
+    "applies_to": {
+      "model_types": [
+        "any"
+      ],
+      "frameworks": [
+        "vllm-omni",
+        "torch_npu"
+      ],
+      "hardware": [
+        "Ascend910_9362"
+      ],
+      "software": {
+        "cann": "9.3.0",
+        "torch_npu": "2.10.0.post7"
+      },
+      "soc_versions": [
+        "Ascend910"
+      ],
+      "cann_versions": [
+        "9.3"
+      ],
+      "modes": [
+        "inference",
+        "training"
+      ]
+    },
+    "caveats": [
+      "仅适用于单机多卡 host 网络容器；多机跨节点通信须改为真实 RoCE/HCCS 物理网卡名"
+    ],
+    "source_run": "run:minimax-h3-20261223_v2",
+    "created_at": "2026-12-23",
+    "last_verified": "2026-12-23",
+    "usage": {
+      "applied": 1,
+      "success": 1,
+      "failed": 0
+    },
+    "expert_scope": "comm_parallel"
+  },
+  {
+    "id": "opt-20261125-000016",
+    "category": "optimization",
+    "title": "VLM+DiT 训练：按 Transformer block 做 FSDP + BF16 参数/梯度归约 + RMSNorm/RoPE 融合",
+    "symptom": "VLM+DiT 全参训练显存压力大，FSDP 通信开销高；Qwen3-VL 的 RMSNorm/RoPE 小算子多。",
+    "action": "以 Transformer block 为单位包 FSDP（避免整模型包裹）；参数和梯度归约使用 BF16；Qwen3-VL 的 RMSNorm/RoPE 用 NPU 融合算子；优化器换 fused AdamW。",
+    "evidence": {
+      "source": "DrivingSDK/model_examples/Spirit-v1.5/README.md",
+      "detail": "Spirit-v1.5 在 Atlas 800T A2 8 卡、global batch 256 下 FPS 72.2，竞品 62.90；变更说明明确采用按 Transformer 块划分的 FSDP、BF16 参数/梯度归约、Qwen3-VL RMSNorm/RoPE 融合及 fused AdamW。"
+    },
+    "confidence": "verified",
+    "tags": [
+      "fsdp",
+      "bf16",
+      "rmsnorm",
+      "rope",
+      "transformer",
+      "vlm",
+      "dit"
+    ],
+    "applies_to": {
+      "model_types": [
+        "VLA",
+        "world-model",
+        "DiT",
+        "transformer"
+      ],
+      "frameworks": [
+        "PyTorch",
+        "torch_npu",
+        "FSDP"
+      ],
+      "hardware": [
+        "Ascend910"
+      ],
+      "software": {}
+    },
+    "caveats": [
+      "BF16 归约可能影响收敛/精度，需做 loss 和 cosine 对比",
+      "block 粒度要按模型结构调整",
+      "RMSNorm 融合注意 fp32→bf16 精度陷阱"
+    ],
+    "source_run": "DrivingSDK/model_examples/Spirit-v1.5/README.md",
+    "created_at": "2026-11-25",
+    "last_verified": "2026-11-25",
+    "usage": {
+      "applied": 1,
+      "success": 0,
+      "failed": 0
+    },
+    "notes": [
+      "R5 采用为 OA-04/OA-05 的 RMSNorm/RoPE 融合假设，P4 分析完成但 P5 未执行，待实测"
+    ],
+    "sub_category": "layer3_comm_parallel",
+    "expert_role": "comm_parallel",
+    "edit_layer": 3,
+    "precision_impact": "op_approx",
+    "sop_phases": [
+      "P5a"
+    ],
+    "polarity": "positive",
+    "expert_scope": "comm_parallel"
+  },
+  {
+    "id": "opt-20261125-000017",
+    "category": "optimization",
+    "title": "Cosmos-Transfer1 7B：把 FSDP checkpoint 转成 TP 分片再推理",
+    "symptom": "Cosmos 7B 权重以 FSDP 形式保存，直接按 TP 并行加载时切分不匹配、加载失败或结果异常。",
+    "action": "使用 DrivingSDK 提供的 `convert_ckpt_fsdp_to_tp.py` 将 FSDP checkpoint 切分为 8 份 TP checkpoint，再按 TP=8 启动推理。",
+    "evidence": {
+      "source": "DrivingSDK/model_examples/Cosmos-Transfer1/README.md",
+      "detail": "README 提供 convert_ckpt_fsdp_to_tp.py，将 FSDP checkpoint 转为 8 个 TP checkpoint；并给出 8 卡混精推理时延对比。"
+    },
+    "confidence": "observed",
+    "tags": [
+      "cosmos",
+      "fsdp",
+      "tp",
+      "checkpoint",
+      "inference"
+    ],
+    "applies_to": {
+      "model_types": [
+        "world-model",
+        "DiT"
+      ],
+      "frameworks": [
+        "cosmos-framework",
+        "PyTorch",
+        "torch_npu"
+      ],
+      "hardware": [
+        "Ascend910"
+      ],
+      "software": {}
+    },
+    "caveats": [
+      "TP 度固定为 8",
+      "转换后需与原始 FSDP 输出做一致性对比",
+      "TP 切分依赖模型结构，换模型要重新确认"
+    ],
+    "source_run": "DrivingSDK/model_examples/Cosmos-Transfer1/README.md",
+    "created_at": "2026-11-25",
+    "last_verified": "2026-11-25",
+    "usage": {
+      "applied": 0,
+      "success": 0,
+      "failed": 0
+    },
+    "sub_category": "layer3_comm_parallel",
+    "expert_role": "comm_parallel",
+    "edit_layer": 3,
+    "precision_impact": "lossless",
+    "sop_phases": [
+      "P5a"
+    ],
+    "polarity": "positive",
+    "expert_scope": "comm_parallel"
+  },
+  {
+    "id": "opt-20261125-000025",
+    "category": "optimization",
+    "title": "TORCH_HCCL_ZERO_COPY 仅 A3；HCCL_OP_EXPANSION_MODE=CCU_SCHED 仅 950",
+    "symptom": "FastWAM/StarVLA 设置 `TORCH_HCCL_ZERO_COPY=1` 后启动报错；在 910b/950 上开启 `HCCL_OP_EXPANSION_MODE='CCU_SCHED'` 报错或训练异常。",
+    "action": "A3 才开 `TORCH_HCCL_ZERO_COPY=1`；950 才开 `HCCL_OP_EXPANSION_MODE='CCU_SCHED'`；910b 和 A3 不要开 CCU_SCHED，910b/950 不要开 ZERO_COPY。按机器类型注释/取消注释启动脚本中的 export，而不是运行时临时设置。",
+    "evidence": {
+      "source": "DrivingSDK/model_examples/FastWAM/README.md",
+      "detail": "FastWAM FAQ 明确 TORCH_HCCL_ZERO_COPY 仅支持 A3、910b/950 不能开启，HCCL_OP_EXPANSION_MODE=CCU_SCHED 仅支持 950；StarVLA FAQ 也说 ZERO_COPY 以 A3 为主。"
+    },
+    "confidence": "observed",
+    "tags": [
+      "hccl",
+      "zero-copy",
+      "ccu-sched",
+      "a3",
+      "950",
+      "env"
+    ],
+    "applies_to": {
+      "model_types": [
+        "world-model",
+        "VLA",
+        "any"
+      ],
+      "frameworks": [
+        "PyTorch",
+        "torch_npu"
+      ],
+      "hardware": [
+        "Atlas 800T A3",
+        "Atlas 950 SuperPoD",
+        "Ascend910B"
+      ],
+      "software": {}
+    },
+    "caveats": [
+      "硬件型号以实际芯片为准",
+      "启动脚本里可能硬编码 export，要改脚本源头",
+      "设置错误可能导致 HCCL 初始化失败或 hang"
+    ],
+    "source_run": "DrivingSDK/model_examples/FastWAM/README.md",
+    "error_patterns": [
+      "TORCH_HCCL_ZERO_COPY",
+      "HCCL_OP_EXPANSION_MODE",
+      "CCU_SCHED"
+    ],
+    "created_at": "2026-11-25",
+    "last_verified": "2026-11-25",
+    "usage": {
+      "applied": 0,
+      "success": 0,
+      "failed": 0
+    },
+    "sub_category": "layer3_comm_parallel",
+    "expert_role": "comm_parallel",
+    "edit_layer": 3,
+    "precision_impact": "lossless",
+    "sop_phases": [
+      "P5a"
+    ],
+    "polarity": "positive",
+    "expert_scope": "comm_parallel"
+  }
+]

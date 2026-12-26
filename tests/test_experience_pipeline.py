@@ -138,12 +138,16 @@ def test_experience_promote_merges_and_rejects_secrets(tmp_path: Path):
     assert [x["id"] for x in rep["promoted_updated"]] == ["opt-existing"]
     assert [x["id"] for x in rep["rejected"]] == ["opt-bad-secret"]
 
-    merged = json.loads((dst / "optimization-methods.json").read_text(encoding="utf-8"))
-    by_id = {e["id"]: e for e in merged}
-    assert by_id["opt-existing"]["usage"]["applied"] == 3
-    assert "verified on H3" in by_id["opt-existing"]["notes"]
-    assert by_id["opt-new-clean"]["source_run"] == "run:run_abc"
-    assert by_id["opt-new-clean"]["sub_category"] == "layer2_npu_compute"
+    # Legacy 3-file store promoted into Scheme A sharded destination!
+    cpu_shard = json.loads((dst / "optimization" / "cpu_host.json").read_text(encoding="utf-8"))
+    npu_shard = json.loads((dst / "optimization" / "npu_compute.json").read_text(encoding="utf-8"))
+    assert [e["id"] for e in cpu_shard] == ["opt-existing"]
+    assert cpu_shard[0]["usage"]["applied"] == 3
+    assert "verified on H3" in cpu_shard[0]["notes"]
+    assert [e["id"] for e in npu_shard] == ["opt-new-clean"]
+    assert npu_shard[0]["source_run"] == "run:run_abc"
+    assert npu_shard[0]["sub_category"] == "layer2_npu_compute"
+    assert npu_shard[0]["expert_scope"] == "npu_compute"
 
 
 def test_route_task_3stage_p0_and_p4_per_expert_refresh(tmp_path: Path):
@@ -190,7 +194,22 @@ def test_route_task_3stage_p0_and_p4_per_expert_refresh(tmp_path: Path):
     ids_p0 = {e["id"] for e in json.loads((out_dir / "agent" / "experience_recall.json").read_text(encoding="utf-8"))}
     assert "d-910c" in ids_p0 and "d-910b" not in ids_p0
 
-    # P4 symptom refresh
+    # P3 Roofline isolation refresh (ONLY roofline_profiling)
+    _write_json(store / "roofline-profiling.json", [
+        {"id": "rf-1", "category": "roofline_profiling", "expert_scope": "orchestrator", "sub_category": "profiler_and_roofline", "title": "Vector FMA microbench", "symptom": "silu HBM bound", "action": "use chained FMA", "confidence": "verified", "source_run": "run:x", "evidence": {"ok": 1}, "applies_to": {"soc_versions": ["Ascend910C"]}},
+    ])
+    _write_json(store / "env-setup.json", [
+        {"id": "env-1", "category": "env_setup", "expert_scope": "orchestrator", "sub_category": "env_dependency", "title": "libGL missing", "symptom": "ImportError libGL", "action": "apt install libgl1", "confidence": "observed"},
+    ])
+    p3 = _run(ROUTE_TASK, "--task", "end_to_end", "--stage", "P3", "--out-dir", str(out_dir), "--store", str(store))
+    assert p3.returncode == 0, p3.stderr
+    route_p3 = json.loads((out_dir / "agent" / "route.json").read_text(encoding="utf-8"))
+    assert route_p3["experience_recall"]["status"] == "refreshed_p3"
+    rec_p3 = json.loads((out_dir / "agent" / "experience_recall.json").read_text(encoding="utf-8"))
+    assert rec_p3 and all(e["category"] == "roofline_profiling" for e in rec_p3)
+    assert "rf-1" in {e["id"] for e in rec_p3}
+
+    # P4 symptom refresh (ONLY optimization domain; zero env_setup/roofline_profiling leakage)
     (out_dir / "profiling_analysis.md").write_text("Top hotspot: aclrtFreePhysical 4443ms\n", encoding="utf-8")
     p4 = _run(ROUTE_TASK, "--task", "end_to_end", "--stage", "P4", "--out-dir", str(out_dir), "--store", str(store))
     assert p4.returncode == 0, p4.stderr
@@ -199,6 +218,10 @@ def test_route_task_3stage_p0_and_p4_per_expert_refresh(tmp_path: Path):
     assert "aclrtFreePhysical" in route_p4["experience_recall"]["symptoms_extracted"]
     assert route_p4["experience_recall"]["by_expert_counts"]["cpu_host"] >= 1
     assert route_p4["experience_recall"]["by_expert_counts"]["npu_compute"] >= 1
+    rec_p4 = json.loads((out_dir / "agent" / "experience_recall.json").read_text(encoding="utf-8"))
+    assert rec_p4 and all(e["category"] == "optimization" for e in rec_p4)
+    assert "env-1" not in {e["id"] for e in rec_p4}
+    assert "rf-1" not in {e["id"] for e in rec_p4}
 
 
 def test_harvest_full_schema_draft_and_r5_recall_feedback_gate(tmp_path: Path):
@@ -260,13 +283,14 @@ def test_harvest_full_schema_draft_and_r5_recall_feedback_gate(tmp_path: Path):
     h_rep1 = json.loads((out_dir / "agent" / "experience_harvest.json").read_text(encoding="utf-8"))
     assert h_rep1["recall_feedback"]["unaccounted_ids"] == ["opt-r1"]
 
-    stored = json.loads((store / "optimization-methods.json").read_text(encoding="utf-8"))
-    new_e = [e for e in stored if e["title"] == "H3 allocator unset"][0]
+    mem_shard = json.loads((store / "optimization" / "memory_graph.json").read_text(encoding="utf-8"))
+    new_e = [e for e in mem_shard if e["title"] == "H3 allocator unset"][0]
     assert new_e["polarity"] == "anti_pattern"
     assert new_e["applies_to"]["model_types"] == ["DiT"]
     assert new_e["applies_to"]["soc_versions"] == ["Ascend910"]
     assert new_e["source_run"] == "run:20261223_v2"
     assert new_e["sub_category"] == "layer4_memory_graph"
+    assert new_e["expert_scope"] == "memory_graph"
 
     # R5 validate warns on unaccounted recall_feedback
     (out_dir / "agent" / "result_summary.md").write_text("# summary\n", encoding="utf-8")

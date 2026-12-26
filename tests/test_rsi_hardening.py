@@ -351,7 +351,8 @@ def test_sop_state_lite_mode_downgrades_optional_markdown(tmp_path: Path):
 
 
 def test_experience_seed_entries_and_no_orphan_files():
-    exp = json.loads((ROOT / "skills" / "npu-model-tuning" / "assets" / "experience" / "optimization-methods.json").read_text(encoding="utf-8"))
+    opt_dir = ROOT / "skills" / "npu-model-tuning" / "assets" / "experience" / "optimization"
+    exp = [e for p in sorted(opt_dir.glob("*.json")) for e in json.loads(p.read_text(encoding="utf-8"))]
     ids = {e.get("id") for e in exp}
     assert {"opt-20261222-dit001", "opt-20261222-dit002", "opt-20261222-dit003"} <= ids
 

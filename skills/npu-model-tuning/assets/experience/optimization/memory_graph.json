@@ -1,0 +1,460 @@
+[
+  {
+    "id": "dev-20261125-000012",
+    "category": "optimization",
+    "title": "NPU 上 torch.compile 触发 _triton.py CUDA capability 校验失败",
+    "symptom": "GR00T-N1.6 推理出现 `None >= (9, 0)` / `None >= 7` 类型错误，堆栈位于 `torch/utils/_triton.py`。",
+    "action": "在 `_triton.py` 的设备能力判断前加 `_cap is not None` 保护（或注释 CUDA 校验），让 NPU 跳过 CUDA capability 检查。",
+    "evidence": {
+      "source": "DrivingSDK/model_examples/GR00T-N1.6/README.md",
+      "detail": "FAQ 说明 torch.compile 在 NPU 上会调用 _triton.py 检查 CUDA 设备能力，CUDA 接口返回 None 导致 None >= (9,0) 比较错误；给出 _cap is not None 保护改法。"
+    },
+    "confidence": "observed",
+    "tags": [
+      "torch-compile",
+      "triton",
+      "cuda-check",
+      "npu"
+    ],
+    "applies_to": {
+      "model_types": [
+        "VLA",
+        "any"
+      ],
+      "frameworks": [
+        "PyTorch",
+        "torch_npu"
+      ],
+      "hardware": [
+        "Ascend910"
+      ],
+      "software": {}
+    },
+    "caveats": [
+      "修改 torch 源码是临时补丁，升级后可能被覆盖",
+      "优先使用 torch_npu 官方 compile 路径"
+    ],
+    "source_run": "DrivingSDK/model_examples/GR00T-N1.6/README.md",
+    "error_patterns": [
+      "_triton.py",
+      "None >= (9, 0)",
+      "None >= 7",
+      "torch.compile"
+    ],
+    "created_at": "2026-11-25",
+    "last_verified": "2026-11-25",
+    "usage": {
+      "applied": 0,
+      "success": 0,
+      "failed": 0
+    },
+    "sub_category": "compiler_and_dtype",
+    "sop_phases": [
+      "P5a",
+      "P4"
+    ],
+    "expert_role": "memory_graph",
+    "edit_layer": 4,
+    "precision_impact": "lossless",
+    "polarity": "positive",
+    "expert_scope": "memory_graph"
+  },
+  {
+    "id": "opt-20261125-000013",
+    "category": "optimization",
+    "title": "固定步数扩散推理：预计算 timestep/embedding 查表 + TorchAir prefix/denoise 双图",
+    "symptom": "denoise 循环中每步重复计算 timestep embedding/时间 MLP；动态 shape/控制流使 Host 下发开销大，单步很轻但端到端慢。",
+    "action": "固定 10 步去噪时，离线预计算 10 组 timestep、time embedding 和 time MLP bias；用 TorchAir 分别捕获 prefix prefill 图和固定 10 步 denoise 图；基准用 warmup 2、iterations 10，图编译只算一次性开销。",
+    "evidence": {
+      "source": "DrivingSDK/model_examples/Pi-0.5/inference/README.md",
+      "detail": "Pi-0.5 推理补丁提供 eager NPU 融合和 TorchAir prefix/denoise 双图；预计算固定 10 步 denoise 查找表；Pi-0 推理 README 同样描述该路径。"
+    },
+    "confidence": "observed",
+    "tags": [
+      "diffusion",
+      "denoise",
+      "torchair",
+      "graph",
+      "vla"
+    ],
+    "applies_to": {
+      "model_types": [
+        "VLA",
+        "DiT",
+        "world-model"
+      ],
+      "frameworks": [
+        "LeRobot",
+        "PyTorch",
+        "torch_npu"
+      ],
+      "hardware": [
+        "Ascend910"
+      ],
+      "software": {}
+    },
+    "caveats": [
+      "仅适用于固定步数和固定输入 shape",
+      "步数/分辨率变化需要重新编译图",
+      "合成输入脚本只能测时延，不能评估精度/任务成功率"
+    ],
+    "source_run": "DrivingSDK/model_examples/Pi-0.5/inference/README.md",
+    "created_at": "2026-11-25",
+    "last_verified": "2026-11-25",
+    "usage": {
+      "applied": 0,
+      "success": 0,
+      "failed": 0
+    },
+    "sub_category": "layer4_memory_graph",
+    "expert_role": "memory_graph",
+    "edit_layer": 4,
+    "precision_impact": "op_approx",
+    "sop_phases": [
+      "P5a",
+      "P5b"
+    ],
+    "polarity": "positive",
+    "expert_scope": "memory_graph"
+  },
+  {
+    "id": "opt-20261125-000021",
+    "category": "optimization",
+    "title": "训练吞吐组合：BF16 + AdamW + DeepSpeed ZeRO-1 + 梯度检查点 + 每 rank dataloader workers",
+    "symptom": "单步慢、显存不足，无法开大 batch；模型全参微调时显存和吞吐难以兼顾。",
+    "action": "使用 BF16 混合精度、AdamW、DeepSpeed ZeRO-1（无 CPU/NVMe offload）、gradient checkpointing，并给每个 rank 配置独立 dataloader workers（如 4 个，跨 epoch 复用）。",
+    "evidence": {
+      "source": "DrivingSDK/model_examples/ReCogDrive/README.md",
+      "detail": "ReCogDrive 默认视觉编码器/MLP/语言模型全参微调，BF16/AdamW、ZeRO-1、gradient checkpointing、每 rank 4 workers；Atlas 950 8p FPS 11.246，竞品 4.384。"
+    },
+    "confidence": "verified",
+    "tags": [
+      "bf16",
+      "deepspeed",
+      "zero-1",
+      "gradient-checkpointing",
+      "dataloader",
+      "training"
+    ],
+    "applies_to": {
+      "model_types": [
+        "VLA",
+        "transformer",
+        "world-model"
+      ],
+      "frameworks": [
+        "DeepSpeed",
+        "PyTorch",
+        "torch_npu"
+      ],
+      "hardware": [
+        "Ascend910"
+      ],
+      "software": {}
+    },
+    "caveats": [
+      "ZeRO-1 用显存换吞吐；OOM 时再考虑 ZeRO-2/3",
+      "gradient checkpointing 会增加计算量",
+      "BF16 需做 loss/精度对比"
+    ],
+    "source_run": "DrivingSDK/model_examples/ReCogDrive/README.md",
+    "created_at": "2026-11-25",
+    "last_verified": "2026-11-25",
+    "usage": {
+      "applied": 0,
+      "success": 0,
+      "failed": 0
+    },
+    "sub_category": "layer4_memory_graph",
+    "expert_role": "memory_graph",
+    "edit_layer": 4,
+    "precision_impact": "op_approx",
+    "sop_phases": [
+      "P5a",
+      "P5b"
+    ],
+    "polarity": "positive",
+    "expert_scope": "memory_graph"
+  },
+  {
+    "id": "opt-20261125-000024",
+    "category": "optimization",
+    "title": "Cosmos3 不同硬件 OOM 策略：A3 开重计算/CP=1 受限，950 可关重计算",
+    "symptom": "Cosmos3 在 Atlas 800T A3 上训练 reasoner nano 关闭重计算 OOM；generator super 在 A3 上 CP=1 OOM；reasoner super 在竞品 8×80G 上不冻结参数 OOM。",
+    "action": "Atlas 950 SuperPod 上 reasoner nano 可关闭重计算，A3 上需开启重计算；generator super 默认 lora 模式下 CP=1 仅 950 支持，A3 会 OOM；reasoner super 精度测试时冻结部分参数以适配 80G。",
+    "evidence": {
+      "source": "DrivingSDK/model_examples/Cosmos3/README.md",
+      "detail": "Cosmos3 FAQ 明确列出 Atlas 950 与 Atlas 800T A3 在 recompute/CP/冻结参数上的差异。"
+    },
+    "confidence": "observed",
+    "tags": [
+      "cosmos",
+      "oom",
+      "recompute",
+      "cp",
+      "a3",
+      "950"
+    ],
+    "applies_to": {
+      "model_types": [
+        "world-model",
+        "DiT"
+      ],
+      "frameworks": [
+        "cosmos-framework",
+        "PyTorch",
+        "torch_npu"
+      ],
+      "hardware": [
+        "Atlas 800T A3",
+        "Atlas 950 SuperPoD"
+      ],
+      "software": {}
+    },
+    "caveats": [
+      "不同硬件/显存容量策略不同，不要跨机型照搬",
+      "关重计算省时间但更吃显存",
+      "冻结参数会影响精度/收敛，需单独验证"
+    ],
+    "source_run": "DrivingSDK/model_examples/Cosmos3/README.md",
+    "error_patterns": [
+      "OOM",
+      "out of memory",
+      "recompute",
+      "CP=1"
+    ],
+    "created_at": "2026-11-25",
+    "last_verified": "2026-11-25",
+    "usage": {
+      "applied": 0,
+      "success": 0,
+      "failed": 0
+    },
+    "sub_category": "layer4_memory_graph",
+    "expert_role": "memory_graph",
+    "edit_layer": 4,
+    "precision_impact": "lossless",
+    "sop_phases": [
+      "P5a",
+      "P5b"
+    ],
+    "polarity": "positive",
+    "expert_scope": "memory_graph"
+  },
+  {
+    "id": "opt-20261222-dit001",
+    "category": "optimization",
+    "polarity": "anti_pattern",
+    "title": "ACLGraph 固定 shape 捕获在动态分辨率 DiT 下触发重编译与性能倒退",
+    "symptom": "固定分辨率提速明显，但切换分辨率/帧数后首步耗时暴增、频繁 recompile 或显存峰值抬升",
+    "action": "启用 ACLGraph / npugraph_ex 后必须通过 check_shape_generalization.py 在主分辨率 + 相邻分辨率上做冒烟检查；动态 shape 场景优先按分桶捕获或仅对固定 DiT block 捕获",
+    "failure_boundary": "多分辨率/动态 seq_len 推理且未做 shape 分桶时，严禁直接全局静态图固化",
+    "evidence": {
+      "detail": "多 shape 冒烟检查可提前暴露 recompile_ratio > 1.5 与显存回归"
+    },
+    "confidence": "hypothesis",
+    "tags": [
+      "aclgraph",
+      "npugraph_ex",
+      "dynamic-shape",
+      "dit",
+      "anti-pattern"
+    ],
+    "applies_to": {
+      "model_types": [
+        "diffusion",
+        "DiT"
+      ],
+      "frameworks": [
+        "torch_npu"
+      ],
+      "hardware": [
+        "Ascend910",
+        "Ascend910B",
+        "Ascend910C",
+        "Ascend950"
+      ],
+      "soc_versions": [
+        "Ascend910B",
+        "Ascend910C",
+        "Ascend950"
+      ],
+      "modes": [
+        "inference"
+      ]
+    },
+    "caveats": [
+      "静态固定 shape 批量服务仍可通过 ACLGraph 获得显著下发收益"
+    ],
+    "source_run": "npu-skills/curated-dit-seed",
+    "created_at": "2026-12-22",
+    "last_verified": "2026-12-22",
+    "usage": {
+      "applied": 0,
+      "success": 0,
+      "failed": 0
+    },
+    "sub_category": "layer4_memory_graph",
+    "expert_role": "memory_graph",
+    "edit_layer": 4,
+    "precision_impact": "lossless",
+    "sop_phases": [
+      "P5a",
+      "P7"
+    ],
+    "expert_scope": "memory_graph"
+  },
+  {
+    "id": "opt-20261224-09a077",
+    "category": "optimization",
+    "sub_category": "layer4_memory_graph",
+    "sop_phases": [
+      "P4",
+      "P5a",
+      "P5b"
+    ],
+    "expert_role": "memory_graph",
+    "edit_layer": 4,
+    "precision_impact": "lossless",
+    "polarity": "positive",
+    "title": "流式 DLO 动态卸载场景移除 expandable_segments 可消除 956 对物理显存重映射 (decode -40%)",
+    "symptom": "vllm-omni 流式 DLO 模式下 decode staging gap 达 4.56s；api_statistic.csv 显示 aclrtFreePhysical + aclrtMallocPhysical 各 956 次耗时 4,443.74 ms",
+    "action": "在低常驻/流式 DLO 动态卸载下执行 unset PYTORCH_NPU_ALLOC_CONF 恢复默认 caching allocator，配合峰值 HBM 水位检查",
+    "evidence": {
+      "source": "run:minimax-h3-20261223_v2",
+      "standalone_gain_pct": 5.06,
+      "stacked_e2e_gain_pct": 5.74,
+      "decode_s": "9.86 -> 5.95 (-40%)",
+      "aclrt_physical_ops": "956 -> 0",
+      "cosine": 1.0
+    },
+    "confidence": "verified",
+    "tags": [
+      "memory",
+      "allocator",
+      "expandable_segments",
+      "dlo",
+      "minimax-h3",
+      "lossless"
+    ],
+    "error_patterns": [
+      "aclrtFreePhysical",
+      "aclrtMallocPhysical",
+      "expandable_segments"
+    ],
+    "applies_to": {
+      "model_types": [
+        "DiT",
+        "world-model"
+      ],
+      "frameworks": [
+        "vllm-omni",
+        "torch_npu"
+      ],
+      "hardware": [
+        "Ascend910_9362"
+      ],
+      "software": {
+        "cann": "9.3.0",
+        "torch_npu": "2.10.0.post7"
+      },
+      "soc_versions": [
+        "Ascend910"
+      ],
+      "cann_versions": [
+        "9.3"
+      ],
+      "modes": [
+        "inference"
+      ]
+    },
+    "caveats": [
+      "仅适用于流式 DLO 低常驻水位 (~25 GiB)；若切到高常驻模式（如 50 层常驻逼近 64 GiB），必须重新开启 expandable_segments:True 以防 14.4 GiB allocator 碎片 OOM"
+    ],
+    "source_run": "run:minimax-h3-20261223_v2",
+    "created_at": "2026-12-24",
+    "last_verified": "2026-12-24",
+    "usage": {
+      "applied": 1,
+      "success": 1,
+      "failed": 0
+    },
+    "expert_scope": "memory_graph"
+  },
+  {
+    "id": "opt-20261224-ace144",
+    "category": "optimization",
+    "sub_category": "layer4_memory_graph",
+    "sop_phases": [
+      "P4",
+      "P5a"
+    ],
+    "expert_role": "memory_graph",
+    "edit_layer": 4,
+    "precision_impact": "lossless",
+    "polarity": "anti_pattern",
+    "title": "单独开启 --dlo-no-use-allgather --dlo-resident-layers 40/50 退化 32%~40%",
+    "symptom": "prof/baseline 中 allgatherAicpuKernel 达 10.56s (36%)，但直接改为高常驻层并关闭 AllGather 后 E2E 反而升至 46.30s~49.27s (+31.9%~+40.3%)",
+    "action": "禁止在未跳过请求边界 offload_resident_layers() Hook 的前提下单独提高常驻层数；若需高常驻收益，须配对跨请求常驻 Hook + expandable_segments:True + VAE 常驻省显存",
+    "failure_boundary": "仅在未跳过请求边界 offload_resident_layers() Hook 或未开 expandable_segments:True 时触发退化/OOM；配合跨请求常驻 Hook + expandable_segments:True + VAE 常驻省显存时反转为最优无损配方 (XG-03b: 29.19s, -16.84%)",
+    "evidence": {
+      "source": "run:minimax-h3-20261223_v2",
+      "oa01_no_dlo": "OOM 63.88 GiB",
+      "oa01b_40_layers_ms": 46304.69,
+      "oa01c_50_layers_ms": 49267.71,
+      "xg03b_paired_ms": 29192.47
+    },
+    "confidence": "verified",
+    "tags": [
+      "dlo",
+      "allgather",
+      "resident-layers",
+      "anti-pattern",
+      "minimax-h3",
+      "compound-replan"
+    ],
+    "error_patterns": [
+      "allgatherAicpuKernel",
+      "offload_resident_layers",
+      "dlo-resident-layers"
+    ],
+    "applies_to": {
+      "model_types": [
+        "DiT",
+        "world-model"
+      ],
+      "frameworks": [
+        "vllm-omni",
+        "torch_npu"
+      ],
+      "hardware": [
+        "Ascend910_9362"
+      ],
+      "software": {
+        "cann": "9.3.0",
+        "torch_npu": "2.10.0.post7"
+      },
+      "soc_versions": [
+        "Ascend910"
+      ],
+      "cann_versions": [
+        "9.3"
+      ],
+      "modes": [
+        "inference"
+      ]
+    },
+    "caveats": [
+      "属于典型高潜耦合案例：单测退化时不得永久丢弃，应在 P4 裁判触发 compound_replan 与 allocator/Hook 补丁配对复测"
+    ],
+    "source_run": "run:minimax-h3-20261223_v2",
+    "created_at": "2026-12-24",
+    "last_verified": "2026-12-24",
+    "usage": {
+      "applied": 2,
+      "success": 1,
+      "failed": 1
+    },
+    "expert_scope": "memory_graph"
+  }
+]

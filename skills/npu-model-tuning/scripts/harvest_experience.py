@@ -1,16 +1,18 @@
 #!/usr/bin/env python3
-"""统一调用流程 R5：执行后经验回收（复盘 → 去重 → 沉淀经验库）。
+"""统一调用流程 R5：执行后经验回收（复盘 → 去重 → 沉淀 Scheme A 经验库）。
 
 读取 `<out_dir>/agent/experience_candidates.json`（顶层数组；本次没有可回收
 经验时必须显式写 `[]`），逐条校验后写入经验库，并生成
 `<out_dir>/agent/experience_harvest.json` 记录 added / updated / skipped。
 
 候选条目字段：
-  category        optimization | device | code（必填）
+  category        roofline_profiling | optimization | env_setup（兼容旧别名 code | device）
   title           标题（必填，add 时）
   symptom         现象/触发条件（必填，add 时）
   action          可复用做法（必填，add 时）
   confidence      verified | observed | hypothesis（默认 observed）
+  expert_scope    common | cpu_host | npu_compute | comm_parallel | memory_graph | orchestrator（optimization 必填或自动推断）
+  expert_role     与 expert_scope 同义（向后兼容）
   tags            string[] 或逗号分隔字符串
   applies_to      {model_types, frameworks, hardware, software}
   evidence        object，实测证据（verified 必填）
@@ -18,17 +20,8 @@
   caveats         string[]
   error_patterns  string[]
   update_id       已有经验 id；提供时执行 update 而非 add
-  result          success | failed | inconclusive（update 时可选）
+  result          success | failed | inconclusive | not_applicable（update 时可选）
   note            更新说明（update 时可选）
-
-规则：
-- 与已有经验标题相同或正文相似度 >= 0.82 时拒绝新增，必须改用 `update_id`；
-- `verified` 条目必须提供 `source_run`（或 evidence.source）与非空 `evidence`；
-- 无候选时 status=no_update；全部候选被拒时 status=rejected 且退出码 3。
-
-用法:
-    python harvest_experience.py --out-dir <out_dir>
-    python harvest_experience.py --out-dir <out_dir> --store /path/to/experience
 """
 from __future__ import annotations
 
@@ -45,7 +38,7 @@ if SCRIPT_DIR not in sys.path:
 
 import experience as exp  # noqa: E402
 
-PREFIXES = {"optimization": "opt", "device": "dev", "code": "code"}
+PREFIXES = dict(exp.CATEGORY_PREFIXES)
 
 
 class DuplicateError(ValueError):
@@ -76,13 +69,12 @@ def as_list(value):
 
 
 def build_entry(candidate):
-    category = exp.canonical_category(candidate.get("category"))
+    category = exp.canonical_category(candidate.get("category"), entry=candidate)
     today = date.today().isoformat()
     applies = dict(candidate.get("applies_to") or {}) if isinstance(candidate.get("applies_to"), dict) else {}
-    # 自动兼容顶层平铺的 scope 字段
     for key in ("model_types", "frameworks", "hardware", "soc_versions", "cann_versions", "torch_npu_versions", "modes"):
         if key not in applies and candidate.get(key) is not None:
-            applies[key] = candidate.get(key)
+            applies[key] = candidate[key]
     if "software" not in applies and candidate.get("software") is not None:
         applies["software"] = candidate.get("software")
     software = applies.get("software")
@@ -128,7 +120,7 @@ def build_entry(candidate):
         entry["failure_boundary"] = str(candidate["failure_boundary"]).strip()
     if candidate.get("supersedes"):
         entry["supersedes"] = as_list(candidate.get("supersedes"))
-    for key in ("sub_category", "expert_role", "edit_layer", "precision_impact"):
+    for key in ("sub_category", "expert_scope", "expert_role", "edit_layer", "precision_impact"):
         if candidate.get(key) is not None:
             entry[key] = candidate.get(key)
     if candidate.get("sop_phases") is not None:
@@ -216,8 +208,14 @@ def apply_update(store, candidate):
     errors = exp.verified_errors(target)
     if errors:
         raise ValueError("；".join(errors))
-    category = target.get("category")
-    exp.rewrite_category(store, category, [entry for entry in entries if entry.get("category") == category])
+    exp.infer_taxonomy_fields(target)
+    category = target["category"]
+    scope = target.get("expert_scope") if category == "optimization" else None
+    bucket_entries = [
+        entry for entry in entries
+        if entry.get("category") == category and (scope is None or entry.get("expert_scope") == scope)
+    ]
+    exp.rewrite_bucket(store, category, bucket_entries, expert_scope=scope)
     return target
 
 
@@ -287,6 +285,7 @@ def generate_draft(out_dir, draft_path):
         rep = reports_by_id.get(rid) or {}
         item = items_by_id.get(rid) or {}
         perf = rep.get("performance") if isinstance(rep.get("performance"), dict) else {}
+        role_val = rep.get("expert_role") or item.get("expert_role")
         if verdict == "accept":
             draft.append({
                 "category": "optimization",
@@ -295,7 +294,8 @@ def generate_draft(out_dir, draft_path):
                 "action": str(rep.get("change_summary") or item.get("name") or ""),
                 "confidence": "verified",
                 "polarity": "positive",
-                "expert_role": rep.get("expert_role") or item.get("expert_role"),
+                "expert_scope": role_val,
+                "expert_role": role_val,
                 "edit_layer": rep.get("edit_layer") if rep.get("edit_layer") is not None else item.get("edit_layer"),
                 "applies_to": applies,
                 "evidence": {
@@ -316,7 +316,8 @@ def generate_draft(out_dir, draft_path):
                 "confidence": "verified" if perf.get("gain_pct") is not None else "observed",
                 "polarity": "anti_pattern",
                 "failure_boundary": cp.get("suggested_pairing") or "TODO: 明确失效前提及可能反转结果的组合条件",
-                "expert_role": rep.get("expert_role") or item.get("expert_role"),
+                "expert_scope": role_val,
+                "expert_role": role_val,
                 "edit_layer": rep.get("edit_layer") if rep.get("edit_layer") is not None else item.get("edit_layer"),
                 "applies_to": applies,
                 "evidence": {"source": run_id, "verdict": verdict, "gain_pct": perf.get("gain_pct")},
@@ -397,6 +398,7 @@ def main():
                 report["updated"].append({
                     "id": target.get("id"),
                     "category": target.get("category"),
+                    "expert_scope": target.get("expert_scope") or "orchestrator",
                     "title": target.get("title"),
                     "result": candidate.get("result", ""),
                 })
@@ -410,6 +412,7 @@ def main():
                 report["added"].append({
                     "id": entry["id"],
                     "category": entry["category"],
+                    "expert_scope": entry.get("expert_scope") or "orchestrator",
                     "title": entry["title"],
                 })
                 print(f"[harvest] added {entry['id']} ({entry['title']})")

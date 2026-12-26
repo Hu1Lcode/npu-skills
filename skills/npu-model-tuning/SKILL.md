@@ -58,7 +58,7 @@ metadata:
 |---|---|---|---|
 | **R0** | 任务识别 | 读取用户输入，判定 `task`（七个合法值之一）、`mode`、`out_dir` 与目标 Skill；任务不明确时先问用户，禁止替用户选择 | `<out_dir>/agent/route.json`（与 R2 一并落盘） |
 | **R1** | 输入门禁 | 按 `task` 运行 `scripts/check_task_inputs.py` 检查 L1–L4；`status=blocked` 时按 `<out_dir>/agent/input_request.md` 向用户询问准确值，禁止猜测 | `agent/input_check.json`、`agent/input_request.md` |
-| **R2** | 经验召回（强前置） | 调任何 Skill 前跑 `scripts/route_task.py --task <task> --out-dir <out_dir>`；P0/P4 按 `--stage P0/P4` 递进刷新硬作用域与 4-Expert 症状配额 | `agent/experience_recall.json`、`agent/route.json` |
+| **R2** | 经验召回（强前置） | 调任何 Skill 前跑 `route_task.py`；按 `--stage P0/P3/P4` 隔离 `env_setup`/`roofline_profiling`/`optimization{common,4专家}` | `agent/experience_recall.json`、`agent/route.json` |
 | **R3** | Skill 执行 | `end_to_end` → 本 SOP P0–P8；其他 task → 对应子 Skill。执行方必须读取 `experience_recall.json`，把命中项作为候选假设并记录采用/不采用原因 | 各任务标准产物 |
 | **R4** | 结果总结 | 汇总关键指标、经验使用情况、输出件路径与限制；向用户给出最终输出件 | `<out_dir>/agent/result_summary.md` + 任务主交付物 |
 | **R5** | 经验回收（收尾必做） | 跑 `harvest_experience.py --draft` 生成召回回写桩与草稿，逐条回写 `update_id`（`success/failed/inconclusive/not_applicable`），新经验**写入本地 Skill 经验库**（禁留远端临时目录）并经 `experience.py promote` 回合 Git 仓；无候选写 `[]` 仍必跑 | `agent/experience_candidates.json`、`agent/experience_harvest.json` |
@@ -180,7 +180,7 @@ metadata:
 ### Example 0：单个子任务也走统一入口
 ```text
 用户：只帮我分析 /path/to/prof_dir 这份 torch_npu.profiler 数据，定位瓶颈并给出优化方向。
-执行：R0 识别 task=profiling → R1 check_task_inputs → R2 route_task --task profiling（召回 device/optimization 经验）→ R3 npu-profiling → R4 汇总 profiling_analysis.md 与输出路径 → R5 将可复用瓶颈诊断经验沉淀到经验库。
+执行：R0 识别 task=profiling → R1 check_task_inputs → R2 route_task --task profiling（召回 roofline_profiling/optimization 经验）→ R3 npu-profiling → R4 汇总 profiling_analysis.md 与输出路径 → R5 将可复用瓶颈诊断经验沉淀到经验库。
 ```
 
 ### Example 1：端到端全流程调优

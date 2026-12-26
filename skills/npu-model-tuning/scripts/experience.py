@@ -1,20 +1,18 @@
 #!/usr/bin/env python3
-"""经验库：检索、沉淀、更新调优经验。
+"""经验库：检索、沉淀、更新调优经验（Scheme A：3 领域 × 7 分片）。
 
-默认经验库目录：<skill_root>/experience/（可用环境变量 NPU_TUNE_EXPERIENCE_DIR 覆盖）。
-三类经验（JSON 数组文件；同时兼容读取历史 JSONL 库）：
-  - optimization-methods.json : 常用有效的优化手段
-  - device-issues.json         : 设备/驱动/CANN/torch_npu 常见问题与对策
-  - code-reading.json          : 看代码、找调用链、识别框架结构的经验
+默认经验库目录：<skill_root>/assets/experience/（可用环境变量 NPU_TUNE_EXPERIENCE_DIR 覆盖）。
+目录结构：
+  - roofline-profiling.json          : P1 拆解 / P2 基线与选卡 / P3 Roofline 校准与 Profiler 坑（orchestrator）
+  - env-setup.json                   : P0 依赖版本 / ABI / 系统库 / CUDA 迁移清单（orchestrator，按需兜底）
+  - optimization/
+      - common.json                  : 优化通用（L0 分层顺序与基础 env、补丁机制、默认无损红线）
+      - cpu_host.json                : L1 CPU/Host 调度专家经验
+      - npu_compute.json             : L2 NPU 计算专家经验（含 matmul/fp64/VLM dtype 坑）
+      - comm_parallel.json           : L3 通信与并行专家经验（含 HCCL 分布式运行坑）
+      - memory_graph.json            : L4 显存与静态图专家经验（含 torch.compile 坑）
 
-用法:
-    python experience.py search --query "AICPU RMSNorm" --model-type DiT --framework diffusers
-    python experience.py search --category device --query "HCCL hang" --json out.json
-    python experience.py add --category optimization --title "..." --symptom "..." --action "..." \
-        --confidence observed --tags "fusion,AICPU" --model-types "DiT,VAE" --frameworks "diffusers"
-    python experience.py update --id opt-20260101-abc123 --result success --note "在 Qwen-Image 上复现"
-    python experience.py stats
-
+同时向后兼容读取历史 3 文件 JSON / JSONL 库（optimization-methods / device-issues / code-reading）。
 经验不是教条：命中只作为候选假设，必须结合当前模型的 profiling/测量结果验证。
 """
 import argparse
@@ -31,67 +29,185 @@ _ASSETS_EXP = os.path.join(SKILL_ROOT, "assets", "experience")
 DEFAULT_STORE = os.environ.get("NPU_TUNE_EXPERIENCE_DIR") or (
     _ASSETS_EXP if os.path.isdir(_ASSETS_EXP) else os.path.join(SKILL_ROOT, "experience")
 )
+
+CATEGORIES = ("roofline_profiling", "optimization", "env_setup")
+EXPERT_SCOPES = ("common", "cpu_host", "npu_compute", "comm_parallel", "memory_graph")
+EXPERT_ROLES = EXPERT_SCOPES
+
 CATEGORY_FILES = {
-    "optimization": "optimization-methods.json",
-    "device": "device-issues.json",
-    "code": "code-reading.json",
+    "roofline_profiling": "roofline-profiling.json",
+    "env_setup": "env-setup.json",
+}
+OPTIMIZATION_FILES = {
+    scope: os.path.join("optimization", f"{scope}.json")
+    for scope in EXPERT_SCOPES
 }
 LEGACY_CATEGORY_FILES = {
-    "optimization": "optimization-methods.jsonl",
-    "device": "device-issues.jsonl",
-    "code": "code-reading.jsonl",
+    "optimization": ("optimization-methods.json", "optimization-methods.jsonl"),
+    "device": ("device-issues.json", "device-issues.jsonl"),
+    "code": ("code-reading.json", "code-reading.jsonl"),
 }
 CATEGORY_ALIASES = {
+    "roofline": "roofline_profiling",
+    "roofline-profiling": "roofline_profiling",
+    "profiling": "roofline_profiling",
+    "env": "env_setup",
+    "env-setup": "env_setup",
+    "setup": "env_setup",
+    "opt": "optimization",
     "optimization_methods": "optimization",
     "optimization-methods": "optimization",
-    "device_issue": "device",
-    "device-issues": "device",
-    "code_reading": "code",
-    "code-reading": "code",
 }
-# 任务类型 -> 必查经验类别。统一调用流程 R2 按此映射召回，避免各 Skill 各自决定。
+CLI_CATEGORY_CHOICES = list(CATEGORIES) + ["code", "device", "roofline", "env"]
+CLI_EXPERT_CHOICES = list(EXPERT_SCOPES) + ["warmstart"]
+
+# 任务类型 -> 必查经验领域。统一调用流程 R2 按此映射召回，避免各 Skill 各自决定。
 TASK_CATEGORIES = {
-    "end_to_end": ["code", "device", "optimization"],
-    "pipeline_analysis": ["code"],
-    "baseline_benchmark": ["device"],
-    "profiling": ["device", "optimization"],
-    "optimization_analysis": ["optimization", "device"],
-    "op_optimize": ["optimization", "device"],
-    "precision_compare": ["optimization", "device"],
+    "end_to_end": ["roofline_profiling", "optimization", "env_setup"],
+    "pipeline_analysis": ["roofline_profiling", "env_setup"],
+    "baseline_benchmark": ["roofline_profiling"],
+    "profiling": ["roofline_profiling", "optimization"],
+    "optimization_analysis": ["roofline_profiling", "optimization"],
+    "op_optimize": ["optimization"],
+    "precision_compare": ["optimization", "roofline_profiling"],
+}
+
+CATEGORY_PREFIXES = {
+    "roofline_profiling": "rf",
+    "optimization": "opt",
+    "env_setup": "env",
 }
 CONFIDENCES = ("verified", "observed", "hypothesis")
 SUB_CATEGORIES = {
-    "code": ("pipeline_structure", "patch_mechanism", "migration_audit"),
-    "device": ("env_dependency", "card_and_baseline", "profiler_and_roofline", "distributed_runtime", "compiler_and_dtype"),
-    "optimization": ("layer0_warmstart", "layer1_cpu_host", "layer2_npu_compute", "layer3_comm_parallel", "layer4_memory_graph", "lossy_deferred"),
+    "roofline_profiling": (
+        "pipeline_structure",
+        "card_and_baseline",
+        "profiler_and_roofline",
+    ),
+    "env_setup": (
+        "env_dependency",
+        "migration_audit",
+    ),
+    "optimization": (
+        "layer0_warmstart",
+        "patch_mechanism",
+        "lossy_guardrail",
+        "layer1_cpu_host",
+        "layer2_npu_compute",
+        "layer3_comm_parallel",
+        "layer4_memory_graph",
+        "distributed_runtime",
+        "compiler_and_dtype",
+        "lossy_deferred",
+    ),
 }
-EXPERT_ROLES = ("warmstart", "cpu_host", "npu_compute", "comm_parallel", "memory_graph")
 PRECISION_IMPACTS = ("lossless", "op_approx", "lossy", "n/a")
 SUB_TO_LAYER = {
-    "layer0_warmstart": ("warmstart", 0),
+    "layer0_warmstart": ("common", 0),
+    "patch_mechanism": ("common", 0),
+    "lossy_guardrail": ("common", 0),
     "layer1_cpu_host": ("cpu_host", 1),
     "layer2_npu_compute": ("npu_compute", 2),
-    "layer3_comm_parallel": ("comm_parallel", 3),
-    "layer4_memory_graph": ("memory_graph", 4),
     "lossy_deferred": ("npu_compute", 2),
+    "compiler_and_dtype": ("npu_compute", 2),
+    "layer3_comm_parallel": ("comm_parallel", 3),
+    "distributed_runtime": ("comm_parallel", 3),
+    "layer4_memory_graph": ("memory_graph", 4),
 }
 
 
-def canonical_category(value, fallback=None):
-    value = CATEGORY_ALIASES.get(str(value), str(value))
-    if value in CATEGORY_FILES:
-        return value
-    if fallback in CATEGORY_FILES:
+def canonical_expert_scope(value, fallback=None):
+    if value is None:
         return fallback
+    s = str(value).strip().lower()
+    if s == "warmstart":
+        return "common"
+    if s in EXPERT_SCOPES:
+        return s
+    return fallback
+
+
+def _entry_blob_raw(entry):
+    if not isinstance(entry, dict):
+        return ""
+    parts = [
+        str(entry.get("title", "")),
+        str(entry.get("symptom", "")),
+        str(entry.get("action", "")),
+        str(entry.get("notes", "")),
+        " ".join(str(item) for item in entry.get("tags", [])),
+        " ".join(str(item) for item in entry.get("caveats", [])),
+        " ".join(str(item) for item in entry.get("error_patterns", [])),
+    ]
+    return " ".join(parts).lower()
+
+
+def _infer_category_from_legacy(legacy_cat, entry):
+    if not isinstance(entry, dict):
+        return "roofline_profiling" if legacy_cat == "code" else "env_setup"
+    sub = str(entry.get("sub_category") or "").strip()
+    blob = _entry_blob_raw(entry)
+    if legacy_cat == "code":
+        if sub == "patch_mechanism":
+            return "optimization"
+        if sub == "migration_audit":
+            return "env_setup"
+        if sub == "pipeline_structure":
+            return "roofline_profiling"
+        if any(k in blob for k in ("patcher", "apply()", "replace_import", "disable-patch", "补丁")):
+            return "optimization"
+        if any(k in blob for k in ("transfer_to_npu", "cuda", "migration", "迁移", "faq")):
+            return "env_setup"
+        return "roofline_profiling"
+    if sub in ("distributed_runtime", "compiler_and_dtype"):
+        return "optimization"
+    if sub in ("card_and_baseline", "profiler_and_roofline"):
+        return "roofline_profiling"
+    if sub == "env_dependency":
+        return "env_setup"
+    if any(k in blob for k in (
+        "hccl", "rootinfo", "ret[19]", "torchrun", "premul_sum", "hccl_if_ip",
+        "torch.compile", "_triton.py", "g.data.double()", "6 维", ">6d", "vlm backbone",
+    )):
+        return "optimization"
+    if any(k in blob for k in (
+        "roofline", "profiler", "kernel_details", "calibration", "校准",
+        "baseline", "check_cards", "warmup", "冷启动", "基线", "抖动", "stagetimer",
+        "空闲", "npu-smi", "trainprofiler",
+    )):
+        return "roofline_profiling"
+    return "env_setup"
+
+
+def canonical_category(value, fallback=None, entry=None):
+    raw = str(value or "").strip().lower()
+    if raw in CATEGORIES:
+        return raw
+    if raw in CATEGORY_ALIASES:
+        return CATEGORY_ALIASES[raw]
+    if raw in ("code", "code-reading", "code_reading"):
+        return _infer_category_from_legacy("code", entry)
+    if raw in ("device", "device-issues", "device_issue"):
+        return _infer_category_from_legacy("device", entry)
+    if fallback:
+        fb = str(fallback).strip().lower()
+        if fb in CATEGORIES:
+            return fb
+        if fb in CATEGORY_ALIASES:
+            return CATEGORY_ALIASES[fb]
+        if fb in ("code", "code-reading", "code_reading"):
+            return _infer_category_from_legacy("code", entry)
+        if fb in ("device", "device-issues", "device_issue"):
+            return _infer_category_from_legacy("device", entry)
     raise ValueError(f"未知经验类别: {value}")
 
 
-def store_path(store, category):
-    return os.path.join(store, CATEGORY_FILES[category])
-
-
-def legacy_store_path(store, category):
-    return os.path.join(store, LEGACY_CATEGORY_FILES[category])
+def store_path(store, category, expert_scope=None):
+    cat = canonical_category(category)
+    if cat == "optimization":
+        scope = canonical_expert_scope(expert_scope, fallback="common")
+        return os.path.join(store, OPTIMIZATION_FILES[scope])
+    return os.path.join(store, CATEGORY_FILES[cat])
 
 
 def _load_json_array(path):
@@ -118,44 +234,128 @@ def _load_jsonl(path):
     return entries
 
 
-def load_entries(store, category=None):
-    entries = []
-    categories = [category] if category else list(CATEGORY_FILES)
-    for cat in categories:
-        path = store_path(store, cat)
-        if os.path.exists(path):
-            try:
-                raw_entries = _load_json_array(path)
-            except (json.JSONDecodeError, ValueError) as exc:
-                print(f"[experience] 警告：{path} 经验库解析失败：{exc}", file=sys.stderr)
-                continue
+def _iter_scheme_a_files(store):
+    for cat in ("roofline_profiling", "env_setup"):
+        yield cat, None, os.path.join(store, CATEGORY_FILES[cat])
+    for scope in EXPERT_SCOPES:
+        yield "optimization", scope, os.path.join(store, OPTIMIZATION_FILES[scope])
+
+
+def _iter_legacy_files(store):
+    for leg_cat, filenames in LEGACY_CATEGORY_FILES.items():
+        for fname in filenames:
+            yield leg_cat, os.path.join(store, fname)
+
+
+def load_entries(store, category=None, expert_scope=None):
+    target_cat = None
+    if category is not None:
+        raw_cat = str(category).strip().lower()
+        if raw_cat in CATEGORIES:
+            target_cat = raw_cat
+        elif raw_cat in CATEGORY_ALIASES:
+            target_cat = CATEGORY_ALIASES[raw_cat]
+        elif raw_cat in ("code", "code-reading", "code_reading"):
+            target_cat = "roofline_profiling"
+        elif raw_cat in ("device", "device-issues", "device_issue"):
+            target_cat = "env_setup"
         else:
-            legacy_path = legacy_store_path(store, cat)
-            if not os.path.exists(legacy_path):
-                continue
-            raw_entries = _load_jsonl(legacy_path)
-        for entry in raw_entries:
-            if not isinstance(entry, dict):
+            raise ValueError(f"未知经验类别: {category}")
+
+    target_scope = canonical_expert_scope(expert_scope) if expert_scope else None
+    loaded = []
+    seen_ids = set()
+
+    for file_cat, file_scope, path in _iter_scheme_a_files(store):
+        if not os.path.exists(path):
+            continue
+        try:
+            raw_entries = _load_json_array(path)
+        except (json.JSONDecodeError, ValueError) as exc:
+            print(f"[experience] 警告：{path} 经验库解析失败：{exc}", file=sys.stderr)
+            continue
+        for raw_entry in raw_entries:
+            if not isinstance(raw_entry, dict):
                 print(f"[experience] 警告：{path} 中存在非对象条目，已跳过", file=sys.stderr)
                 continue
-            entry["category"] = canonical_category(entry.get("category", cat), fallback=cat)
-            entries.append(entry)
-    return entries
+            entry = dict(raw_entry)
+            entry["category"] = canonical_category(entry.get("category", file_cat), fallback=file_cat, entry=entry)
+            if file_cat == "optimization" and not entry.get("expert_scope"):
+                entry["expert_scope"] = file_scope
+            infer_taxonomy_fields(entry)
+            eid = entry.get("id")
+            if eid is not None:
+                if eid in seen_ids:
+                    continue
+                seen_ids.add(eid)
+            loaded.append(entry)
+
+    for leg_cat, path in _iter_legacy_files(store):
+        if not os.path.exists(path):
+            continue
+        try:
+            raw_entries = _load_jsonl(path) if path.endswith(".jsonl") else _load_json_array(path)
+        except (json.JSONDecodeError, ValueError) as exc:
+            print(f"[experience] 警告：{path} 经验库解析失败：{exc}", file=sys.stderr)
+            continue
+        for raw_entry in raw_entries:
+            if not isinstance(raw_entry, dict):
+                print(f"[experience] 警告：{path} 中存在非对象条目，已跳过", file=sys.stderr)
+                continue
+            entry = dict(raw_entry)
+            eid = entry.get("id")
+            if eid is not None and eid in seen_ids:
+                continue
+            entry["category"] = canonical_category(entry.get("category", leg_cat), fallback=leg_cat, entry=entry)
+            infer_taxonomy_fields(entry)
+            if eid is not None:
+                seen_ids.add(eid)
+            loaded.append(entry)
+
+    out = []
+    for entry in loaded:
+        if target_cat is not None and entry.get("category") != target_cat:
+            continue
+        if target_scope is not None and entry.get("expert_scope") != target_scope:
+            continue
+        out.append(entry)
+    return out
 
 
-def rewrite_category(store, category, entries):
-    os.makedirs(store, exist_ok=True)
-    path = store_path(store, category)
+def rewrite_bucket(store, category, entries, expert_scope=None):
+    path = store_path(store, category, expert_scope=expert_scope)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
     with open(path, "w", encoding="utf-8") as handle:
         json.dump(entries, handle, ensure_ascii=False, indent=2)
         handle.write("\n")
 
 
+def rewrite_category(store, category, entries):
+    cat = canonical_category(category)
+    if cat == "optimization":
+        buckets = {scope: [] for scope in EXPERT_SCOPES}
+        for entry in entries:
+            e = dict(entry)
+            e["category"] = "optimization"
+            infer_taxonomy_fields(e)
+            scope = canonical_expert_scope(e.get("expert_scope"), fallback="common")
+            buckets[scope].append(e)
+        for scope, items in buckets.items():
+            path = store_path(store, "optimization", expert_scope=scope)
+            if items or os.path.exists(path):
+                rewrite_bucket(store, "optimization", items, expert_scope=scope)
+    else:
+        rewrite_bucket(store, cat, entries)
+
+
 def append_entry(store, category, entry):
-    os.makedirs(store, exist_ok=True)
-    entries = load_entries(store, category)
-    entries.append(entry)
-    rewrite_category(store, category, entries)
+    e = dict(entry)
+    e["category"] = canonical_category(e.get("category", category), fallback=category, entry=e)
+    infer_taxonomy_fields(e)
+    scope = e.get("expert_scope") if e["category"] == "optimization" else None
+    existing = load_entries(store, e["category"], expert_scope=scope)
+    existing.append(e)
+    rewrite_bucket(store, e["category"], existing, expert_scope=scope)
 
 
 PRIVATE_PATH_RE = re.compile(r"(?:/mnt/|/home/|/root/|[A-Za-z]:\\Users\\|[A-Za-z]:/Users/)", re.I)
@@ -170,12 +370,14 @@ def tokenize_query(query):
         return []
     tokens = []
     seen = set()
+
     def _add(tok):
         t = tok.strip().lower()
         if not t or t in seen:
             return
         seen.add(t)
         tokens.append(t)
+
     for chunk in TOKEN_SPLIT_RE.split(str(query)):
         chunk = chunk.strip()
         if not chunk:
@@ -227,83 +429,108 @@ def has_secret_pattern(text):
 
 
 def infer_taxonomy_fields(entry):
-    """确保条目具备合法的 3x14 分类字段（向后兼容最小输入候选）。"""
-    cat = canonical_category(entry.get("category", "optimization"))
+    """确保条目具备合法的 Scheme A（3 领域 × expert_scope × edit_layer）分类字段。"""
+    cat = canonical_category(entry.get("category", "optimization"), entry=entry)
     entry["category"] = cat
     entry.setdefault("polarity", "positive")
     blob = entry_text(entry)
     sub = entry.get("sub_category")
+
     if sub not in SUB_CATEGORIES[cat]:
-        if cat == "code":
-            if any(k in blob for k in ("patch", "monkey", "import", "补丁")):
-                sub = "patch_mechanism"
-            elif any(k in blob for k in ("cuda", "faq", "迁移", "audit")):
-                sub = "migration_audit"
+        if cat == "roofline_profiling":
+            if any(k in blob for k in ("roofline", "profiler", "kernel_details", "calibration", "校准", "开销", "trainprofiler")):
+                sub = "profiler_and_roofline"
+            elif any(k in blob for k in ("baseline", "check_cards", "warmup", "冷启动", "基线", "抖动", "stagetimer", "空闲", "npu-smi")):
+                sub = "card_and_baseline"
             else:
                 sub = "pipeline_structure"
-        elif cat == "device":
-            if any(k in blob for k in ("hccl", "rootinfo", "rank", "nic", "rdma", "ret[19]", "分布式")):
-                sub = "distributed_runtime"
-            elif any(k in blob for k in ("roofline", "profiler", "kernel_details", "calibration", "校准", "开销")):
-                sub = "profiler_and_roofline"
-            elif any(k in blob for k in ("baseline", "check_cards", "warmup", "冷启动", "基线", "抖动", "stagetimer")):
-                sub = "card_and_baseline"
-            elif any(k in blob for k in ("fp64", "compile", "matmul", "zero", "format_cast", "dtype")):
-                sub = "compiler_and_dtype"
+        elif cat == "env_setup":
+            if any(k in blob for k in ("transfer_to_npu", "cuda", "migration", "迁移", "faq", "readme")):
+                sub = "migration_audit"
             else:
                 sub = "env_dependency"
         else:
-            if any(k in blob for k in ("w8a8", "fp8", "int8", "teacache", "taylorseer", "pab", "rainfusion", "量化", "剪枝")):
-                sub = "lossy_deferred"
-            elif any(k in blob for k in ("aclgraph", "torch.compile", "npugraph", "recomput", "expandable_segments", "allocator", "dlo", "resident", "oom", "offload", "静态图", "重计算", "显存")):
-                sub = "layer4_memory_graph"
-            elif any(k in blob for k in ("fsdp", "ulysses", "ring", "allgather", "allreduce", "sequence parallel", "hccs", "zero_copy", "通信")):
-                sub = "layer3_comm_parallel"
-            elif any(k in blob for k in ("dataloader", "pin_memory", "nonzero", "unique", ".item(", "host-bound", "host bound", "sync", "调度", "同步", "缓存")):
+            explicit_scope = canonical_expert_scope(entry.get("expert_scope") or entry.get("expert_role"))
+            if explicit_scope == "common":
+                if any(k in blob for k in ("w8a8", "fp8", "int8", "teacache", "taylorseer", "pab", "rainfusion", "量化", "剪枝")) and entry.get("polarity") == "anti_pattern":
+                    sub = "lossy_guardrail"
+                elif any(k in blob for k in ("patcher", "apply()", "replace_import", "disable-patch", "补丁")):
+                    sub = "patch_mechanism"
+                else:
+                    sub = "layer0_warmstart"
+            elif explicit_scope == "cpu_host":
                 sub = "layer1_cpu_host"
-            elif any(k in blob for k in ("task_queue", "cpu_affinity", "combined_enable", "warmstart", "环境变量")):
-                sub = "layer0_warmstart"
+            elif explicit_scope == "comm_parallel":
+                sub = "distributed_runtime" if any(k in blob for k in ("hccl", "rootinfo", "ret[19]", "torchrun", "premul_sum", "hccl_if_ip", "29500")) else "layer3_comm_parallel"
+            elif explicit_scope == "memory_graph":
+                sub = "compiler_and_dtype" if any(k in blob for k in ("torch.compile", "_triton.py")) else "layer4_memory_graph"
+            elif explicit_scope == "npu_compute":
+                if any(k in blob for k in ("g.data.double()", "6 维", ">6d", "vlm backbone")):
+                    sub = "compiler_and_dtype"
+                else:
+                    sub = "layer2_npu_compute"
             else:
-                sub = "layer2_npu_compute"
+                if any(k in blob for k in ("w8a8", "fp8", "int8", "teacache", "taylorseer", "pab", "rainfusion", "量化", "剪枝")):
+                    sub = "lossy_guardrail" if entry.get("polarity") == "anti_pattern" else "lossy_deferred"
+                elif any(k in blob for k in ("patcher", "apply()", "replace_import", "disable-patch")):
+                    sub = "patch_mechanism"
+                elif any(k in blob for k in ("hccl", "rootinfo", "ret[19]", "torchrun", "premul_sum", "hccl_if_ip")):
+                    sub = "distributed_runtime"
+                elif any(k in blob for k in ("_triton.py", "torch.compile", "aclgraph", "npugraph", "recomput", "expandable_segments", "allocator", "dlo", "resident", "oom", "offload", "静态图", "重计算", "显存")):
+                    sub = "compiler_and_dtype" if "_triton.py" in blob else "layer4_memory_graph"
+                elif any(k in blob for k in ("fsdp", "ulysses", "ring", "allgather", "allreduce", "sequence parallel", "hccs", "zero_copy", "通信")):
+                    sub = "layer3_comm_parallel"
+                elif any(k in blob for k in ("dataloader", "pin_memory", "nonzero", "unique", ".item(", "host-bound", "host bound", "sync", "调度", "同步", "缓存")):
+                    sub = "layer1_cpu_host"
+                elif any(k in blob for k in ("task_queue", "cpu_affinity", "combined_enable", "warmstart", "环境变量", "allow_internal_format")):
+                    sub = "layer0_warmstart"
+                elif any(k in blob for k in ("g.data.double()", "6 维", ">6d", "vlm backbone")):
+                    sub = "compiler_and_dtype"
+                else:
+                    sub = "layer2_npu_compute"
     entry["sub_category"] = sub
+
     if not isinstance(entry.get("sop_phases"), list) or not entry.get("sop_phases"):
         default_phases = {
             "pipeline_structure": ["P1", "P2"],
-            "patch_mechanism": ["P5a", "P5b"],
-            "migration_audit": ["P0", "P1", "P4"],
-            "env_dependency": ["P0", "P2"],
             "card_and_baseline": ["P0", "P2", "P5a"],
             "profiler_and_roofline": ["P3", "P4", "P7.5"],
-            "distributed_runtime": ["P0", "P2", "P5a"],
-            "compiler_and_dtype": ["P0", "P5a", "P7"],
+            "env_dependency": ["P0", "P2"],
+            "migration_audit": ["P0", "P1", "P4"],
+            "layer0_warmstart": ["P4", "P5a", "P5b"],
+            "patch_mechanism": ["P1", "P5a", "P5b"],
+            "lossy_guardrail": ["P4", "P5a"],
+            "distributed_runtime": ["P0", "P2", "P4", "P5a"],
+            "compiler_and_dtype": ["P4", "P5a", "P7"],
         }
         entry["sop_phases"] = default_phases.get(sub, ["P4", "P5a"])
+
     if cat == "optimization":
         role_auto, layer_auto = SUB_TO_LAYER[sub]
-        if entry.get("expert_role") not in EXPERT_ROLES:
-            entry["expert_role"] = role_auto
+        if sub == "compiler_and_dtype" and any(k in blob for k in ("torch.compile", "_triton.py", "aclgraph")):
+            role_auto, layer_auto = ("memory_graph", 4)
+        explicit_scope = canonical_expert_scope(entry.get("expert_scope") or entry.get("expert_role"))
+        if explicit_scope is None:
+            explicit_scope = role_auto
+        entry["expert_scope"] = explicit_scope
+        entry["expert_role"] = explicit_scope
         if entry.get("edit_layer") not in (0, 1, 2, 3, 4) or isinstance(entry.get("edit_layer"), bool):
-            entry["edit_layer"] = layer_auto
-        if entry.get("precision_impact") not in PRECISION_IMPACTS:
+            scope_layer = {"common": 0, "cpu_host": 1, "npu_compute": 2, "comm_parallel": 3, "memory_graph": 4}
+            entry["edit_layer"] = scope_layer.get(explicit_scope, layer_auto)
+        if sub == "lossy_guardrail":
+            entry["precision_impact"] = "lossless"
+        elif entry.get("precision_impact") not in PRECISION_IMPACTS or entry.get("precision_impact") == "n/a":
             entry["precision_impact"] = "lossy" if sub == "lossy_deferred" else "lossless"
     else:
+        entry["expert_scope"] = "orchestrator"
         entry["expert_role"] = None
         entry["edit_layer"] = None
-        entry.setdefault("precision_impact", "n/a")
+        entry["precision_impact"] = "n/a"
     return entry
 
 
 def entry_text(entry):
-    parts = [
-        str(entry.get("title", "")),
-        str(entry.get("symptom", "")),
-        str(entry.get("action", "")),
-        str(entry.get("notes", "")),
-        " ".join(str(item) for item in entry.get("tags", [])),
-        " ".join(str(item) for item in entry.get("caveats", [])),
-        " ".join(str(item) for item in entry.get("error_patterns", [])),
-    ]
-    return " ".join(parts).lower()
+    return _entry_blob_raw(entry)
 
 
 def _normalize_text(value):
@@ -316,7 +543,7 @@ def _similarity(left, right):
 
 
 def find_duplicates(store, category, candidate):
-    """返回标题相同或正文高度相似的经验，供 add 去重。"""
+    """返回同领域内标题相同或正文高度相似的经验，供 add 去重。"""
     duplicates = []
     for entry in load_entries(store, category):
         if entry.get("id") == candidate.get("id"):
@@ -438,7 +665,8 @@ def score_entry_parts(entry, terms, model_type=None, framework=None, query=None,
     if torch_npu_version and applies.get("torch_npu_versions") and _scope_matches(applies.get("torch_npu_versions"), torch_npu_version):
         if "any" not in [str(x).lower() for x in applies.get("torch_npu_versions", [])]:
             prior_score += 2.0
-    if expert_role and entry.get("expert_role") == expert_role:
+    norm_role = canonical_expert_scope(expert_role)
+    if norm_role and entry.get("expert_scope") == norm_role:
         prior_score += 4.0
     if phase and phase in (entry.get("sop_phases") or []):
         prior_score += 2.5
@@ -470,9 +698,10 @@ def score_entry(entry, terms, model_type=None, framework=None, query=None,
 def format_entry(entry, index):
     applies = entry.get("applies_to", {}) or {}
     polarity_tag = " [ANTI-PATTERN]" if entry.get("polarity") == "anti_pattern" else ""
+    scope = entry.get("expert_scope") or "-"
     lines = [
         f"[{index}]{polarity_tag} {entry.get('title', '<no title>')}  ({entry.get('id', '?')})",
-        f"    category={entry.get('category')} confidence={entry.get('confidence')} last_verified={entry.get('last_verified')}",
+        f"    category={entry.get('category')} scope={scope} sub={entry.get('sub_category')} confidence={entry.get('confidence')} last_verified={entry.get('last_verified')}",
     ]
     if applies:
         parts = [
@@ -502,11 +731,19 @@ def format_entry(entry, index):
 def search_entries(store, categories=None, query=None, model_type=None, framework=None,
                    tag=None, confidence=None, limit=10, include_all=False,
                    soc_version=None, cann_version=None, torch_npu_version=None,
-                   mode=None, polarity=None, expert_role=None, sub_category=None,
-                   phase=None, lossless_only=False):
-    """按多个类别合并检索经验；供 CLI 与统一路由脚本复用。"""
+                   mode=None, polarity=None, expert_role=None, expert_scope=None,
+                   include_common=False, sub_category=None, phase=None, lossless_only=False):
+    """按多个领域合并检索经验；供 CLI 与统一路由脚本复用。"""
     if categories is None:
-        categories = list(CATEGORY_FILES)
+        categories = list(CATEGORIES)
+    else:
+        norm_cats = []
+        for c in categories:
+            nc = canonical_category(c)
+            if nc not in norm_cats:
+                norm_cats.append(nc)
+        categories = norm_cats
+
     entries = []
     seen = set()
     for category in categories:
@@ -517,6 +754,8 @@ def search_entries(store, categories=None, query=None, model_type=None, framewor
                     continue
                 seen.add(key)
             entries.append(entry)
+
+    role_filter = canonical_expert_scope(expert_scope or expert_role)
     terms = tokenize_query(query)
     scored = []
     for entry in entries:
@@ -536,8 +775,14 @@ def search_entries(store, categories=None, query=None, model_type=None, framewor
             continue
         if polarity and entry.get("polarity", "positive") != polarity:
             continue
-        if expert_role and entry.get("expert_role") != expert_role:
-            continue
+        if role_filter:
+            es = entry.get("expert_scope") or entry.get("expert_role")
+            if include_common and role_filter != "common":
+                if es not in (role_filter, "common"):
+                    continue
+            else:
+                if es != role_filter:
+                    continue
         if sub_category and entry.get("sub_category") != sub_category:
             continue
         if phase and phase not in (entry.get("sop_phases") or []):
@@ -554,7 +799,7 @@ def search_entries(store, categories=None, query=None, model_type=None, framewor
             cann_version=cann_version,
             torch_npu_version=torch_npu_version,
             mode=mode,
-            expert_role=expert_role,
+            expert_role=role_filter,
             phase=phase,
         )
         if terms and text_score <= 0 and not include_all:
@@ -586,6 +831,8 @@ def cmd_search(args):
         mode=args.mode,
         polarity=args.polarity,
         expert_role=args.expert_role,
+        expert_scope=args.expert_scope,
+        include_common=args.include_common,
         sub_category=args.sub_category,
         phase=args.phase,
         lossless_only=args.lossless_only,
@@ -604,16 +851,24 @@ def cmd_search(args):
 
 def build_entry(args):
     today = date.today().isoformat()
-    prefix = {"optimization": "opt", "device": "dev", "code": "code"}[args.category]
+    probe = {
+        "title": args.title or "",
+        "symptom": args.symptom or "",
+        "action": args.action or "",
+        "tags": [item.strip() for item in (args.tags or "").split(",") if item.strip()],
+        "sub_category": args.sub_category,
+    }
+    cat = canonical_category(args.category, entry=probe)
+    prefix = CATEGORY_PREFIXES[cat]
     entry = {
         "id": f"{prefix}-{today.replace('-', '')}-{uuid.uuid4().hex[:6]}",
-        "category": args.category,
+        "category": cat,
         "title": args.title,
         "symptom": args.symptom,
         "action": args.action,
         "evidence": json.loads(args.evidence) if args.evidence else {},
         "confidence": args.confidence,
-        "tags": [item.strip() for item in (args.tags or "").split(",") if item.strip()],
+        "tags": probe["tags"],
         "polarity": args.polarity or "positive",
         "applies_to": {
             "model_types": [item.strip() for item in (args.model_types or "any").split(",") if item.strip()],
@@ -626,7 +881,7 @@ def build_entry(args):
             **({"modes": [item.strip() for item in args.modes.split(",") if item.strip()]} if args.modes else {}),
         },
         "caveats": [item.strip() for item in (args.caveats or "").split(";") if item.strip()],
-        "source_run": args.source_run or "",
+        "source_run": sanitize_source_run(args.source_run or ""),
         "created_at": today,
         "last_verified": today,
         "usage": {"applied": 0, "success": 0, "failed": 0},
@@ -639,32 +894,29 @@ def build_entry(args):
         entry["sub_category"] = args.sub_category
     if args.phases:
         entry["sop_phases"] = [p.strip() for p in args.phases.split(",") if p.strip()]
-    if args.expert_role:
-        entry["expert_role"] = args.expert_role
+    scope_arg = canonical_expert_scope(args.expert_scope or args.expert_role)
+    if scope_arg:
+        entry["expert_scope"] = scope_arg
+        entry["expert_role"] = scope_arg
     if args.edit_layer is not None:
         entry["edit_layer"] = args.edit_layer
-    elif entry.get("sub_category") in SUB_TO_LAYER:
-        r_auto, l_auto = SUB_TO_LAYER[entry["sub_category"]]
-        entry.setdefault("expert_role", r_auto)
-        entry["edit_layer"] = l_auto
     if args.precision_impact:
         entry["precision_impact"] = args.precision_impact
-    else:
-        entry["precision_impact"] = "lossless" if args.category == "optimization" else "n/a"
-    return entry
+    return infer_taxonomy_fields(entry)
 
 
 def cmd_add(args):
     if args.json_file:
         with open(args.json_file, "r", encoding="utf-8") as handle:
             entry = json.load(handle)
-        entry["category"] = canonical_category(entry.get("category", args.category), fallback=args.category)
+        entry["category"] = canonical_category(entry.get("category", args.category), fallback=args.category, entry=entry)
         entry.setdefault("created_at", date.today().isoformat())
         entry.setdefault("last_verified", date.today().isoformat())
         entry.setdefault("usage", {"applied": 0, "success": 0, "failed": 0})
         entry.setdefault("confidence", "observed")
+        infer_taxonomy_fields(entry)
         if not entry.get("id"):
-            prefix = {"optimization": "opt", "device": "dev", "code": "code"}[entry["category"]]
+            prefix = CATEGORY_PREFIXES[entry["category"]]
             entry["id"] = f"{prefix}-{date.today():%Y%m%d}-{uuid.uuid4().hex[:6]}"
     else:
         entry = build_entry(args)
@@ -684,7 +936,8 @@ def cmd_add(args):
             print(f"  - {item['id']}  {item['title']}  (similarity={item['similarity']})", file=sys.stderr)
         return 1
     append_entry(args.store, entry["category"], entry)
-    print(f"[experience] added {entry['id']} -> {store_path(args.store, entry['category'])}")
+    target_path = store_path(args.store, entry["category"], expert_scope=entry.get("expert_scope"))
+    print(f"[experience] added {entry['id']} -> {target_path}")
     print(json.dumps(entry, ensure_ascii=False, indent=2))
     return 0
 
@@ -724,22 +977,28 @@ def cmd_update(args):
         for error in errors:
             print(f"[experience] update 失败：{error}", file=sys.stderr)
         return 1
-    category = target.get("category")
-    rewrite_category(args.store, category, [entry for entry in entries if entry.get("category") == category])
+    infer_taxonomy_fields(target)
+    category = target["category"]
+    scope = target.get("expert_scope") if category == "optimization" else None
+    bucket_entries = [
+        entry for entry in entries
+        if entry.get("category") == category and (scope is None or entry.get("expert_scope") == scope)
+    ]
+    rewrite_bucket(args.store, category, bucket_entries, expert_scope=scope)
     print(f"[experience] updated {args.id}")
     print(json.dumps(target, ensure_ascii=False, indent=2))
     return 0
 
 
 def cmd_promote(args):
-    """将源经验库（如本地 Skill 经验库）中的合规经验合并回合到目标 Git 仓库经验库。"""
+    """将源经验库（如本地 Skill 经验库或旧 3 文件库）校验脱敏后回合到目标 Scheme A 经验库。"""
     src_store = os.path.abspath(args.src_store)
     dst_store = os.path.abspath(args.dst_store)
     src_entries = load_entries(src_store)
     dst_entries = load_entries(dst_store)
     dst_by_id = {e.get("id"): e for e in dst_entries if e.get("id")}
     added, updated, skipped_dups, rejected = [], [], [], []
-    dirty_cats = set()
+    dirty_buckets = set()
 
     for raw in src_entries:
         entry = json.loads(json.dumps(raw, ensure_ascii=False))
@@ -791,8 +1050,14 @@ def cmd_promote(args):
                 target["failure_boundary"] = entry["failure_boundary"]
                 changed = True
             if changed:
-                updated.append({"id": eid, "category": target["category"], "title": target.get("title")})
-                dirty_cats.add(target["category"])
+                t_scope = target.get("expert_scope") if target["category"] == "optimization" else None
+                updated.append({
+                    "id": eid,
+                    "category": target["category"],
+                    "expert_scope": t_scope or "orchestrator",
+                    "title": target.get("title"),
+                })
+                dirty_buckets.add((target["category"], t_scope))
             continue
 
         cat = entry["category"]
@@ -814,12 +1079,22 @@ def cmd_promote(args):
         dst_entries.append(entry)
         if eid:
             dst_by_id[eid] = entry
-        added.append({"id": eid, "category": cat, "title": entry.get("title")})
-        dirty_cats.add(cat)
+        e_scope = entry.get("expert_scope") if cat == "optimization" else None
+        added.append({
+            "id": eid,
+            "category": cat,
+            "expert_scope": e_scope or "orchestrator",
+            "title": entry.get("title"),
+        })
+        dirty_buckets.add((cat, e_scope))
 
     if not args.dry_run:
-        for cat in sorted(dirty_cats):
-            rewrite_category(dst_store, cat, [e for e in dst_entries if e.get("category") == cat])
+        for cat, scope in sorted(dirty_buckets, key=lambda kv: (kv[0], kv[1] or "")):
+            items = [
+                e for e in dst_entries
+                if e.get("category") == cat and (scope is None or e.get("expert_scope") == scope)
+            ]
+            rewrite_bucket(dst_store, cat, items, expert_scope=scope)
 
     report = {
         "ok": True,
@@ -843,6 +1118,7 @@ def cmd_promote(args):
 def cmd_stats(args):
     entries = load_entries(args.store)
     by_category = {}
+    by_expert_scope = {}
     by_sub_category = {}
     by_expert_role = {}
     by_precision = {}
@@ -851,12 +1127,14 @@ def cmd_stats(args):
     top_tags = {}
     for entry in entries:
         category = entry.get("category", "?")
+        scope = entry.get("expert_scope") or "orchestrator"
         sub = entry.get("sub_category", "unclassified")
         role = entry.get("expert_role") or "none"
         prec = entry.get("precision_impact", "n/a")
         pol = entry.get("polarity", "positive")
         confidence = entry.get("confidence", "?")
         by_category[category] = by_category.get(category, 0) + 1
+        by_expert_scope[scope] = by_expert_scope.get(scope, 0) + 1
         by_sub_category[sub] = by_sub_category.get(sub, 0) + 1
         by_expert_role[role] = by_expert_role.get(role, 0) + 1
         by_precision[prec] = by_precision.get(prec, 0) + 1
@@ -866,7 +1144,8 @@ def cmd_stats(args):
             top_tags[tag] = top_tags.get(tag, 0) + 1
     print(f"store: {args.store}")
     print(f"total: {len(entries)}")
-    print("by category:", json.dumps(by_category, ensure_ascii=False))
+    print("by category:", json.dumps(dict(sorted(by_category.items())), ensure_ascii=False))
+    print("by expert_scope:", json.dumps(dict(sorted(by_expert_scope.items())), ensure_ascii=False))
     print("by sub_category:", json.dumps(dict(sorted(by_sub_category.items())), ensure_ascii=False))
     print("by expert_role:", json.dumps(dict(sorted(by_expert_role.items())), ensure_ascii=False))
     print("by precision_impact:", json.dumps(dict(sorted(by_precision.items())), ensure_ascii=False))
@@ -884,9 +1163,9 @@ def main():
     search = subparsers.add_parser("search", help="检索经验")
     search.add_argument("--query", default=None)
     search.add_argument("--task", choices=list(TASK_CATEGORIES), default=None,
-                        help="按任务类型自动选择经验类别（统一调用流程 R2 推荐用法）")
-    search.add_argument("--category", choices=list(CATEGORY_FILES), default=None,
-                        help="显式限定单个类别；与 --task 同时出现时以本参数为准")
+                        help="按任务类型自动选择经验领域（统一调用流程 R2 推荐用法）")
+    search.add_argument("--category", choices=CLI_CATEGORY_CHOICES, default=None,
+                        help="显式限定单个领域（兼容 code/device 别名）；与 --task 同时出现时以本参数为准")
     search.add_argument("--model-type", default=None)
     search.add_argument("--framework", default=None)
     search.add_argument("--tag", default=None, help="逗号分隔，必须全部匹配")
@@ -897,7 +1176,9 @@ def main():
     search.add_argument("--torch-npu-version", default=None, help="硬作用域过滤：torch_npu 版本前缀")
     search.add_argument("--mode", choices=("inference", "training"), default=None, help="硬作用域过滤：运行模式")
     search.add_argument("--polarity", choices=("positive", "anti_pattern"), default=None, help="按正/负经验筛选")
-    search.add_argument("--expert-role", choices=EXPERT_ROLES, default=None, help="按 4-Expert/warmstart 角色筛选")
+    search.add_argument("--expert-role", choices=CLI_EXPERT_CHOICES, default=None, help="按专家角色筛选（warmstart 自动归一为 common）")
+    search.add_argument("--expert-scope", choices=CLI_EXPERT_CHOICES, default=None, help="按分片作用域筛选（与 --expert-role 同义）")
+    search.add_argument("--include-common", action="store_true", help="按专家筛选时同时包含 optimization/common.json 通用经验")
     search.add_argument("--sub-category", default=None, help="按二级子分类筛选")
     search.add_argument("--phase", default=None, help="按 SOP 阶段筛选，如 P2/P3/P5a")
     search.add_argument("--lossless-only", action="store_true", help="排除 precision_impact=lossy 的有损经验")
@@ -905,7 +1186,7 @@ def main():
     search.add_argument("--json", default=None)
 
     add = subparsers.add_parser("add", help="新增一条经验")
-    add.add_argument("--category", choices=list(CATEGORY_FILES), required=True)
+    add.add_argument("--category", choices=CLI_CATEGORY_CHOICES, required=True)
     add.add_argument("--json-file", default=None, help="从 JSON 文件导入（优先于其他字段）")
     add.add_argument("--title", default=None)
     add.add_argument("--symptom", default=None)
@@ -924,7 +1205,8 @@ def main():
     add.add_argument("--polarity", choices=("positive", "anti_pattern"), default="positive")
     add.add_argument("--failure-boundary", default=None, help="负样本触发条件与边界说明")
     add.add_argument("--sub-category", default=None, help="二级子分类")
-    add.add_argument("--expert-role", choices=EXPERT_ROLES, default=None, help="归属专家角色（optimization 推荐）")
+    add.add_argument("--expert-role", choices=CLI_EXPERT_CHOICES, default=None, help="归属专家角色（optimization 推荐）")
+    add.add_argument("--expert-scope", choices=CLI_EXPERT_CHOICES, default=None, help="分片作用域（与 --expert-role 同义）")
     add.add_argument("--edit-layer", type=int, choices=(0, 1, 2, 3, 4), default=None, help="对应叠加层 0..4")
     add.add_argument("--phases", default=None, help="逗号分隔适用 SOP 阶段，如 P4,P5a")
     add.add_argument("--precision-impact", choices=PRECISION_IMPACTS, default=None, help="精度影响：lossless/op_approx/lossy/n/a")
@@ -941,7 +1223,7 @@ def main():
     update.add_argument("--confidence", choices=CONFIDENCES, default=None)
 
     promote = subparsers.add_parser("promote", help="将本地 Skill 经验库校验脱敏后回合到 Git 仓库经验库")
-    promote.add_argument("--from", dest="src_store", required=True, help="源经验库目录（如本地 Skill 经验库）")
+    promote.add_argument("--from", dest="src_store", required=True, help="源经验库目录（如本地 Skill 经验库或旧 3 文件库）")
     promote.add_argument("--to", dest="dst_store", required=True, help="目标经验库目录（如 Git 仓库 assets/experience）")
     promote.add_argument("--dry-run", action="store_true", help="仅预演，不写入目标目录")
     promote.add_argument("--json", default=None, help="输出 promote JSON 报告路径")

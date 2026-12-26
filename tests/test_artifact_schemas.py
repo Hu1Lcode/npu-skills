@@ -336,9 +336,13 @@ def test_patches_index_contract_fixture():
 def test_experience_store_entries_valid():
     store = SKILLS / "npu-model-tuning/assets/experience"
     files = {
-        "optimization-methods.json": "optimization",
-        "device-issues.json": "device",
-        "code-reading.json": "code",
+        "roofline-profiling.json": "roofline_profiling",
+        "env-setup.json": "env_setup",
+        "optimization/common.json": "optimization",
+        "optimization/cpu_host.json": "optimization",
+        "optimization/npu_compute.json": "optimization",
+        "optimization/comm_parallel.json": "optimization",
+        "optimization/memory_graph.json": "optimization",
     }
     all_ids: set[str] = set()
     total = 0
@@ -354,7 +358,7 @@ def test_experience_store_entries_valid():
             assert entry["confidence"] in {"verified", "observed", "hypothesis"}
             all_ids.add(entry["id"])
             total += 1
-    assert total >= 60, f"expected at least the seeded 60 experience entries, found {total}"
+    assert total >= 78, f"expected at least 78 experience entries, found {total}"
 
 
 def test_experience_script_reads_legacy_jsonl_store(tmp_path: Path):
@@ -374,6 +378,6 @@ def test_experience_script_reads_legacy_jsonl_store(tmp_path: Path):
         + "\n",
         encoding="utf-8",
     )
-    entries = EXPERIENCE.load_entries(str(tmp_path), "device")
+    entries = EXPERIENCE.load_entries(str(tmp_path))
     assert [entry["id"] for entry in entries] == ["dev-legacy-000001"]
-    assert entries[0]["category"] == "device"
+    assert entries[0]["category"] == "env_setup"

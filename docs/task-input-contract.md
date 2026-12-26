@@ -15,12 +15,12 @@
 |---|---|---|---|
 | **R0** | 任务识别 | 根据用户输入判定七个合法 `task` 之一、`mode`、`out_dir` 与目标 Skill；不明确时先问用户，禁止替用户选择 | `<out_dir>/agent/route.json`（与 R2 一并落盘） |
 | **R1** | 输入门禁 | 按 `task` 运行 `check_task_inputs.py` 检查 L1–L4；`status=blocked` 时按 `input_request.md` 询问用户准确值，禁止猜测 | `agent/input_check.json`、`agent/input_request.md` |
-| **R2** | 经验召回（强前置） | **在调用任何 Skill 之前**运行 `route_task.py --task <task> --out-dir <out_dir>`；按 task 映射检索 `code` / `device` / `optimization` 类经验；无命中写空数组 `[]`，不得跳过 | `agent/experience_recall.json`、`agent/route.json` |
+| **R2** | 经验召回（强前置） | **在调用任何 Skill 之前**运行 `route_task.py --task <task> --out-dir <out_dir>`；按 task 与 `--stage P0/P3/P4` 隔离检索 `roofline_profiling` / `optimization`（`common` + 4 专家）/ `env_setup` 经验；无命中写空数组 `[]`，不得跳过 | `agent/experience_recall.json`、`agent/route.json` |
 | **R3** | Skill 执行 | `end_to_end` → P0–P8；其他 task → 对应子 Skill。执行方必须读取召回结果并记录采用/不采用原因 | 各任务标准产物 |
 | **R4** | 结果总结 | 汇总关键指标、门禁状态、经验使用情况、输出件路径与限制 | `agent/result_summary.md` + 任务主交付物 |
 | **R5** | 经验回收（收尾必做） | 先读 `experience_recall.json` 逐条回写本次采用结果，再复盘是否有新经验；有则写入 `agent/experience_candidates.json`（旧经验用 `update_id`）并运行 `harvest_experience.py` 去重沉淀；无则写 `[]` 后同样运行并记录 `no_update`，不得跳过 | `agent/experience_candidates.json`、`agent/experience_harvest.json` |
 
-任务到经验类别的固定映射由 `route_task.py` 执行：`end_to_end` → `code`+`device`+`optimization`；`pipeline_analysis` → `code`；`baseline_benchmark` → `device`；`profiling` / `optimization_analysis` / `op_optimize` / `precision_compare` → `optimization`+`device`。局部组合会按 `planned_skills` 合并各自类别（如 `task=baseline_benchmark` + `planned_skills=[npu-pipeline-analysis, npu-baseline-benchmark]` 时同时召回 `code` 与 `device`）。R0–R2 全部通过（`route.json` 的 `status=ready`）后才能进入 R3；R5 必须产生 `experience_harvest.json`（`updated` / `partial` / `no_update`）后才能宣告任务完成。
+任务到经验领域的固定映射由 `route_task.py` 执行：`end_to_end` → `roofline_profiling`+`optimization`+`env_setup`；`pipeline_analysis` → `roofline_profiling`+`env_setup`；`baseline_benchmark` → `roofline_profiling`；`profiling` / `optimization_analysis` → `roofline_profiling`+`optimization`（`--stage P3` 仅 `roofline_profiling`，`--stage P4` 仅 `optimization`）；`op_optimize` → `optimization`；`precision_compare` → `optimization`+`roofline_profiling`。局部组合会按 `planned_skills` 合并各自领域。R0–R2 全部通过（`route.json` 的 `status=ready`）后才能进入 R3；R5 必须产生 `experience_harvest.json`（`updated` / `partial` / `no_update`）后才能宣告任务完成。
 
 ## 1. 任务类型
 

@@ -1,0 +1,740 @@
+[
+  {
+    "id": "code-20260101-000001",
+    "category": "roofline_profiling",
+    "title": "diffusers 扩散 pipeline：先找 text_encoder / transformer(DiT) / vae 三个属性",
+    "symptom": "面对 diffusers 风格仓库，不知道调用链从哪里进入、阶段怎么切",
+    "action": "从 pipeline 类（如 *Pipeline）的 __call__ 入手，定位 self.text_encoder、self.transformer/self.unet、self.vae 的调用点；再看 encode_prompt、denoising loop、vae.decode",
+    "evidence": {
+      "source": "diffusers 代码结构经验",
+      "detail": "大多数 diffusers pipeline 沿用该结构；自研 pipeline 可能重命名"
+    },
+    "confidence": "observed",
+    "tags": [
+      "diffusers",
+      "pipeline",
+      "dit",
+      "vae",
+      "call-chain"
+    ],
+    "applies_to": {
+      "model_types": [
+        "DiT",
+        "VAE",
+        "diffusion"
+      ],
+      "frameworks": [
+        "diffusers"
+      ]
+    },
+    "caveats": [
+      "不要按类名猜，实际以启动脚本和 __call__ 为准"
+    ],
+    "source_run": "",
+    "created_at": "2026-01-01",
+    "last_verified": "2026-12-04",
+    "usage": {
+      "applied": 1,
+      "success": 1,
+      "failed": 0
+    },
+    "notes": [
+      "Qwen-Image 2.1 Turbo P1 调用链拆解验证：diffusers pipeline 的 text_encoder/transformer/vae 三段定位有效"
+    ],
+    "sub_category": "pipeline_structure",
+    "sop_phases": [
+      "P1",
+      "P2"
+    ],
+    "expert_role": null,
+    "edit_layer": null,
+    "precision_impact": "n/a",
+    "polarity": "positive",
+    "expert_scope": "orchestrator"
+  },
+  {
+    "id": "code-20260101-000002",
+    "category": "roofline_profiling",
+    "title": "自研框架从启动脚本 main() 和配置构建处追执行路径",
+    "symptom": "cosmos-framework 等自研框架没有标准 Pipeline 类，按目录结构很难判断真实执行路径",
+    "action": "先读启动脚本的环境变量和 python 入口；从 main()/build_model()/load_checkpoint() 追到实际 forward/train_step；不要按框架名字猜结构",
+    "evidence": {
+      "source": "自研框架调优经验",
+      "detail": "启动脚本是调用链的唯一可靠起点"
+    },
+    "confidence": "observed",
+    "tags": [
+      "custom-framework",
+      "cosmos-framework",
+      "call-chain",
+      "launch-script"
+    ],
+    "applies_to": {
+      "model_types": [
+        "any"
+      ],
+      "frameworks": [
+        "cosmos-framework",
+        "any"
+      ]
+    },
+    "caveats": [
+      "配置可能有多层继承，注意实际生效值"
+    ],
+    "source_run": "",
+    "created_at": "2026-01-01",
+    "last_verified": "2026-01-01",
+    "usage": {
+      "applied": 0,
+      "success": 0,
+      "failed": 0
+    },
+    "sub_category": "pipeline_structure",
+    "sop_phases": [
+      "P1"
+    ],
+    "expert_role": null,
+    "edit_layer": null,
+    "precision_impact": "n/a",
+    "polarity": "positive",
+    "expert_scope": "orchestrator"
+  },
+  {
+    "id": "code-20260101-000004",
+    "category": "roofline_profiling",
+    "title": "扩散模型优先拆 text_encoder / DiT / VAE 三段",
+    "symptom": "端到端时延高，但不知道时间花在哪个子模型",
+    "action": "先分别在 prompt 编码与图像编码、DiT 去噪循环、VAE decode 三处打点；确认占比最高的阶段后再针对性 profiling",
+    "evidence": {
+      "source": "npu-model-tuning 初始经验",
+      "detail": "扩散 pipeline 常见结构；阶段占比因模型和分辨率差异很大"
+    },
+    "confidence": "observed",
+    "tags": [
+      "diffusion",
+      "timing",
+      "dit",
+      "vae"
+    ],
+    "applies_to": {
+      "model_types": [
+        "DiT",
+        "VAE",
+        "diffusion"
+      ],
+      "frameworks": [
+        "diffusers",
+        "cosmos-framework",
+        "any"
+      ]
+    },
+    "caveats": [
+      "打点前必须 synchronize，否则测到的是下发耗时",
+      "DiT 去噪要同时记录总耗时和单步时间（5 步预热后逐 step 采集）"
+    ],
+    "source_run": "",
+    "created_at": "2026-01-01",
+    "last_verified": "2026-12-04",
+    "usage": {
+      "applied": 1,
+      "success": 1,
+      "failed": 0
+    },
+    "notes": [
+      "Qwen-Image 2.1 Turbo P2 阶段拆分验证：DiT 82.70% / VAE 14.20% / text encoder 2.39%"
+    ],
+    "sub_category": "pipeline_structure",
+    "sop_phases": [
+      "P1",
+      "P2"
+    ],
+    "expert_role": null,
+    "edit_layer": null,
+    "precision_impact": "n/a",
+    "polarity": "positive",
+    "expert_scope": "orchestrator"
+  },
+  {
+    "id": "code-20261125-000009",
+    "category": "roofline_profiling",
+    "title": "世界模型训练按 stage 读脚本和性能表，不要只看总平均",
+    "symptom": "Cosmos/OpenDWM/MagicDrive 等世界模型分 stage1/2/3，单步耗时差异巨大，直接比较总平均会误判瓶颈。",
+    "action": "先找 `test/train_*_stage1/2/3.sh` 或对应配置，记录每个 stage 的 s/step、global batch、precision；分别与竞品对比，再定位每个 stage 的模型结构和优化点（如 MagicDrive-V2 stage3 124.33s vs 60.96s，需要单独看）。",
+    "evidence": {
+      "source": "DrivingSDK/model_examples/MagicDrive-V2/README.md",
+      "detail": "MagicDrive-V2 给出 stage1/2/3 的单步耗时：2.39 vs 1.33、5.706 vs 3.429、124.33 vs 60.96；OpenDWM、OpenWAM、Cosmos 系列也按 stage 分别列性能。"
+    },
+    "confidence": "observed",
+    "tags": [
+      "world-model",
+      "stage",
+      "training",
+      "benchmark",
+      "code-reading"
+    ],
+    "applies_to": {
+      "model_types": [
+        "world-model",
+        "DiT"
+      ],
+      "frameworks": [
+        "DrivingSDK",
+        "PyTorch",
+        "torch_npu",
+        "cosmos-framework"
+      ],
+      "hardware": [
+        "Ascend910"
+      ],
+      "software": {}
+    },
+    "caveats": [
+      "不同 stage 的 batch size/precision 可能不同，比较前先对齐",
+      "不要把 stage 时间相加当端到端",
+      "各 stage 的脚本和配置可能不在同一目录"
+    ],
+    "source_run": "DrivingSDK/model_examples/MagicDrive-V2/README.md",
+    "created_at": "2026-11-25",
+    "last_verified": "2026-11-25",
+    "usage": {
+      "applied": 0,
+      "success": 0,
+      "failed": 0
+    },
+    "sub_category": "pipeline_structure",
+    "sop_phases": [
+      "P1",
+      "P2"
+    ],
+    "expert_role": null,
+    "edit_layer": null,
+    "precision_impact": "n/a",
+    "polarity": "positive",
+    "expert_scope": "orchestrator"
+  },
+  {
+    "id": "dev-20260101-000003",
+    "category": "roofline_profiling",
+    "title": "npu-smi 空闲 HBM 也可能有数 GB 预留，不能只看显存判断卡空闲",
+    "symptom": "npu-smi 显示 HBM 已用 3 GB 左右，但进程表为空、AICore 为 0；误判为卡被占用",
+    "action": "用 npu-smi info 的进程表 + AICore 利用率判断；测试前运行 scripts/check_cards.py，测试前后各存快照",
+    "evidence": {
+      "source": "本机 npu-smi 25.5.1 观察",
+      "detail": "空闲卡 HBM 约 2.8–3.2 GB 预留，进程表显示 No running processes"
+    },
+    "confidence": "verified",
+    "tags": [
+      "npu-smi",
+      "HBM",
+      "idle",
+      "card-check"
+    ],
+    "applies_to": {
+      "model_types": [
+        "any"
+      ],
+      "frameworks": [
+        "any"
+      ],
+      "hardware": [
+        "Ascend910"
+      ]
+    },
+    "caveats": [
+      "不同 CANN/驱动版本的空闲预留可能不同"
+    ],
+    "source_run": "",
+    "created_at": "2026-01-01",
+    "last_verified": "2026-11-19",
+    "usage": {
+      "applied": 1,
+      "success": 1,
+      "failed": 0
+    },
+    "notes": [
+      "本机验证：空闲 HBM 约 3 GB 但进程表为空"
+    ],
+    "sub_category": "card_and_baseline",
+    "sop_phases": [
+      "P0",
+      "P2",
+      "P5a"
+    ],
+    "expert_role": null,
+    "edit_layer": null,
+    "precision_impact": "n/a",
+    "polarity": "positive",
+    "expert_scope": "orchestrator"
+  },
+  {
+    "id": "dev-20261203-6c76e0",
+    "category": "roofline_profiling",
+    "title": "NPU 目标卡被其他进程占用时先全卡扫描，选 idle=YES 的空闲逻辑卡并在 baseline.json 记录 device_note",
+    "symptom": "按用户确认的卡 1 采集基线时，check_cards.py --devices 1 返回 NO（HBM 约 55 GB、存在外部进程），直接运行会与别人抢卡导致计时无效。",
+    "action": "运行 check_cards.py 不带 --devices 做全卡扫描，选择 idle=YES 且 proc=0 的逻辑卡（本次选卡 10）；把实际 logic_device 和切换原因写入 baseline.json 的 device.logic_device / protocol.device_note，并在 baseline_report.md 证据节注明。",
+    "evidence": {
+      "source": "/home/wjh/minimind/perf_reports/20261202/artifacts/check_cards_all.json",
+      "detail": "全卡扫描显示卡 3/10/11/12/13/14 为 idle=YES；卡 1 有 1 个外部进程、HBM 约 55 GB。最终卡 10 上 20-step 基线 0.224229 s/step、抖动 3.41%。"
+    },
+    "confidence": "verified",
+    "tags": [
+      "ascend-npu",
+      "check-cards",
+      "baseline",
+      "device-selection"
+    ],
+    "applies_to": {
+      "model_types": [
+        "any"
+      ],
+      "frameworks": [
+        "torch_npu"
+      ],
+      "hardware": [
+        "Ascend910"
+      ],
+      "software": {}
+    },
+    "caveats": [
+      "不同逻辑卡可能对应不同 NUMA/HCCS 拓扑，跨卡对比性能时需固定卡号",
+      "切换卡号改变了用户原始输入，报告必须显式记录"
+    ],
+    "source_run": "20261202 MiniMind P1+P2 rerun",
+    "created_at": "2026-12-03",
+    "last_verified": "2026-12-03",
+    "usage": {
+      "applied": 0,
+      "success": 0,
+      "failed": 0
+    },
+    "sub_category": "card_and_baseline",
+    "sop_phases": [
+      "P0",
+      "P2",
+      "P5a"
+    ],
+    "expert_role": null,
+    "edit_layer": null,
+    "precision_impact": "n/a",
+    "polarity": "positive",
+    "expert_scope": "orchestrator"
+  },
+  {
+    "id": "dev-20261203-971148",
+    "category": "roofline_profiling",
+    "title": "MiniMind 训练脚本没有 --max_steps：按 batch_size×20 构造样本子集把 1 epoch 限制为 20 step",
+    "symptom": "train_pretrain.py 只按 epoch 循环，缺少 --max_steps 参数，无法直接满足训练基线要求的 20-step 协议。",
+    "action": "从原始 JSONL 取前 batch_size×20 条样本（batch_size=32 → 640 条）生成 pretrain_20step_subset.jsonl，使用 --epochs 1 --data_path subset 运行；不修改 batch、优化器、并行策略与精度配置，并在 baseline.json protocol.subset_note 记录该限制方式。",
+    "evidence": {
+      "source": "/home/wjh/minimind/perf_reports/20261202/baseline.json",
+      "detail": "640 条子集 + batch_size=32 + epochs=1 产生 20 step；后 10 步平均 0.224229 s/step，抖动 3.41%，验证子集方式可复现 20-step 协议。"
+    },
+    "confidence": "verified",
+    "tags": [
+      "minimind",
+      "training-baseline",
+      "20-step",
+      "data-subset"
+    ],
+    "applies_to": {
+      "model_types": [
+        "decoder-only-llm"
+      ],
+      "frameworks": [
+        "PyTorch",
+        "torch_npu"
+      ],
+      "hardware": [
+        "Ascend910"
+      ],
+      "software": {}
+    },
+    "caveats": [
+      "子集只用于性能基线，不代表完整训练收敛行为",
+      "不同 batch_size 需要重新计算子集行数"
+    ],
+    "source_run": "20261202 MiniMind P1+P2 rerun",
+    "created_at": "2026-12-03",
+    "last_verified": "2026-12-03",
+    "usage": {
+      "applied": 0,
+      "success": 0,
+      "failed": 0
+    },
+    "sub_category": "card_and_baseline",
+    "sop_phases": [
+      "P2"
+    ],
+    "expert_role": null,
+    "edit_layer": null,
+    "precision_impact": "n/a",
+    "polarity": "positive",
+    "expert_scope": "orchestrator"
+  },
+  {
+    "id": "dev-20261203-f16bb5",
+    "category": "roofline_profiling",
+    "title": "训练 StageTimer 的 optimizer / zero_grad 只在梯度累积边界执行，阶段均值要按测量 step 数摊薄",
+    "symptom": "梯度累积配置（accumulation_steps=8）下，optimizer.step 与 zero_grad 不是每步执行；直接使用 StageTimer.summary() 的 mean_s 会把单次执行耗时当成每步耗时，导致阶段占比和总和失真。",
+    "action": "计时时仍记录每次实际执行（count=2，例如测量窗口 step 16/20），但写 baseline.json 时一级阶段 mean_ms 按 total_s / measured_steps 换算为每步贡献，并在 note 中说明 count 与摊薄口径；forward 子阶段的 share_pct 以 forward 平均值重算。",
+    "evidence": {
+      "source": "/home/wjh/minimind/perf_reports/20261202/artifacts/stages.instrumented.json",
+      "detail": "optimizer count=2、单次均值 9.276 ms、total 18.553 ms；按 10 个测量 step 摊薄后每步贡献 1.855 ms，阶段总和 225.306 ms/step 与无打点基线 224.229 ms/step 仅差 0.48%。"
+    },
+    "confidence": "verified",
+    "tags": [
+      "stage-timer",
+      "gradient-accumulation",
+      "baseline",
+      "stage-breakdown"
+    ],
+    "applies_to": {
+      "model_types": [
+        "any"
+      ],
+      "frameworks": [
+        "PyTorch",
+        "torch_npu"
+      ],
+      "hardware": [
+        "Ascend910"
+      ],
+      "software": {}
+    },
+    "caveats": [
+      "若测量窗口内没有 optimizer 执行，该阶段贡献为 0，应在报告中注明",
+      "不同 accumulation_steps 会改变摊薄系数"
+    ],
+    "source_run": "20261202 MiniMind P1+P2 rerun",
+    "created_at": "2026-12-03",
+    "last_verified": "2026-12-03",
+    "usage": {
+      "applied": 0,
+      "success": 0,
+      "failed": 0
+    },
+    "sub_category": "card_and_baseline",
+    "sop_phases": [
+      "P2"
+    ],
+    "expert_role": null,
+    "edit_layer": null,
+    "precision_impact": "n/a",
+    "polarity": "positive",
+    "expert_scope": "orchestrator"
+  },
+  {
+    "id": "dev-20261204-42d33f",
+    "category": "roofline_profiling",
+    "title": "Profiler 采集开销会污染 SLO 经验加速上限",
+    "symptom": "用 profile 的 Computing+Communication 作为 T_emp，而 T_emp 高于无打点基线时，speedup_ceiling = baseline / T_emp 会小于 1，物理意义错误",
+    "action": "先比较 profile 总耗时与无打点 baseline；若 profile_total > baseline，按 baseline/profile_total 归一 T_emp，或在报告中把 speedup_ceiling 标为不可用，并显式记录采集开销",
+    "evidence": {
+      "detail": "Qwen-Image 2.1 Turbo: baseline 26643.219 ms, profile_total 30067.102 ms (+12.85%), T_emp 29121.932 ms, speedup_ceiling=0.9149；按 baseline/profile_total 归一后约 1.033",
+      "overhead_pct": 12.85
+    },
+    "confidence": "observed",
+    "tags": [
+      "profiling",
+      "slo",
+      "speedup-ceiling",
+      "overhead"
+    ],
+    "applies_to": {
+      "model_types": [
+        "diffusion",
+        "DiT",
+        "VAE"
+      ],
+      "frameworks": [
+        "torch_npu",
+        "diffusers"
+      ],
+      "hardware": [
+        "Ascend910"
+      ],
+      "software": {
+        "torch_npu": "2.13.0",
+        "cann": "9.2.0"
+      }
+    },
+    "caveats": [
+      "不同 profiler level 与 aic_metrics 的开销不同，需按任务重新测"
+    ],
+    "source_run": "qwen-image-21-turbo/perf_reports/20261204",
+    "created_at": "2026-12-04",
+    "last_verified": "2026-12-04",
+    "usage": {
+      "applied": 0,
+      "success": 0,
+      "failed": 0
+    },
+    "sub_category": "profiler_and_roofline",
+    "sop_phases": [
+      "P3",
+      "P4",
+      "P7.5"
+    ],
+    "expert_role": null,
+    "edit_layer": null,
+    "precision_impact": "n/a",
+    "polarity": "positive",
+    "expert_scope": "orchestrator"
+  },
+  {
+    "id": "dev-20261204-b69577",
+    "category": "roofline_profiling",
+    "title": "Ascend kernel_details.csv 按 Accelerator Core 聚合，不保证有 Task Type 列",
+    "symptom": "profile_summary.py 的 by_task 输出为空数组，无法按 task type 统计",
+    "action": "读取 kernel_details.csv 时先检查列名；新版 torch_npu 可能只有 Accelerator Core（AI_CORE/AI_VECTOR_CORE/MIX_AIC/MIX_AIV/AI_CPU），应按该列聚合",
+    "evidence": {
+      "detail": "kernel_details.csv 205,305 行；列含 Accelerator Core，无 Task Type；profile_summary.json 的 by_task=[]"
+    },
+    "confidence": "observed",
+    "tags": [
+      "profiler",
+      "kernel_details",
+      "torch_npu",
+      "by_task"
+    ],
+    "applies_to": {
+      "model_types": [
+        "any"
+      ],
+      "frameworks": [
+        "torch_npu"
+      ],
+      "hardware": [
+        "Ascend910"
+      ],
+      "software": {
+        "torch_npu": "2.13.0",
+        "cann": "9.2.0"
+      }
+    },
+    "caveats": [
+      "不同 torch_npu 版本列名可能不同，以实际 CSV 表头为准"
+    ],
+    "source_run": "qwen-image-21-turbo/perf_reports/20261204",
+    "created_at": "2026-12-04",
+    "last_verified": "2026-12-04",
+    "usage": {
+      "applied": 0,
+      "success": 0,
+      "failed": 0
+    },
+    "sub_category": "profiler_and_roofline",
+    "sop_phases": [
+      "P3",
+      "P4",
+      "P7.5"
+    ],
+    "expert_role": null,
+    "edit_layer": null,
+    "precision_impact": "n/a",
+    "polarity": "positive",
+    "expert_scope": "orchestrator"
+  },
+  {
+    "id": "dev-20261224-vecfma",
+    "category": "roofline_profiling",
+    "polarity": "anti_pattern",
+    "title": "Vector 硬件校准微基准用单次 silu+add 会受 HBM 封顶触发 exit 3 假阳性",
+    "symptom": "Ascend910C 上 calibrate_hardware.py 对 64M 元素单次 silu(x)+y 测得 0.54 TFLOPS（规格 24 TFLOPS），误报 Vector 硬件降频/故障",
+    "action": "Vector 微基准必须使用 L2/UB 驻留小张量（如 1M float32）并执行 >=32 步链式 FMA（算术强度 >=16 FLOP/byte），保证真正受 Vector 算力封顶而非 HBM 带宽封顶",
+    "failure_boundary": "算术强度 < 4 FLOP/byte 的逐元素微基准禁止用于 Vector 峰值算力校准",
+    "evidence": {
+      "detail": "H3-workflow/perf_reports/20261223_v2 实测复现，已在 calibrate_hardware.py 修复"
+    },
+    "confidence": "verified",
+    "tags": [
+      "roofline",
+      "calibration",
+      "vector",
+      "microbench",
+      "false-positive",
+      "anti-pattern"
+    ],
+    "applies_to": {
+      "model_types": [
+        "any"
+      ],
+      "frameworks": [
+        "torch_npu"
+      ],
+      "hardware": [
+        "Ascend910B",
+        "Ascend910C",
+        "Ascend950"
+      ],
+      "soc_versions": [
+        "Ascend910B",
+        "Ascend910C",
+        "Ascend950"
+      ],
+      "modes": [
+        "inference",
+        "training"
+      ]
+    },
+    "caveats": [
+      "遇到 Vector ratio < 50% 时先核对微基准算术强度再判定硬件故障"
+    ],
+    "source_run": "H3-workflow/perf_reports/20261223_v2",
+    "created_at": "2026-12-24",
+    "last_verified": "2026-12-24",
+    "usage": {
+      "applied": 1,
+      "success": 1,
+      "failed": 0
+    },
+    "sub_category": "profiler_and_roofline",
+    "sop_phases": [
+      "P3"
+    ],
+    "expert_role": null,
+    "edit_layer": null,
+    "precision_impact": "n/a",
+    "expert_scope": "orchestrator"
+  },
+  {
+    "id": "dev-20261223-fa161e",
+    "category": "roofline_profiling",
+    "sub_category": "card_and_baseline",
+    "sop_phases": [
+      "P2",
+      "P4"
+    ],
+    "expert_role": null,
+    "edit_layer": null,
+    "precision_impact": "n/a",
+    "polarity": "positive",
+    "title": "音视频 DiT 模型须区分冷启动 AudioVAE 编译 (~57s) 与稳态真实瓶颈",
+    "symptom": "冷启动首个请求中 audio_vae.decode_latent 高达 57.42s，极易误判为稳态头号瓶颈",
+    "action": "严格执行至少 1 次完整 warmup + 3 轮无打点基线后再采 profiling；稳态 AudioVAE 仅 1.04s，应聚焦 DiT/VideoVAE/DLO/Host 同步真实瓶颈",
+    "evidence": {
+      "source": "run:minimax-h3-20261223_v2",
+      "cold_audio_vae_s": 57.42,
+      "steady_audio_vae_s": 1.04,
+      "unprobed_10step_mean_ms": 35242.1,
+      "jitter_pct": 0.895
+    },
+    "confidence": "verified",
+    "tags": [
+      "minimax-h3",
+      "cold-start",
+      "audiovae",
+      "warmup",
+      "baseline",
+      "dit"
+    ],
+    "error_patterns": [
+      "decode_latent",
+      "cold start"
+    ],
+    "applies_to": {
+      "model_types": [
+        "DiT",
+        "AudioVAE",
+        "world-model"
+      ],
+      "frameworks": [
+        "vllm-omni",
+        "torch_npu"
+      ],
+      "hardware": [
+        "Ascend910_9362"
+      ],
+      "software": {
+        "cann": "9.3.0",
+        "torch_npu": "2.10.0.post7"
+      },
+      "soc_versions": [
+        "Ascend910"
+      ],
+      "modes": [
+        "inference"
+      ]
+    },
+    "caveats": [
+      "冷启动编译耗时应单独记录为启动时延，不得混入稳态 E2E 均值与抖动计算"
+    ],
+    "source_run": "run:minimax-h3-20261223_v2",
+    "created_at": "2026-12-23",
+    "last_verified": "2026-12-23",
+    "usage": {
+      "applied": 1,
+      "success": 1,
+      "failed": 0
+    },
+    "expert_scope": "orchestrator"
+  },
+  {
+    "id": "dev-20261226-b09a0b",
+    "category": "roofline_profiling",
+    "title": "Relax TrainProfiler on Ascend must route to torch_npu.profiler",
+    "symptom": "Relax 的 TrainProfiler 使用 torch.profiler.profile；在 Ascend NPU 上默认只有 CPU op 事件，trace 中没有 NPU kernel，无法做 Computing/Communication/Free 分型。",
+    "action": "在 train 后端检测到设备为 npu 时，用 torch_npu.profiler.profile(activities=[CPU, NPU], ProfilerLevel.Level1, AiCMetrics.PipeUtilization) 替换 torch.profiler.profile；on_trace_ready 用 torch_npu.profiler.tensorboard_trace_handler(analyse_flag=True)；schedule 的 wait/warmup/active 仍按 profile_step_start/end 计算。",
+    "evidence": {
+      "source": "perf_reports/20261226_actor_train_time/profiling_analysis.md",
+      "detail": "torch.profiler 仅 74 个 CPU 事件；torch_npu.profiler 产出 step_trace_time/kernel_details/op_statistic CSV，并成功分析 3 个 active steps。"
+    },
+    "confidence": "observed",
+    "tags": [
+      "profiling",
+      "torch_npu",
+      "Relax",
+      "TrainProfiler",
+      "NPU"
+    ],
+    "polarity": "positive",
+    "applies_to": {
+      "model_types": [
+        "transformer",
+        "LLM"
+      ],
+      "frameworks": [
+        "PyTorch",
+        "torch_npu",
+        "Relax",
+        "Megatron"
+      ],
+      "hardware": [
+        "Ascend910"
+      ],
+      "software": {},
+      "soc_versions": [
+        "Ascend910"
+      ],
+      "modes": [
+        "training"
+      ]
+    },
+    "caveats": [
+      "修改 profile_utils 后需要同步到所有 Ray worker；只在 driver 打补丁不会生效。",
+      "torch_npu profiler 会引入额外开销，绝对性能仍以无打点日志为准。"
+    ],
+    "source_run": "perf_reports/20261226_actor_train_time",
+    "created_at": "2026-12-26",
+    "last_verified": "2026-12-26",
+    "usage": {
+      "applied": 0,
+      "success": 0,
+      "failed": 0
+    },
+    "sub_category": "profiler_and_roofline",
+    "sop_phases": [
+      "P2",
+      "P4",
+      "P7.5"
+    ],
+    "expert_role": null,
+    "edit_layer": null,
+    "precision_impact": "n/a",
+    "error_patterns": [
+      "torch.profiler.profile",
+      "TrainProfiler"
+    ],
+    "expert_scope": "orchestrator"
+  }
+]

@@ -386,7 +386,8 @@ def test_experience_verified_with_evidence_and_dedupe(exp_store: str):
     forced = _add_experience(exp_store, "--confidence", "observed", "--force")
     assert forced.returncode == 0, forced.stderr
 
-    entries = json.loads((Path(exp_store) / "optimization-methods.json").read_text(encoding="utf-8"))
+    opt_dir = Path(exp_store) / "optimization"
+    entries = [e for p in sorted(opt_dir.glob("*.json")) for e in json.loads(p.read_text(encoding="utf-8"))]
     assert len(entries) == 2
 
 
@@ -455,7 +456,7 @@ def test_experience_search_task_mapping_filters_categories(tmp_path: Path):
                         "--query", "抖动", "--store", str(store), "--json", str(output))
     assert result.returncode == 0, result.stderr
     entries = json.loads(output.read_text(encoding="utf-8"))
-    assert entries and all(entry["category"] == "device" for entry in entries)
+    assert entries and all(entry["category"] == "roofline_profiling" for entry in entries)
 
 
 def _make_route_input_check(out_dir: Path, task: str = "baseline_benchmark") -> Path:
@@ -553,7 +554,7 @@ def test_route_task_merges_categories_for_planned_skills(tmp_path: Path):
     assert result.returncode == 0, result.stderr
     route = json.loads((out_dir / "agent" / "route.json").read_text(encoding="utf-8"))
     assert route["planned_skills"] == ["npu-pipeline-analysis", "npu-baseline-benchmark"]
-    assert route["experience_recall"]["categories"] == ["device", "code"]
+    assert route["experience_recall"]["categories"] == ["roofline_profiling", "env_setup"]
     recalled = json.loads((out_dir / "agent" / "experience_recall.json").read_text(encoding="utf-8"))
     assert {"dev-003", "code-001"} <= {entry["id"] for entry in recalled}
 
@@ -618,7 +619,8 @@ def test_harvest_experience_adds_dedupes_and_updates(tmp_path: Path):
     report = json.loads((out_dir / "agent" / "experience_harvest.json").read_text(encoding="utf-8"))
     assert report["status"] == "updated"
     assert len(report["updated"]) == 1
-    entries = json.loads((store / "optimization-methods.json").read_text(encoding="utf-8"))
+    opt_dir = store / "optimization"
+    entries = [e for p in sorted(opt_dir.glob("*.json")) for e in json.loads(p.read_text(encoding="utf-8"))]
     assert entries[0]["usage"] == {"applied": 1, "success": 1, "failed": 0}
 
 

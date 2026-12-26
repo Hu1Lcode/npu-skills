@@ -457,8 +457,36 @@ def build_plan(
 
     signals = _extract_roofline_signals(slo)
     raw_items = analysis.get("items", []) if analysis and isinstance(analysis.get("items"), list) else []
+    def _to_experience_card(entry: dict[str, Any]) -> dict[str, Any]:
+        card: dict[str, Any] = {
+            "id": str(entry.get("id") or ""),
+            "category": str(entry.get("category") or "optimization"),
+            "expert_scope": str(entry.get("expert_scope") or entry.get("expert_role") or "common"),
+            "polarity": str(entry.get("polarity") or "positive"),
+            "title": str(entry.get("title") or ""),
+            "action": str(entry.get("action") or ""),
+        }
+        if entry.get("failure_boundary"):
+            card["failure_boundary"] = str(entry["failure_boundary"])
+        return card
+
+    def _dedup_cards(cards: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        out: list[dict[str, Any]] = []
+        seen: set[str] = set()
+        for c in cards:
+            cid = str(c.get("id") or "")
+            if cid and cid in seen:
+                continue
+            if cid:
+                seen.add(cid)
+            out.append(c)
+        return out
+
     recall_path = os.path.join(out_dir, "agent", "experience_recall.json")
+    common_ids: list[str] = []
+    common_cards: list[dict[str, Any]] = []
     recalled_by_role: dict[str, list[str]] = {r: [] for r in EXPERT_ORDER}
+    recalled_cards_by_role: dict[str, list[dict[str, Any]]] = {r: [] for r in EXPERT_ORDER}
     if os.path.isfile(recall_path):
         try:
             with open(recall_path, "r", encoding="utf-8") as handle:
@@ -469,11 +497,20 @@ def build_plan(
                         continue
                     if not allow_lossy and entry.get("precision_impact") == "lossy":
                         continue
-                    er = entry.get("expert_role")
+                    if entry.get("category") in ("roofline_profiling", "env_setup"):
+                        continue
                     eid = entry.get("id")
-                    if isinstance(er, str) and er in recalled_by_role and isinstance(eid, str):
-                        if eid not in recalled_by_role[er]:
-                            recalled_by_role[er].append(eid)
+                    if not isinstance(eid, str) or not eid:
+                        continue
+                    scope = entry.get("expert_scope") or entry.get("expert_role")
+                    if scope in ("common", "warmstart"):
+                        if eid not in common_ids:
+                            common_ids.append(eid)
+                            common_cards.append(_to_experience_card(entry))
+                    elif isinstance(scope, str) and scope in recalled_by_role:
+                        if eid not in recalled_by_role[scope]:
+                            recalled_by_role[scope].append(eid)
+                            recalled_cards_by_role[scope].append(_to_experience_card(entry))
         except (OSError, json.JSONDecodeError):
             pass
 
@@ -548,6 +585,9 @@ def build_plan(
             "prune_reason": prune_reason,
             "item_ids": [it["id"] for it in items_for_role],
             "recalled_experience_ids": recalled_by_role.get(role, []),
+            "recalled_experience_cards": recalled_cards_by_role.get(role, []),
+            "common_experience_ids": list(common_ids),
+            "effective_experience_cards": _dedup_cards(recalled_cards_by_role.get(role, []) + common_cards),
             "items": items_for_role if active else [],
         }
 
@@ -622,6 +662,8 @@ def build_plan(
             "oom_detected": oom_detected,
         },
         "roofline_signals": signals,
+        "common_experience_ids": common_ids,
+        "common_experience_cards": common_cards,
         "experts": experts_payload,
         "active_experts": active_experts,
         "pruned_experts": pruned_experts,
@@ -714,6 +756,26 @@ def render_markdown(plan: dict[str, Any]) -> str:
             )
     else:
         lines.append("- 无被拦截的有损项。")
+
+    common_cards = plan.get("common_experience_cards") or []
+    lines.extend(["", "## 5.5 内联经验卡片（Common + 专家专属）", ""])
+    if common_cards:
+        lines.append("### 通用经验 (`common_experience_cards`)")
+        for c in common_cards:
+            tag = " [ANTI-PATTERN]" if c.get("polarity") == "anti_pattern" else ""
+            fb = f"（边界：{c['failure_boundary']}）" if c.get("failure_boundary") else ""
+            lines.append(f"- `{c['id']}`{tag} {c['title']}{fb}")
+    else:
+        lines.append("- 通用经验：无")
+    for role in EXPERT_ORDER:
+        rcards = plan["experts"][role].get("recalled_experience_cards") or []
+        if not rcards:
+            continue
+        lines.append(f"### `{role}` 专属经验 (`recalled_experience_cards`)")
+        for c in rcards:
+            tag = " [ANTI-PATTERN]" if c.get("polarity") == "anti_pattern" else ""
+            fb = f"（边界：{c['failure_boundary']}）" if c.get("failure_boundary") else ""
+            lines.append(f"- `{c['id']}`{tag} {c['title']}{fb}")
 
     lines.extend(["", "## 6. 潜在补丁冲突组（Conflict Groups）", ""])
     if plan.get("conflict_groups"):

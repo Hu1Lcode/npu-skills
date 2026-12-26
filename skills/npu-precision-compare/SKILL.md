@@ -49,7 +49,7 @@ metadata:
 
 0. **Recall prior experience（Step 0 · 经验召回，强制）**：在任何精度比对动作之前运行
    `python <skills_root>/npu-model-tuning/scripts/route_task.py --task precision_compare --out-dir <out_dir> --query "<精度/cosine/融合算子/模型>"`。
-   该脚本读取 `agent/input_check.json`，按 task 映射召回 `optimization` 与 `device` 类历史算子舍入误差、dtype 降级与精度对齐经验，写入 `<out_dir>/agent/experience_recall.json` 与 `agent/route.json`；上游已有召回结果时复用（`--force-recall` 可刷新）。无命中时写入空数组 `[]` 并标记 `no_match`，**不得跳过**。命中条目仅作候选假设，须以当前比对实证为准。
+   该脚本读取 `agent/input_check.json`，按 task 映射召回 `optimization` 与 `roofline_profiling` 域历史算子舍入误差、dtype 降级与精度对齐经验，写入 `<out_dir>/agent/experience_recall.json` 与 `agent/route.json`；上游已有召回结果时复用（`--force-recall` 可刷新）。无命中时写入空数组 `[]` 并标记 `no_match`，**不得跳过**。命中条目仅作候选假设，须以当前比对实证为准。
 1. **统一对齐前置条件**：确保 reference 与 candidate 使用**相同随机种子、相同输入样本、相同步数与配置**；训练精度比对使用固定数据 batch。
 2. **执行输出级对比**：
    - 运行 `scripts/compare_outputs.py <ref> <cand> --json <out_json>`；

@@ -50,7 +50,7 @@ metadata:
 ### Optional Inputs
 
 - `<out_dir>/artifacts/model_info.json`：复用上游模型名、输入规格与结构信息；
-- `<out_dir>/agent/experience_recall.json`：Step 0 / R2 强制召回的 `code` 类读码经验（无命中为空数组 `[]`）；
+- `<out_dir>/agent/experience_recall.json`：Step 0 / R2 强制召回的 `roofline_profiling` / `env_setup` 类读码与迁移经验（无命中为空数组 `[]`）；
 - `state.json`：SOP P1 模式下优先读取 `input.entry` / `input.mode` / `input.repo`，不重复猜测。
 
 ### Standardized Output
@@ -82,7 +82,7 @@ python <skills_root>/npu-model-tuning/scripts/check_task_inputs.py \
 
 0. **Recall prior experience（Step 0 · 经验召回，强制）**：在任何分析动作之前运行
    `python <skills_root>/npu-model-tuning/scripts/route_task.py --task pipeline_analysis --out-dir <out_dir> --query "<框架/模型名>"`。
-   该脚本读取 `agent/input_check.json`，按 `code` 类召回读码与调用链经验，写入 `<out_dir>/agent/experience_recall.json` 与 `agent/route.json`；上游已有召回结果时直接复用（`--force-recall` 可刷新）。无命中时写入空数组 `[]` 并标记 `no_match`，**不得跳过**。命中条目仅作线索，须以源码实证为准。
+   该脚本读取 `agent/input_check.json`，按 `roofline_profiling` / `env_setup` 域召回结构拆解与迁移审计经验，写入 `<out_dir>/agent/experience_recall.json` 与 `agent/route.json`；上游已有召回结果时直接复用（`--force-recall` 可刷新）。无命中时写入空数组 `[]` 并标记 `no_match`，**不得跳过**。命中条目仅作线索，须以源码实证为准。
 1. **Run static scan（静态候选扫描）**：运行
    `python scripts/scan_pipeline.py --repo <repo> --entry <entry> --out-dir <out_dir> --mode <已确认的 mode>`；
    读取 `<out_dir>/artifacts/pipeline_scan.json` 的 `entry`、`framework_hints`、`candidates` 与 `unresolved`，以 `<out_dir>/artifacts/pipeline_breakdown.skeleton.md` 为起点。
@@ -108,7 +108,7 @@ python <skills_root>/npu-model-tuning/scripts/check_task_inputs.py \
 | `scripts/scan_pipeline.py` | 静态扫描启动脚本、Pipeline/组件候选、mode 建议，输出 `pipeline_scan.json` 与报告骨架 | `--repo <dir>`, `--entry <script/cmd>`, `--out-dir <dir>`, `--mode inference/training`, `--suggest-only`, `--max-files N` |
 | `scripts/check_pipeline_breakdown.py` | 校验 `pipeline_breakdown.md` 五节结构、模型结构图、表格列、Markdown 纯文本流程图、`Tn` 打点位、`file:line` 与可选 `pipeline_map.json` | `--out-dir <dir>`, `--repo <dir>`, `--json <out>`, `--strict` |
 | `<skills_root>/npu-model-tuning/scripts/check_task_inputs.py` | 统一 L1–L4 输入检查，缺失时生成问题清单 | `--task pipeline_analysis`, `--mode`, `--repo`, `--entry`, `--out-dir`, `--input-json`, `--mode-suggestion-json` |
-| `<skills_root>/npu-model-tuning/scripts/experience.py` | 召回/沉淀 `code` 类读码经验 | `search --task pipeline_analysis --query ... --json <out>` |
+| `<skills_root>/npu-model-tuning/scripts/experience.py` | 召回/沉淀结构拆解与迁移审计经验 | `search --task pipeline_analysis --query ... --json <out>` |
 | `<skills_root>/npu-model-tuning/scripts/route_task.py` | Step 0：读取 `input_check.json` 并强制召回任务相关经验，写 `experience_recall.json` / `route.json` | `--task pipeline_analysis`, `--out-dir <dir>`, `--query`, `--force-recall` |
 | `<skills_root>/npu-model-tuning/scripts/harvest_experience.py` | R5：读取经验候选，去重后沉淀并生成 `experience_harvest.json` | `--out-dir <dir>`, `--candidates <json>`, `--store <dir>` |
 

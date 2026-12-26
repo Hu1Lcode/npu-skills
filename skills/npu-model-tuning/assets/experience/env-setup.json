@@ -1,0 +1,772 @@
+[
+  {
+    "id": "code-20260101-000003",
+    "category": "env_setup",
+    "title": "CUDA 风格代码在 NPU 上先找 .cuda() / torch.cuda.* / device='cuda'",
+    "symptom": "模型能在 NPU 上跑但部分路径仍走 CPU，或报 device 相关错误",
+    "action": "搜索 .cuda()、torch.cuda、device='cuda'、pin_memory、cuda.amp 等；优先用 torch_npu.contrib.transfer_to_npu 做映射，再逐处确认关键路径",
+    "evidence": {
+      "source": "NPU 适配经验",
+      "detail": "transfer_to_npu 能覆盖大部分 CUDA 风格调用，但不是全部"
+    },
+    "confidence": "observed",
+    "tags": [
+      "transfer_to_npu",
+      "cuda",
+      "device",
+      "migration"
+    ],
+    "applies_to": {
+      "model_types": [
+        "any"
+      ],
+      "frameworks": [
+        "PyTorch",
+        "torch_npu",
+        "any"
+      ]
+    },
+    "caveats": [
+      "transfer_to_npu 会打印较多 warning；确认 torch.jit 等兼容性"
+    ],
+    "source_run": "",
+    "created_at": "2026-01-01",
+    "last_verified": "2026-01-01",
+    "usage": {
+      "applied": 0,
+      "success": 0,
+      "failed": 0
+    },
+    "sub_category": "migration_audit",
+    "sop_phases": [
+      "P0",
+      "P1"
+    ],
+    "expert_role": null,
+    "edit_layer": null,
+    "precision_impact": "n/a",
+    "polarity": "positive",
+    "expert_scope": "orchestrator"
+  },
+  {
+    "id": "code-20261125-000003",
+    "category": "env_setup",
+    "title": "手工迁移 BEVDet 类模型的检查清单（transfer_to_npu / NPUDataParallel / local-rank / CUDA-only 模块 / >6D matmul）",
+    "symptom": "mmcv/mmdet3d 模型在 NPU 上跑不起来，卡在 device、DDP、local_rank 或算子维度。",
+    "action": "1) train/test 入口加 `import torch_npu; from torch_npu.contrib import transfer_to_npu`；2) 把 `MMDataParallel/MMDistributedDataParallel` 换成 `mmcv.device.npu.NPUDataParallel/NPUDistributedDataParallel`，`model.npu()`；3) 加 `--local-rank` 参数；4) 删除/注释 CUDA-only 模块（如 BEVDetTRT/DAL）；5) 调整 mmcv/mmseg 版本断言；6) `bev_pool_v2`→`mx_driving.point.bev_pool_v3`；7) matmul 前把 >6D 张量 reshape 成 5D。",
+    "evidence": {
+      "source": "DrivingSDK/docs/zh/migration_tuning/model_migration.md",
+      "detail": "文档以 BEVDet 为例逐项给出传统手工迁移步骤：transfer_to_npu、NPUDataParallel/NPUDistributedDataParallel、--local-rank、删除 CUDA-only 模块、mmcv/mmseg 版本断言、bev_pool_v3、matmul 维度适配。"
+    },
+    "confidence": "observed",
+    "tags": [
+      "migration",
+      "bevdet",
+      "mmcv",
+      "npudataparallel",
+      "matmul"
+    ],
+    "applies_to": {
+      "model_types": [
+        "BEV",
+        "point-cloud",
+        "autonomous-driving"
+      ],
+      "frameworks": [
+        "DrivingSDK",
+        "PyTorch",
+        "torch_npu",
+        "mmcv"
+      ],
+      "hardware": [
+        "Ascend910"
+      ],
+      "software": {}
+    },
+    "caveats": [
+      "步骤只保证可运行，不代表性能最优；迁移后再按 model_optimization 优化",
+      "删除 CUDA 模块前确认运行时不会走该分支"
+    ],
+    "source_run": "DrivingSDK/docs/zh/migration_tuning/model_migration.md",
+    "created_at": "2026-11-25",
+    "last_verified": "2026-11-25",
+    "usage": {
+      "applied": 0,
+      "success": 0,
+      "failed": 0
+    },
+    "sub_category": "migration_audit",
+    "sop_phases": [
+      "P0",
+      "P1"
+    ],
+    "expert_role": null,
+    "edit_layer": null,
+    "precision_impact": "n/a",
+    "polarity": "positive",
+    "expert_scope": "orchestrator"
+  },
+  {
+    "id": "code-20261125-000004",
+    "category": "env_setup",
+    "title": "先读模型 README 的『变更说明』和『FAQ』：往往直接列出瓶颈算子和环境坑",
+    "symptom": "面对几十个 model_examples 不知道哪些优化已被验证；重复踩 FAQ 中的环境问题。",
+    "action": "把每个模型的『变更说明』当作优化历史索引：出现『瓶颈算子优化』『训练脚本优化』『FA 替换』『hostbound』『性能优化』就回查对应 patch/README；FAQ 先收集环境错误模式（版本断言、libGL、HCCL、OOM），再开始跑模型。",
+    "evidence": {
+      "source": "DrivingSDK/model_examples/PointTransformerV3/README.md",
+      "detail": "PointTransformerV3 变更说明直接列出 hostbound 优化、Hilbert SFC、NpuFusedAdam、sort AICPU 修复；UniAD 变更说明提到消除 free time、FA 替换；Sparse4D 变更说明记录 Patcher 2.0/A5 适配。"
+    },
+    "confidence": "observed",
+    "tags": [
+      "readme",
+      "changelog",
+      "faq",
+      "code-reading",
+      "optimization-history"
+    ],
+    "applies_to": {
+      "model_types": [
+        "any"
+      ],
+      "frameworks": [
+        "DrivingSDK",
+        "any"
+      ],
+      "hardware": [
+        "Ascend910"
+      ],
+      "software": {}
+    },
+    "caveats": [
+      "变更说明通常不给完整实现细节，需结合 patch/代码确认",
+      "不同版本差异大，按 commit id 对齐"
+    ],
+    "source_run": "DrivingSDK/model_examples/PointTransformerV3/README.md",
+    "created_at": "2026-11-25",
+    "last_verified": "2026-11-25",
+    "usage": {
+      "applied": 0,
+      "success": 0,
+      "failed": 0
+    },
+    "sub_category": "migration_audit",
+    "sop_phases": [
+      "P0",
+      "P1"
+    ],
+    "expert_role": null,
+    "edit_layer": null,
+    "precision_impact": "n/a",
+    "polarity": "positive",
+    "expert_scope": "orchestrator"
+  },
+  {
+    "id": "code-20261125-000007",
+    "category": "env_setup",
+    "title": "NPU 适配搜索关键词：CUDA 风格 API、mmcv DDP、bev_pool、flash_attn、torch.linalg",
+    "symptom": "接手新仓库不知道哪些代码需要迁移，容易漏掉 CPU 回退和自定义 CUDA 算子。",
+    "action": "全局搜索 `.cuda()`、`torch.cuda`、`device='cuda'`、`pin_memory`、`cuda.amp`、`nccl`、`MMDataParallel/MMDistributedDataParallel`、`flash_attn`、`torch_scatter`、`bev_pool_v2`、`MultiScaleDeformableAttn`、`torch.linalg`、`.item()`/`.cpu()`/`.npu()`；把结果分成『必须改』『import-only 可 skip』『可换 mx_driving/torch_npu 算子』三类。",
+    "evidence": {
+      "source": "DrivingSDK/docs/zh/migration_tuning/model_migration.md",
+      "detail": "model_migration 和 model_optimization 文档覆盖 transfer_to_npu、NPUDataParallel、bev_pool_v2→v3、matmul 维度、CPU 回退和同步点；patcher 文档覆盖 flash_attn/torch_scatter 等 import-only 模块。"
+    },
+    "confidence": "observed",
+    "tags": [
+      "search",
+      "cuda",
+      "mmcv",
+      "torch-linalg",
+      "cpu-fallback",
+      "code-reading"
+    ],
+    "applies_to": {
+      "model_types": [
+        "BEV",
+        "point-cloud",
+        "autonomous-driving"
+      ],
+      "frameworks": [
+        "DrivingSDK",
+        "PyTorch",
+        "torch_npu",
+        "mmcv"
+      ],
+      "hardware": [
+        "Ascend910"
+      ],
+      "software": {}
+    },
+    "caveats": [
+      "搜索结果要结合执行路径判断，不是所有 CUDA 分支都会走到",
+      "import-only 的 CUDA 模块可以用 skip_import，不一定要改源码"
+    ],
+    "source_run": "DrivingSDK/docs/zh/migration_tuning/model_migration.md",
+    "created_at": "2026-11-25",
+    "last_verified": "2026-11-25",
+    "usage": {
+      "applied": 0,
+      "success": 0,
+      "failed": 0
+    },
+    "sub_category": "migration_audit",
+    "sop_phases": [
+      "P1",
+      "P4"
+    ],
+    "expert_role": null,
+    "edit_layer": null,
+    "precision_impact": "n/a",
+    "polarity": "positive",
+    "expert_scope": "orchestrator"
+  },
+  {
+    "id": "dev-20261125-000001",
+    "category": "env_setup",
+    "title": "torch 与 torch_npu 主版本必须严格匹配，避免 PyPI 覆盖",
+    "symptom": "`import torch_npu` 报 undefined symbol / ABI 错误，或模型运行异常；安装业务依赖后 torch/torchvision 版本被覆盖。",
+    "action": "按 README 版本表先安装指定 torch（CPU wheel）+ 对应 torch_npu（`--no-deps`），再安装业务依赖；若依赖安装会升级 torch/torchvision/transformers，安装后重新装回指定版本。",
+    "evidence": {
+      "source": "DrivingSDK/model_examples/Spirit-v1.5/inference/README.md",
+      "detail": "Spirit-v1.5 推理要求 torch 2.10.0+cpu 与 torch_npu 2.10.0.post4 主版本严格一致；Cosmos-Transfer1 安装 vllm-ascend 后要求复核并重装 torch/torch_npu/torchvision/transformers。"
+    },
+    "confidence": "observed",
+    "tags": [
+      "torch",
+      "torch-npu",
+      "version",
+      "abi",
+      "dependency"
+    ],
+    "applies_to": {
+      "model_types": [
+        "any"
+      ],
+      "frameworks": [
+        "PyTorch",
+        "torch_npu"
+      ],
+      "hardware": [
+        "Ascend910"
+      ],
+      "software": {}
+    },
+    "caveats": [
+      "主版本必须严格对应",
+      "CANN 版本决定可选 torch_npu wheel",
+      "装完业务依赖后用 pip freeze 复核"
+    ],
+    "source_run": "DrivingSDK/model_examples/Spirit-v1.5/inference/README.md",
+    "error_patterns": [
+      "undefined symbol",
+      "ABI",
+      "torch_npu import failed"
+    ],
+    "created_at": "2026-11-25",
+    "last_verified": "2026-11-25",
+    "usage": {
+      "applied": 0,
+      "success": 0,
+      "failed": 0
+    },
+    "sub_category": "env_dependency",
+    "sop_phases": [
+      "P0"
+    ],
+    "expert_role": null,
+    "edit_layer": null,
+    "precision_impact": "n/a",
+    "polarity": "positive",
+    "expert_scope": "orchestrator"
+  },
+  {
+    "id": "dev-20261125-000002",
+    "category": "env_setup",
+    "title": "mmcv/mmdet/mmdet3d 适配：源码编译要开 FORCE_NPU，并打版本断言补丁",
+    "symptom": "`AssertionError: MMCV==x.y.z is used but incompatible`；mmcv/mmdet3d 的 CUDA 自定义算子缺失或 import 失败。",
+    "action": "按模型 README 克隆指定分支；先应用 mmcv.patch/mmdet.patch/mmdet3d.patch；mmcv 用 `MMCV_WITH_OPS=1 FORCE_NPU=1 python setup.py install`；mmdet3d 用 `pip install -v -e . --no-build-isolation`。A5 机型使用 `*_a5.patch` 和 `requirements_pytorch2.7.1_a5.txt`。PanoOcc 还可用 `patch_mmcv_version('1.6.0')` 临时绕过版本断言。",
+    "evidence": {
+      "source": "DrivingSDK/model_examples/Sparse4D/README.md",
+      "detail": "Sparse4D、BEVFormer、UniAD、PanoOcc、SparseDrive 等 README 均要求源码编译 mmcv/mmdet/mmdet3d 并应用对应 patch；A5 有独立 mmcv_a5.patch/requirements_a5。"
+    },
+    "confidence": "observed",
+    "tags": [
+      "mmcv",
+      "mmdet",
+      "mmdet3d",
+      "force-npu",
+      "version-assert",
+      "a5"
+    ],
+    "applies_to": {
+      "model_types": [
+        "BEV",
+        "point-cloud",
+        "autonomous-driving"
+      ],
+      "frameworks": [
+        "mmcv",
+        "mmdet",
+        "mmdet3d",
+        "PyTorch",
+        "torch_npu"
+      ],
+      "hardware": [
+        "Ascend910"
+      ],
+      "software": {}
+    },
+    "caveats": [
+      "版本断言补丁只是绕过检查，仍需保证实际 API 兼容",
+      "A2/A3 与 A5 补丁不可混用",
+      "源码编译依赖 gcc/cmake/ninja 版本"
+    ],
+    "source_run": "DrivingSDK/model_examples/Sparse4D/README.md",
+    "error_patterns": [
+      "MMCV== is used but incompatible",
+      "FORCE_NPU",
+      "cannot import name 'gcd' from 'fractions'"
+    ],
+    "created_at": "2026-11-25",
+    "last_verified": "2026-11-25",
+    "usage": {
+      "applied": 0,
+      "success": 0,
+      "failed": 0
+    },
+    "sub_category": "env_dependency",
+    "sop_phases": [
+      "P0"
+    ],
+    "expert_role": null,
+    "edit_layer": null,
+    "precision_impact": "n/a",
+    "polarity": "positive",
+    "expert_scope": "orchestrator"
+  },
+  {
+    "id": "dev-20261125-000005",
+    "category": "env_setup",
+    "title": "训练启动卡死先查网络代理；无法访问 HF 用镜像/ModelScope/手动下载",
+    "symptom": "Cosmos-Reason1 训练启动卡死；`hf download` 报错或速度过慢；离线环境加载权重失败。",
+    "action": "关闭 `http_proxy`/`https_proxy` 等代理后重试；设置 `HF_ENDPOINT` 镜像或改用 ModelScope 下载；按 README 目录结构手动下载权重到本地，并设置 `HF_HOME`/`HUGGINGFACE_HUB_CACHE` 指向缓存目录。",
+    "evidence": {
+      "source": "DrivingSDK/model_examples/Cosmos-Reason1/README.md",
+      "detail": "Cosmos-Reason1 FAQ：训练启动卡死需检查并关闭网络代理；Cosmos-Predict2/GR00T/OpenVLA 的 FAQ 给出 HF 镜像、ModelScope 和手动权重目录方案。"
+    },
+    "confidence": "observed",
+    "tags": [
+      "proxy",
+      "huggingface",
+      "offline",
+      "download",
+      "startup"
+    ],
+    "applies_to": {
+      "model_types": [
+        "any"
+      ],
+      "frameworks": [
+        "PyTorch",
+        "torch_npu"
+      ],
+      "hardware": [
+        "Ascend910"
+      ],
+      "software": {}
+    },
+    "caveats": [
+      "代理变量可能来自 /etc/profile 或容器环境",
+      "离线路径要与代码中的 repo id 替换",
+      "下载后核对目录结构与文件完整性"
+    ],
+    "source_run": "DrivingSDK/model_examples/Cosmos-Reason1/README.md",
+    "error_patterns": [
+      "hf download",
+      "proxy",
+      "ConnectionError",
+      "startup hang"
+    ],
+    "created_at": "2026-11-25",
+    "last_verified": "2026-11-25",
+    "usage": {
+      "applied": 0,
+      "success": 0,
+      "failed": 0
+    },
+    "sub_category": "env_dependency",
+    "sop_phases": [
+      "P0"
+    ],
+    "expert_role": null,
+    "edit_layer": null,
+    "precision_impact": "n/a",
+    "polarity": "positive",
+    "expert_scope": "orchestrator"
+  },
+  {
+    "id": "dev-20261125-000009",
+    "category": "env_setup",
+    "title": "视频模型 decord/ffmpeg 依赖：源码编译 ffmpeg 4.4.2 + decord，并设 PATH/LD_LIBRARY_PATH",
+    "symptom": "`ModuleNotFoundError: No module named 'decord'`；ffmpeg 找不到或 video decode 报错，Cosmos 视频模型无法加载数据。",
+    "action": "编译 ffmpeg 4.4.2：`./configure --enable-shared --prefix=/usr/local/ffmpeg`；按 `-DFFMPEG_DIR=/usr/local/ffmpeg/` 编译 decord wheel；设置 `PATH=/usr/local/ffmpeg/bin:$PATH`、`LD_LIBRARY_PATH=/usr/local/ffmpeg/lib:$LD_LIBRARY_PATH`；必要时卸载重装 decord。",
+    "evidence": {
+      "source": "DrivingSDK/model_examples/Cosmos-Transfer1/README.md",
+      "detail": "Cosmos-Transfer1 提供 ffmpeg 4.4.2 + decord 源码编译步骤；Cosmos-Predict2 FAQ 说明 decord/ffmpeg 环境变量与重装方法。"
+    },
+    "confidence": "observed",
+    "tags": [
+      "decord",
+      "ffmpeg",
+      "video",
+      "dependency",
+      "cosmos"
+    ],
+    "applies_to": {
+      "model_types": [
+        "world-model",
+        "VLA",
+        "any"
+      ],
+      "frameworks": [
+        "PyTorch",
+        "torch_npu"
+      ],
+      "hardware": [
+        "Ascend910"
+      ],
+      "software": {}
+    },
+    "caveats": [
+      "系统旧 ffmpeg 可能与 conda 版本冲突，GR00T-N1.6 建议移走旧目录",
+      "ffmpeg 版本要与 decord/torchcodec 匹配",
+      "多终端要确保环境变量生效"
+    ],
+    "source_run": "DrivingSDK/model_examples/Cosmos-Transfer1/README.md",
+    "error_patterns": [
+      "No module named 'decord'",
+      "ffmpeg",
+      "libavcodec",
+      "video decode"
+    ],
+    "created_at": "2026-11-25",
+    "last_verified": "2026-11-25",
+    "usage": {
+      "applied": 0,
+      "success": 0,
+      "failed": 0
+    },
+    "sub_category": "env_dependency",
+    "sop_phases": [
+      "P0"
+    ],
+    "expert_role": null,
+    "edit_layer": null,
+    "precision_impact": "n/a",
+    "polarity": "positive",
+    "expert_scope": "orchestrator"
+  },
+  {
+    "id": "dev-20261125-000010",
+    "category": "env_setup",
+    "title": "异步保存 checkpoint 报 Too many open files：提高 ulimit -n",
+    "symptom": "Cosmos3 异步保存 checkpoint 时报 `Too many open files`，训练中断。",
+    "action": "在 `packages/cosmos3` 目录下执行 `ulimit -n 1048576` 提高文件句柄限制，然后重新运行训练命令；同时检查是否有大量 checkpoint 文件句柄未释放。",
+    "evidence": {
+      "source": "DrivingSDK/model_examples/Cosmos3/README.md",
+      "detail": "Cosmos3 FAQ：异步保存检查点报 Too many open files 时执行 ulimit -n 1048576 后重跑。"
+    },
+    "confidence": "observed",
+    "tags": [
+      "checkpoint",
+      "file-handle",
+      "ulimit",
+      "cosmos"
+    ],
+    "applies_to": {
+      "model_types": [
+        "world-model",
+        "any"
+      ],
+      "frameworks": [
+        "cosmos-framework",
+        "PyTorch",
+        "torch_npu"
+      ],
+      "hardware": [
+        "Ascend910"
+      ],
+      "software": {}
+    },
+    "caveats": [
+      "容器内 ulimit 可能受宿主机限制",
+      "长期方案是减少同时打开的文件数/分批保存"
+    ],
+    "source_run": "DrivingSDK/model_examples/Cosmos3/README.md",
+    "error_patterns": [
+      "Too many open files",
+      "ulimit -n"
+    ],
+    "created_at": "2026-11-25",
+    "last_verified": "2026-11-25",
+    "usage": {
+      "applied": 0,
+      "success": 0,
+      "failed": 0
+    },
+    "sub_category": "env_dependency",
+    "sop_phases": [
+      "P0",
+      "P2"
+    ],
+    "expert_role": null,
+    "edit_layer": null,
+    "precision_impact": "n/a",
+    "polarity": "positive",
+    "expert_scope": "orchestrator"
+  },
+  {
+    "id": "dev-20261125-000011",
+    "category": "env_setup",
+    "title": "常见系统库缺失：libGL / libgomp / gawk / GDAL / hdf5",
+    "symptom": "`ImportError: libGL.so.1`；`libgomp.so.1: cannot allocate memory in static TLS block`；脚本报 awk syntax error；安装 Fiona 报 `gdal-config: No such file or directory`；h5py 编译失败。",
+    "action": "libGL：Ubuntu 用 `apt-get install libgl1 libglib2.0-0 libsm6 libxext6 libxrender1`，openEuler 用 `yum install mesa-libGL libglvnd-glx libSM libXext libXrender`；libgomp：按报错提示把库路径加入动态库预加载环境变量（先小范围验证）；gawk：apt/yum install gawk；GDAL：`conda install -c conda-forge gdal` 或 yum gdal-devel；h5py：`yum install hdf5-devel` 或 `conda install h5py`。",
+    "evidence": {
+      "source": "DrivingSDK/model_examples/OpenWAM/README.md",
+      "detail": "OpenWAM/Cosmos-Transfer1 提供 libGL 安装命令；CenterPoint/PointPillar/MatrixVT 提供 libgomp 预加载方案；OpenDWM/GameFormer-Planner 提供 gawk；DiffusionDriveV2/Diffusion-Planner 提供 GDAL；Dexvla/HiVT 提供 h5py 方案。"
+    },
+    "confidence": "observed",
+    "tags": [
+      "system-lib",
+      "libgl",
+      "libgomp",
+      "gawk",
+      "gdal",
+      "hdf5"
+    ],
+    "applies_to": {
+      "model_types": [
+        "any"
+      ],
+      "frameworks": [
+        "PyTorch",
+        "torch_npu"
+      ],
+      "hardware": [
+        "Ascend910"
+      ],
+      "software": {}
+    },
+    "caveats": [
+      "系统库版本要与 Python wheel 匹配",
+      "动态库预加载可能影响其他库，先小范围验证",
+      "源码编译 gdal 依赖 gmp/mpfr/OpenBLAS/sqlite3/curl/PROJ 等"
+    ],
+    "source_run": "DrivingSDK/model_examples/OpenWAM/README.md",
+    "error_patterns": [
+      "libGL.so.1",
+      "libgomp.so.1",
+      "cannot allocate memory in static TLS block",
+      "gdal-config",
+      "h5py"
+    ],
+    "created_at": "2026-11-25",
+    "last_verified": "2026-11-25",
+    "usage": {
+      "applied": 0,
+      "success": 0,
+      "failed": 0
+    },
+    "sub_category": "env_dependency",
+    "sop_phases": [
+      "P0"
+    ],
+    "expert_role": null,
+    "edit_layer": null,
+    "precision_impact": "n/a",
+    "polarity": "positive",
+    "expert_scope": "orchestrator"
+  },
+  {
+    "id": "dev-20261125-000014",
+    "category": "env_setup",
+    "title": "常见 Python 依赖版本坑：networkx / safetensors / yapf / omegaconf / Shapely",
+    "symptom": "`ImportError: cannot import name 'gcd' from 'fractions'`；`torch` 没有 `uint64_t` 属性；yapf `EOFError: Ran out of input`；omegaconf==2.1.0 找不到版本；Shapely 2.0 报 `MultiPolygon object is not iterable`。",
+    "action": "networkx 升到 3.1；PyTorch 2.1 配 safetensors==0.5.1；yapf 升级最新；pip 降级到 24.0 再装 omegaconf==2.1.0；Shapely 降到 1.8.x。",
+    "evidence": {
+      "source": "DrivingSDK/model_examples/Sparse4D/README.md",
+      "detail": "Sparse4D FAQ 记录 networkx gcd 和 safetensors uint64_t；StreamPETR FAQ 记录 yapf EOFError；HiVT FAQ 记录 omegaconf 2.1.0 安装失败；UniAD FAQ 记录 Shapely 2.0 MultiPolygon 问题。"
+    },
+    "confidence": "observed",
+    "tags": [
+      "dependency",
+      "networkx",
+      "safetensors",
+      "yapf",
+      "omegaconf",
+      "shapely"
+    ],
+    "applies_to": {
+      "model_types": [
+        "any"
+      ],
+      "frameworks": [
+        "PyTorch",
+        "torch_npu"
+      ],
+      "hardware": [
+        "Ascend910"
+      ],
+      "software": {}
+    },
+    "caveats": [
+      "先确认报错版本组合，不要盲目全量升级",
+      "修改依赖后重新跑基线和精度"
+    ],
+    "source_run": "DrivingSDK/model_examples/Sparse4D/README.md",
+    "error_patterns": [
+      "cannot import name 'gcd' from 'fractions'",
+      "uint64_t",
+      "EOFError: Ran out of input",
+      "MultiPolygon object is not iterable"
+    ],
+    "created_at": "2026-11-25",
+    "last_verified": "2026-11-25",
+    "usage": {
+      "applied": 0,
+      "success": 0,
+      "failed": 0
+    },
+    "sub_category": "env_dependency",
+    "sop_phases": [
+      "P0"
+    ],
+    "expert_role": null,
+    "edit_layer": null,
+    "precision_impact": "n/a",
+    "polarity": "positive",
+    "expert_scope": "orchestrator"
+  },
+  {
+    "id": "dev-20261125-000015",
+    "category": "env_setup",
+    "title": "安装 vllm/vllm-ascend 后必须复核 torch/torch_npu/torchvision/transformers/numpy 版本",
+    "symptom": "Cosmos-Transfer1 安装 vllm-ascend 过程中依赖升级，torch/torchvision/transformers 被覆盖，出现 ABI/版本不匹配。",
+    "action": "vllm 固定 commit 5bc1ad6、vllm-ascend 固定 75c10ce；`VLLM_TARGET_DEVICE=empty pip install -v -e .`；安装 vllm 后 `pip install numpy==1.26.4`；vllm-ascend 安装时注释 requirements 里的 torchvision<0.21.0 和 torch_npu；安装后重装 torch 2.7.1、torch_npu 2.7.1、torchvision==0.22.1、transformers==4.51.0。",
+    "evidence": {
+      "source": "DrivingSDK/model_examples/Cosmos-Transfer1/README.md",
+      "detail": "README 第 6 节 vllm/vllm-ascend 安装步骤，明确说明 vllm 可能升级 numpy，vllm-ascend 可能覆盖 torch/torchvision/transformers，安装后需逐项重装。"
+    },
+    "confidence": "observed",
+    "tags": [
+      "vllm",
+      "vllm-ascend",
+      "dependency",
+      "version",
+      "cosmos"
+    ],
+    "applies_to": {
+      "model_types": [
+        "world-model",
+        "VLA",
+        "any"
+      ],
+      "frameworks": [
+        "vllm",
+        "vllm-ascend",
+        "PyTorch",
+        "torch_npu"
+      ],
+      "hardware": [
+        "Ascend910"
+      ],
+      "software": {}
+    },
+    "caveats": [
+      "vllm 生态版本捆绑很强，commit 不能随意换",
+      "每次安装后都检查 pip freeze",
+      "numpy 必须锁 1.26.4"
+    ],
+    "source_run": "DrivingSDK/model_examples/Cosmos-Transfer1/README.md",
+    "error_patterns": [
+      "vllm-ascend",
+      "torchvision",
+      "transformers",
+      "numpy"
+    ],
+    "created_at": "2026-11-25",
+    "last_verified": "2026-11-25",
+    "usage": {
+      "applied": 0,
+      "success": 0,
+      "failed": 0
+    },
+    "sub_category": "env_dependency",
+    "sop_phases": [
+      "P0"
+    ],
+    "expert_role": null,
+    "edit_layer": null,
+    "precision_impact": "n/a",
+    "polarity": "positive",
+    "expert_scope": "orchestrator"
+  },
+  {
+    "id": "dev-20261125-000018",
+    "category": "env_setup",
+    "title": "训练框架 NPU 分支：Ascend Apex / ColossalAI ascend / MindSpeed 按模型 README 安装",
+    "symptom": "MagicDrive-V2 需要 Ascend Apex 和 ColossalAI 的 ascend 分支；OpenDWM 训练依赖 MindSpeed；直接 pip 安装官方 CUDA 版会编译失败或 import 报错。",
+    "action": "按对应 README 的 install 脚本/版本表安装：Ascend Apex 使用昇腾适配分支；ColossalAI 切换 ascend 分支；MindSpeed 使用昇腾适配版本并与 torch_npu/CANN 对齐。先在独立 conda 环境安装框架，再安装模型 requirements，避免依赖覆盖。",
+    "evidence": {
+      "source": "DrivingSDK/model_examples/MagicDrive-V2/README.md",
+      "detail": "MagicDrive-V2 依赖 Ascend Apex 与 ColossalAI ascend 分支；OpenDWM README 说明训练基于 MindSpeed；两者均要求按各自 install 脚本准备环境。"
+    },
+    "confidence": "observed",
+    "tags": [
+      "apex",
+      "colossalai",
+      "mindspeed",
+      "training-framework",
+      "npu-fork"
+    ],
+    "applies_to": {
+      "model_types": [
+        "world-model",
+        "DiT",
+        "VLA"
+      ],
+      "frameworks": [
+        "PyTorch",
+        "torch_npu",
+        "ColossalAI",
+        "MindSpeed",
+        "DeepSpeed"
+      ],
+      "hardware": [
+        "Ascend910"
+      ],
+      "software": {}
+    },
+    "caveats": [
+      "框架分支/commit 必须与 README 一致",
+      "Ascend Apex/ColossalAI/MindSpeed 与 torch_npu 版本需匹配",
+      "先装框架再装模型 requirements，装完复核 torch 版本"
+    ],
+    "source_run": "DrivingSDK/model_examples/MagicDrive-V2/README.md",
+    "created_at": "2026-11-25",
+    "last_verified": "2026-11-25",
+    "usage": {
+      "applied": 0,
+      "success": 0,
+      "failed": 0
+    },
+    "sub_category": "env_dependency",
+    "sop_phases": [
+      "P0"
+    ],
+    "expert_role": null,
+    "edit_layer": null,
+    "precision_impact": "n/a",
+    "polarity": "positive",
+    "expert_scope": "orchestrator"
+  }
+]

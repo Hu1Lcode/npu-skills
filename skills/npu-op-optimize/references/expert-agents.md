@@ -95,6 +95,7 @@
 - 允许处理的 items：`<item_ids>`
 - 精度门禁要求：`<precision_gate>`（lossless_only=`true`）
 - 预期收益与测量计划：`<expected_gain_pct / measurement_plan>`
+- 内联经验卡片（本专家专属 + common）：`<effective_experience_cards>`（含 `[ANTI-PATTERN]` 失效边界，仅作候选假设须实测验证）
 
 【硬红线】
 1. 禁止执行任何有损方案（量化 W8A8/FP8/INT8、DiT Cache / TeaCache / TaylorSeer / PAB、有损剪枝/稀疏）。

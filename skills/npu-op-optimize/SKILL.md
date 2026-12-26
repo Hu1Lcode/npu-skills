@@ -45,7 +45,7 @@ P5 采用**两阶段验证**：
 - `<out_dir>/pipeline_breakdown.md`（用于精准定位替换点 `file:line`）；
 - `<out_dir>/baseline.json`（作为同口径性能对比基线）。
 
-- `<out_dir>/agent/experience_recall.json`：Step 0 / R2 强制召回的 `optimization` / `device` 类调优经验（无命中为空数组 `[]`）。
+- `<out_dir>/agent/experience_recall.json`：Step 0 / P4-P5 强制召回的 `optimization` 域经验（含 `common` + 4 专家分片，无命中为 `[]`）。
 
 ### Standardized Outputs
 - `<out_dir>/artifacts/experiment_reports.json`：逐项实验报告汇总（每个 `optimization_analysis.items[]` 对应一条，含性能、精度、抖动、P6 安全门、是否达到预期；schema 见 `docs/artifact-contracts.md`）；
@@ -70,7 +70,7 @@ P5 采用**两阶段验证**：
 
 0. **Recall prior experience（Step 0 · 经验召回，强制）**：在任何优化动作之前运行
    `python <skills_root>/npu-model-tuning/scripts/route_task.py --task op_optimize --out-dir <out_dir> --query "<算子/模型/框架>"`。
-   该脚本读取 `agent/input_check.json`，按 task 映射召回 `optimization` 与 `device` 类历史融合算子收益、精度 caveat 与环境变量经验，写入 `<out_dir>/agent/experience_recall.json` 与 `agent/route.json`；上游已有召回结果时复用（`--force-recall` 可刷新）。无命中时写入空数组 `[]` 并标记 `no_match`，**不得跳过**。采用经验时在台账标注 `experience_id`，并须以实测证据为准。
+   该脚本读取 `agent/input_check.json`，按 `optimization` 域召回 `common` + 4 专家历史优化/避坑经验（不含 `env_setup`/`roofline_profiling` 噪音），写入 `<out_dir>/agent/experience_recall.json` 与 `agent/route.json`；`plan_experts.py` 会将每位专家的 `effective_experience_cards` 直接内联到 `expert_plan.json`（上游已有召回结果时复用，`--force-recall` 可刷新）。无命中时写入空数组 `[]` 并标记 `no_match`，**不得跳过**。采用经验时在台账标注 `experience_id`，并须以实测证据为准。
 1. **执行前门禁（P3/P4 → P5 接口）**：读取 `<out_dir>/artifacts/slo_feasibility.json` 与 `<out_dir>/artifacts/optimization_analysis.json`；`verdict.state=infeasible` / `undetermined` 时停止并回告用户；`marginal` 时读取 `<out_dir>/agent/slo_decision.json`，仅 `status=approved` 才继续；`optimization_analysis.json` 的 `items[]` 作为实验队列与收益预期来源。`do_not_pursue[]` 一律不执行；`analysis_track=code_logic` 且 `gain_basis=pending_measurement` 的项同样进入 P5 实验队列（很多冗余操作仅靠代码审查即可发现），按 `measurement_plan` 验证，未验证前不得计入固化收益；代码逻辑类侵入性改动（改结构/并行范式/精度相关）只进入 P5b `invasive_candidates.md` 决策清单，不自动实施。
 2. **生成 4-Expert 无损专家计划 & 扫描融合算子**：先运行 `scripts/plan_experts.py --out-dir <out_dir> --devices <卡列表> --world-size <N>`，按 Roofline v2 信号动态 `+Add/-Prune` 四个无损专家（`cpu_host` L1 / `npu_compute` L2 / `comm_parallel` L3 / `memory_graph` L4），默认拦截量化/DiT Cache/剪枝等有损项至 `deferred_lossy_items[]`（仅用户显式批准时加 `--allow-lossy`），并生成 Wave 1 单卡并行 / Wave 2 多卡独占租约与 Layer 0→4 叠加顺序（角色卡见 `references/expert-agents.md`）；再运行 `scripts/scan_fusion_ops.py --detail --json <out_dir>/artifacts/fusion_ops.json` 校验本机接口。
 3. **建立 P5a 并行单点实验队列（一项实验 = 一个 Agent = 一个变量 = 一张独占空闲卡）**：
