@@ -38,7 +38,7 @@ metadata:
 ### Required Inputs（L1–L3）
 - **L1**：`task`（端到端为 `end_to_end`）、`mode`（inference/training，用户提供或确认扫描建议）、`out_dir`（需用户确认；默认建议 `<repo>/perf_reports/<YYYYMMDD>/`）；
 - **L2**：`repo`、`entry`（启动脚本或完整命令）、`devices`（执行/测性能时必填）；
-- **L3**：`metric`、`target`（SLO 必须是绝对时间目标）；`analysis_scope` 默认 `both`、`precision_threshold` 默认 `0.999`、`baseline_runs` 默认 `3`、`jitter_threshold_pct` 默认 `5`。
+- **L3**：`metric`、`target`（绝对时间或 `best_effort`/`--no-slo`，均必算 P3 Roofline）；`analysis_scope` 默认 `both`、`precision_threshold` 默认 `0.999`、`baseline_runs` 默认 `3`、`jitter_threshold_pct` 默认 `5`。
 
 ### Optional Inputs（L4）
 - **执行范围**：默认全流程（P0–P8）；可指定子组合（如 `P1+P2`、`P3`、`P4`、`P5+P7`）；

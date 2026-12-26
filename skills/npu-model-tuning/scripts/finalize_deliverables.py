@@ -645,7 +645,7 @@ def build_html_report(out_dir: str, keep_patches: bool = True) -> str:
       <div class="pill-row">
         <span class="pill info">Ascend NPU · npu-skills</span>
         <span class="pill muted">mode: {_esc(mode)}</span>
-        <span class="pill muted">SLO: {_esc(rf["slo_state"])}</span>
+        {("<span class=\"pill info\">模式: Best-Effort（无 SLO · 按 Roofline 工程上限收敛）</span>" if rf["slo_state"] == "best_effort" else f"<span class=\"pill muted\">SLO: {_esc(rf['slo_state'])}</span>")}
         <span class="pill ok">阶段 MD: {present_md_count}/{len(STAGE_REPORTS)}</span>
       </div>
       <h1>Ascend NPU 性能调优总体报告 · {_esc(model_name)}</h1>

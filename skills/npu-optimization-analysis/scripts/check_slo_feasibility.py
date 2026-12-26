@@ -13,7 +13,7 @@ import json
 import os
 import sys
 
-VERDICTS = {"feasible", "marginal", "infeasible", "undetermined"}
+VERDICTS = {"feasible", "marginal", "infeasible", "undetermined", "best_effort"}
 T_HW_STATUSES = {"measured", "estimated", "undetermined"}
 CONFIDENCES = {"high", "medium", "low"}
 METRIC_UNIT = {"e2e_ms": "ms", "s_per_step": "s"}
@@ -54,13 +54,22 @@ def check_payload(payload):
 
     slo = payload.get("slo") if isinstance(payload.get("slo"), dict) else {}
     baseline = payload.get("baseline") if isinstance(payload.get("baseline"), dict) else {}
+    verdict_pre = payload.get("verdict") if isinstance(payload.get("verdict"), dict) else {}
+    is_best_effort = (
+        slo.get("mode") == "best_effort"
+        or (verdict_pre.get("state") == "best_effort" and slo.get("target_value") is None)
+    )
     expected_metric = "e2e_ms" if mode == "inference" else "s_per_step"
     if slo.get("metric") != expected_metric:
         errors.append(f"slo.metric 应为 {expected_metric!r}，实际 {slo.get('metric')!r}")
-    if slo.get("comparison") != "<=":
-        errors.append("slo.comparison 必须为 '<='（只接受绝对时间 SLO）")
-    if not number(slo.get("target_value")) or slo.get("target_value") <= 0:
-        errors.append("slo.target_value 必须是正数")
+    if is_best_effort:
+        if slo.get("target_value") is not None:
+            errors.append("best_effort 模式下 slo.target_value 必须为 null")
+    else:
+        if slo.get("comparison") != "<=":
+            errors.append("slo.comparison 必须为 '<='（只接受绝对时间 SLO）")
+        if not number(slo.get("target_value")) or slo.get("target_value") <= 0:
+            errors.append("slo.target_value 必须是正数")
     if slo.get("unit") != METRIC_UNIT.get(expected_metric):
         errors.append(f"slo.unit 应为 {METRIC_UNIT.get(expected_metric)!r}，实际 {slo.get('unit')!r}")
     if not number(baseline.get("value")) or baseline.get("value") <= 0:
@@ -140,11 +149,16 @@ def check_payload(payload):
         errors.append(f"verdict.confidence 非法: {verdict.get('confidence')!r}")
 
     # Verdict consistency, only when the numeric inputs are available.
+    if is_best_effort:
+        if verdict.get("state") != "best_effort":
+            errors.append(f"best_effort 模式下 verdict.state 必须为 'best_effort'，实际 {verdict.get('state')!r}")
+        if verdict.get("required_speedup") is not None:
+            errors.append("best_effort 模式下 verdict.required_speedup 必须为 null")
     target_value = slo.get("target_value")
     target_ms = target_value * 1000.0 if expected_metric == "s_per_step" and number(target_value) else target_value
     t_emp_value = t_emp.get("value_ms")
     t_hw_value = t_hw.get("value_ms")
-    if number(target_ms) and number(t_emp_value):
+    if (not is_best_effort) and number(target_ms) and number(t_emp_value):
         expected = None
         if target_ms >= t_emp_value:
             expected = "feasible"
@@ -162,10 +176,12 @@ def check_report(path):
     if not os.path.exists(path):
         return [f"缺少文件: {path}"]
     text = open(path, "r", encoding="utf-8").read()
-    required = ("## 1.", "## 2.", "## 3.", "## 4.", "T_emp", "T_hw", "SLO 判定")
+    required = ("## 1.", "## 2.", "## 3.", "## 4.", "T_emp", "T_hw")
     for item in required:
         if item not in text:
             errors.append(f"slo_feasibility.md 缺少关键内容: {item}")
+    if not any(tok in text for tok in ("SLO 判定", "Best-Effort", "best_effort")):
+        errors.append("slo_feasibility.md 缺少关键内容: SLO 判定 / Best-Effort")
     return errors
 
 

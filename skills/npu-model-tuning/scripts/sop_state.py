@@ -228,12 +228,17 @@ def cmd_init(args):
     forbidden = [
         item.strip() for item in (args.forbidden_techniques or "").split(",") if item.strip()
     ]
+    raw_target = str(args.target or "").strip()
+    is_be = bool(getattr(args, "no_slo", False)) or raw_target.lower() in ("best_effort", "no_slo", "none")
+    norm_target = "best_effort" if is_be else raw_target
+    slo_mode = "best_effort" if is_be else "target"
     state = {
         "schema_version": 1,
         "goal": {
             "mode": args.mode,
             "metric": args.metric,
-            "target": args.target,
+            "target": norm_target,
+            "slo_mode": slo_mode,
             "precision": args.precision,
         },
         "input": {
@@ -250,7 +255,7 @@ def cmd_init(args):
             "candidate": args.candidate or "",
             "run_commands": list(args.run_command or []),
             "metric": args.metric,
-            "target": args.target,
+            "target": norm_target,
             "analysis_scope": args.analysis_scope,
             "precision_threshold": args.precision_threshold,
             "baseline_runs": args.baseline_runs,
@@ -488,8 +493,13 @@ def cmd_next_round(args):
             pass
     effective_has_replan = bool(args.has_replan or auto_replan_seeds > 0)
 
+    raw_goal_target = str(state.get("goal", {}).get("target") or "").strip().lower()
+    slo_mode = "best_effort" if (state.get("goal", {}).get("slo_mode") == "best_effort" or raw_goal_target in ("best_effort", "no_slo", "none")) else "target"
     if args.slo_achieved:
-        return _finish("stop_slo_met", "slo_met", {"auto_detected_replan_seeds": auto_replan_seeds})
+        if slo_mode == "best_effort":
+            print("[sop_state] 当前处于无 SLO (best_effort) 模式，不可使用 --slo-achieved 提前终止；请依据 Roofline T_hw_achievable / 停滞 / 轮次自然收敛", file=sys.stderr)
+            return 1
+        return _finish("stop_slo_met", "slo_met", {"slo_mode": slo_mode, "auto_detected_replan_seeds": auto_replan_seeds})
     if args.current_metric_ms is not None and args.current_metric_ms > 0:
         ref_ms = None
         t_ach = None
@@ -560,6 +570,7 @@ def cmd_next_round(args):
         "round": next_r,
         "required_profile_dir": req_prof,
         "stagnation_rounds": stagnation,
+        "slo_mode": slo_mode,
         "auto_detected_replan_seeds": auto_replan_seeds,
         "phase": "P4",
     }, ensure_ascii=False, indent=2))
@@ -577,6 +588,7 @@ def main():
     init.add_argument("--mode", choices=("inference", "training"), default="inference")
     init.add_argument("--metric", default="e2e_ms")
     init.add_argument("--target", default="")
+    init.add_argument("--no-slo", action="store_true", help="无 SLO 压榨模式（等价 --target best_effort）")
     init.add_argument("--analysis-scope", choices=("slo", "optimization_points", "both", "experiment_review"), default="both")
     init.add_argument("--precision", default="cosine>=0.999")
     init.add_argument("--precision-threshold", type=float, default=0.999)

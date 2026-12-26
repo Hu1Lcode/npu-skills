@@ -759,7 +759,11 @@ def check_stage(out_dir, stage, errors, warnings, repo=None):
                 slo = load_json(slo_path, errors, warnings, "slo_feasibility.json")
                 verdict = slo.get("verdict", {}) if isinstance(slo, dict) else {}
                 state = verdict.get("state") if isinstance(verdict, dict) else None
-                if state in ("infeasible", "undetermined"):
+                if state == "best_effort":
+                    t_emp_v = ((slo.get("bounds") or {}).get("T_emp") or {}).get("value_ms") if isinstance(slo, dict) else None
+                    if not _number(t_emp_v) or t_emp_v <= 0:
+                        errors.append("best_effort 模式下仍必须完成 P3 Roofline 计算（缺少有效 bounds.T_emp.value_ms）")
+                elif state in ("infeasible", "undetermined"):
                     errors.append(f"SLO verdict={state}：P5 执行被阻断，需先调整 SLO 或补齐证据")
                 elif state == "marginal":
                     decision_path = os.path.join(out_dir, "agent", "slo_decision.json")

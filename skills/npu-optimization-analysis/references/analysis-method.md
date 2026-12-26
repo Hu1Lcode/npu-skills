@@ -121,6 +121,7 @@ T_hw_est_ms ≈ Σ_kernel (duration_us × max(利用率列)) / 1000
 | `target_ms < T_hw_ms` | `infeasible` | 低于硬件物理下界，不可达 |
 | `T_hw` 缺失且 `target_ms < T_emp_ms` | `undetermined` | 证据不足，先补充理论量/硬件峰值 |
 | `T_hw` 缺失且 `target_ms >= T_emp_ms` | `feasible` | 以经验下界判定即可 |
+| 无 SLO（`--target best_effort` / `--no-slo`） | `best_effort` | 仍强制完成硬件标定与 Roofline v2.0 计算，按 `T_hw_achievable < 10%` / 停滞 / 3 轮上限收敛 |
 
 > **与 `T_hw_achievable` 的分工**：Hard `infeasible` 门禁仍锚定物理极限 `T_hw`；工程可达下界 `T_hw_achievable`（`>= T_hw`，含分段效率因子与不可消除 CPU 调度开销）用于工程达成率展示与 `sop_state.py next-round` 剩余空间停机判定。
 

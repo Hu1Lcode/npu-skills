@@ -26,7 +26,7 @@ metadata:
    - `T_hw`：理论硬件下界（纯 Roofline 物理极限；缺失时可用 profiler 利用率估算并标注 `estimated`，否则 `undetermined`）；
    - `T_hw_achievable`：工程可达下界（分段可加并计入 CPU 框架调度开销，`>= T_hw`）；
    - `T_emp`：实测经验下界（`step_trace_time.csv` 的 Computing + Communication；训练按有效 step 取平均，推理取一次完整 pipeline 的总和；推理缺失时可回退 `kernel_details.csv` 设备 kernel 总耗时）。若 profile 总耗时高于无打点基线，脚本按 `baseline/profile_total` 归一以扣除 profiler 采集开销，`raw_value_ms` 保留原始值并记录 `profiler_overhead_pct`。
-   然后判断用户 SLO（推理绝对 `e2e_ms`，训练绝对 `s_per_step`）属于 `feasible` / `marginal` / `infeasible` / `undetermined`。
+   然后判断用户 SLO（推理绝对 `e2e_ms`，训练绝对 `s_per_step`）属于 `feasible` / `marginal` / `infeasible` / `undetermined`；若暂无 SLO，可传 `--target best_effort`（或 `--no-slo`），仍强制完成硬件校准与 Roofline v2.0 三层下界计算，输出 `verdict.state=best_effort`。
 
 2. **优化点分析（P4）**：消费 `npu-profiling` 产出的 `profiling_analysis.md`、P1 的 `pipeline_breakdown.md`、P2 的 `baseline.json`、目标代码目录与 R2 经验召回结果，按**双轨**找候选并合并成**一份**排序清单：
    - **代码逻辑审查**：按 P1 调用链逐阶段读源码，围绕“减少冗余操作、修正 NPU 不亲和操作、制造并行机会”三条原则找候选（见 `references/code-optimization-playbook.md`）；
@@ -99,7 +99,8 @@ python <skills_root>/npu-model-tuning/scripts/check_task_inputs.py \
    - 按 `assets/optimization-analysis-template.md` 写 `<out_dir>/optimization_analysis.md`，逐项分别展开“代码证据”与“Profiling 证据”；排序按收益上限与可行性，不按主观偏好。
 4. **SLO 决策门禁（P3 → P5 接口）**：
    - `feasible`：可直接进入 P5；
-   - `marginal`：写 `<out_dir>/agent/slo_decision.json`，`status=pending_user_decision`，把 `required_speedup`、`speedup_ceiling`、限制资源与限制阶段发给用户确认；用户批准后改为 `approved`，拒绝则改为 `rejected` 并停止；
+   - `best_effort`：无 SLO 压榨模式，不设目标门槛，直接放行进入 P4/P5（仍保留 `hardware_anomaly=true` 硬件异常阻断），多轮循环按 `T_hw_achievable < 10%` / 停滞 / 3 轮上限自然收敛；
+  - `marginal`：写 `<out_dir>/agent/slo_decision.json`，`status=pending_user_decision`，把 `required_speedup`、`speedup_ceiling`、限制资源与限制阶段发给用户确认；用户批准后改为 `approved`，拒绝则改为 `rejected` 并停止；
    - `infeasible` / `undetermined`：P5 阻断；向用户说明物理不可达或证据不足，并建议调整 SLO、模型/算法或补充硬件/理论数据，不得擅自开始优化执行。
 5. **P4 实验复核（`analysis_scope=experiment_review` 时）**：
    - 读取 `<out_dir>/artifacts/optimization_analysis.json` 与 `<out_dir>/artifacts/experiment_reports.json`，逐 item 对照 `expected_gain_pct`、`confidence`、`measurement_plan` 与 P5 小报告中的实际收益、抖动、精度结论与 `p6_gate`；

@@ -67,7 +67,7 @@ flowchart LR
 
 - **L1（必填）**：`task`、`mode`（`inference` / `training`）、`out_dir`。
 - **L2（按需）**：`repo`、`entry`、`devices`、`env`；或 `profile_dir`、`reference` / `candidate`。
-- **L3（按需）**：`metric`、`target`；`precision_threshold` 默认 `0.999`、`baseline_runs` 默认 `3`、**`jitter_threshold_pct` 默认 `5`**。
+- **L3（按需）**：`metric`、`target`（支持绝对时间目标或 `--target best_effort`/`--no-slo` 无 SLO 模式，**均强制计算 P3 Roofline v2.0**）；`precision_threshold` 默认 `0.999`、`baseline_runs` 默认 `3`、**`jitter_threshold_pct` 默认 `5`**。
 - **L4（按需）**：`change_scope`、`forbidden_techniques`、`time_budget`、`allow_invasive`、`experience_store`。
 
 缺失必填输入时统一阻断并生成 `<out_dir>/agent/input_request.md` 向用户询问，禁止猜测。

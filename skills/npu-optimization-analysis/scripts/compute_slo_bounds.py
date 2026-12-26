@@ -33,6 +33,7 @@ if SCRIPT_DIR not in sys.path:
 import calibrate_hardware as calib  # noqa: E402
 
 SCHEMA_VERSION = "2.0"
+BEST_EFFORT_ALIASES = {"best_effort", "no_slo", "none"}
 METRIC_UNIT = {"e2e_ms": "ms", "s_per_step": "s"}
 ELIMINABLE_OP_RE = re.compile(r"(transdata|transpose|contiguous|cast|pad|slice|copy_)", re.IGNORECASE)
 COMM_OP_RE = re.compile(r"(hccl|allreduce|allgather|reducescatter|alltoall|broadcast|send|recv)", re.IGNORECASE)
@@ -107,6 +108,10 @@ def load_json(path):
     with open(path, "r", encoding="utf-8") as handle:
         payload = json.load(handle)
     return payload if isinstance(payload, dict) else None
+
+
+def is_best_effort_target(target, no_slo=False):
+    return bool(no_slo) or str(target or "").strip().lower() in BEST_EFFORT_ALIASES
 
 
 def parse_target(target, target_value, expected_unit="ms"):
@@ -810,6 +815,12 @@ def limiting_stage(baseline_payload):
 
 
 def decide_verdict(target_ms, t_emp_ms, t_hw):
+    if target_ms is None:
+        return (
+            "best_effort",
+            "无 SLO（best_effort 模式）：已完成硬件标定与 Roofline v2.0 三层下界计算，"
+            "不设绝对时间门槛，放行进入 P4/P5 按工程可达上限（T_hw_achievable）收敛",
+        )
     t_hw_value = t_hw.get("value_ms") if isinstance(t_hw, dict) else None
     if target_ms >= t_emp_ms:
         return "feasible", "target >= T_emp：当前实现可覆盖目标，优化空间充足"
@@ -829,8 +840,14 @@ def build_payload(args):
     expected_unit = METRIC_UNIT[baseline["metric"]]
     if args.unit and args.unit != expected_unit:
         raise ValueError(f"{baseline['metric']} 的单位必须是 {expected_unit}，不能是 {args.unit}")
-    target_value = parse_target(args.target, args.target_value, expected_unit)
-    target_ms = target_value * 1000.0 if expected_unit == "s" else target_value
+    if is_best_effort_target(args.target, getattr(args, "no_slo", False)):
+        slo_mode = "best_effort"
+        target_value = None
+        target_ms = None
+    else:
+        slo_mode = "target"
+        target_value = parse_target(args.target, args.target_value, expected_unit)
+        target_ms = target_value * 1000.0 if expected_unit == "s" else target_value
 
     model_info = load_json(args.model_info)
     hardware_spec = load_json(args.hardware_spec)
@@ -995,8 +1012,9 @@ def build_payload(args):
         "profile_scope": args.profile_scope,
         "hardware": hw,
         "slo": {
+            "mode": slo_mode,
             "metric": baseline["metric"],
-            "comparison": "<=",
+            "comparison": "<=" if slo_mode == "target" else None,
             "target_value": target_value,
             "unit": expected_unit,
         },
@@ -1039,7 +1057,11 @@ def build_payload(args):
             "训练 T_emp 与 kernel_roofline 均按有效 step 取平均，不跨 step 求和",
             "AICPU / TransData / Cast / Transpose 归入 eliminable_overhead，不计入硬件物理下界",
             "分段可加 Roofline 覆盖 DiT + Text Encoder + VAE + Optimizer(训练) + CPU 框架调度",
-            "SLO 为绝对时间目标，comparison 固定 <=；加速比由 baseline/target 派生",
+            (
+                "当前为无 SLO（best_effort）模式：不设 target 门槛，仍强制计算硬件标定与 Roofline v2.0 三层下界并按 T_hw_achievable 收敛"
+                if slo_mode == "best_effort"
+                else "SLO 为绝对时间目标，comparison 固定 <=；加速比由 baseline/target 派生"
+            ),
         ],
         "unresolved": unresolved,
     }
@@ -1055,7 +1077,8 @@ def main():
     parser.add_argument("--chip", default=None, help="芯片型号（匹配 assets/hardware_specs.json）")
     parser.add_argument("--spec-table", default=calib.DEFAULT_SPEC_TABLE)
     parser.add_argument("--metric", required=True, choices=["e2e_ms", "s_per_step"])
-    parser.add_argument("--target", required=True, help='绝对时间目标，如 "<= 800"')
+    parser.add_argument("--target", default=None, help='绝对时间目标，如 "<= 800"；无 SLO 时填 "best_effort" 或传 --no-slo')
+    parser.add_argument("--no-slo", action="store_true", help="无 SLO 压榨模式（等价 --target best_effort），仍强制计算硬件校准与 Roofline v2.0 三层下界")
     parser.add_argument("--target-value", type=float, default=None, help="目标数值（当 --target 只写 <= 时使用）")
     parser.add_argument("--unit", choices=["ms", "s"], default=None)
     parser.add_argument("--out", required=True, help="输出 slo_feasibility.json")

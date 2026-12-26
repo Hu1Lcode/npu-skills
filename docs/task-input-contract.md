@@ -80,7 +80,7 @@
 | 字段 | 类型 | 默认值 | 说明 |
 |---|---|---|---|
 | `metric` | string | 无默认，必须询问 | 推理 `e2e_ms`，训练 `s_per_step` |
-| `target` | string | 无默认，必须询问 | **绝对时间目标**，如 `<= 800`（ms）、`<= 2.5`（s）；`>= 1.20x` 等相对加速比不是合法 SLO 输入 |
+| `target` | string | 无默认，必须询问 | **绝对时间目标**（`<= 800` ms / `<= 2.5` s）或显式无 SLO 压榨模式 `best_effort`（CLI 可传 `--no-slo`；仍强制计算 P3 Roofline v2.0）；`>= 1.20x` 等相对加速比不接受 |
 | `analysis_scope` | string | `both` | 仅 `optimization_analysis` 使用：`slo` / `optimization_points` / `both` / `experiment_review` |
 | `precision_threshold` | number | `0.999` | 默认 cosine 红线；用户可覆盖 |
 | `baseline_runs` | integer | `3` | 基线独立轮数；默认值来自统一协议 |

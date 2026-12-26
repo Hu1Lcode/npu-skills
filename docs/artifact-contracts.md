@@ -93,11 +93,11 @@
 ### `slo_feasibility.json`（Roofline v2.0）
 - v2.0 新增：`hardware`（四维规格与 `calibration` 异常检测状态）、`bounds.T_hw_achievable`（工程可达下界，含 CPU 框架调度，且 `>= T_hw`）、`stage_bounds`（DiT / Text Encoder / VAE / Optimizer / CPU 分段可加）、`kernel_roofline`（6 桶，训练除 step 数、剔除 AICPU/AI_CPU/TransData/Cast 可消除开销）、`roofline_diagnosis`（Bound 画像与 P4 推荐方向）。
 - 顶层必备：`schema_version`、`mode`、`analysis_scope`（`slo` / `both`）、`profile_scope`（`single_rank` / `multi_rank`）、`slo`、`baseline`、`profile`、`components`、`bounds`、`verdict`、`assumptions`、`unresolved`。
-- `slo`：`metric`（推理 `e2e_ms` / 训练 `s_per_step`）、`comparison` 固定 `<=`、`target_value`（正值）、`unit`（`ms` / `s`）。
+- `slo`：`mode`（`target` / `best_effort`）、`metric`（推理 `e2e_ms` / 训练 `s_per_step`）、`comparison`（`target` 模式固定 `<=`，`best_effort` 为 `null`）、`target_value`（正值；`best_effort` 为 `null`）、`unit`（`ms` / `s`）。
 - `baseline`：`value`、`unit`、`source="baseline.json"`、`protocol="p2_baseline"`。
 - `bounds.T_emp`：`value_ms`、`method`（`computing_plus_communication` / 推理回退 `kernel_total`）、`confidence`、`detail`；训练不允许 `kernel_total` 回退。若 `profile_total_ms > baseline.value_ms`，额外包含 `raw_value_ms`、`profile_total_ms`、`profiler_overhead_pct`、`normalization="baseline/profile_total"`：`value_ms` 为按 `baseline/profile_total` 归一后的 T_emp，`raw_value_ms` 为归一前原值，`speedup_ceiling` 与 SLO 判定必须基于归一值。
 - `bounds.T_hw`：`value_ms`、`method`（`roofline` / `utilization_normalized`）、`status`（`estimated` / `undetermined`；无实测峰值来源时不写 `measured`）、`confidence`、`detail`。
-- `verdict`：`state`（`feasible` / `marginal` / `infeasible` / `undetermined`）、`required_speedup`、`speedup_ceiling`、`limiting_resource`、`limiting_stage`、`confidence`、`reasons`；判定映射为 `target >= T_emp` → `feasible`，`T_hw <= target < T_emp` → `marginal`，`target < T_hw` → `infeasible`，`T_hw` 缺失且 `target < T_emp` → `undetermined`。
+- `verdict`：`state`（`feasible` / `marginal` / `infeasible` / `undetermined` / `best_effort`；`best_effort` 模式仍强制产出有效 `bounds.T_emp` 与 Roofline 诊断）、`required_speedup`、`speedup_ceiling`、`limiting_resource`、`limiting_stage`、`confidence`、`reasons`；判定映射为 `target >= T_emp` → `feasible`，`T_hw <= target < T_emp` → `marginal`，`target < T_hw` → `infeasible`，`T_hw` 缺失且 `target < T_emp` → `undetermined`。
 - 校验器：`npu-optimization-analysis/scripts/check_slo_feasibility.py`。
 
 ### `optimization_analysis.json`

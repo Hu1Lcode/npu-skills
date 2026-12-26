@@ -8,7 +8,7 @@
 - 权威基线：`baseline.json`，指标 `<e2e_ms / s_per_step>`，基线值 `<...>`，基线有效性 `<valid=true>`，抖动 `<...% <= 5%>`
 - Profiling 快照：`prof/baseline/`，来源文件 `<step_trace_time.csv / kernel_details.csv>`，分析 rank/范围 `<single_rank / multi_rank>`
 - 硬件规格与实测校准：`assets/hardware_specs.json` + `calibrate_hardware.py`（比值正常区间 `0.50–1.35`，异常 `exit 3`）
-- 用户 SLO：`<= <target_value> <unit>`（绝对时间，不接受相对加速比）
+- 用户 SLO：`<= <target_value> <unit>`（绝对时间，不接受相对加速比；无 SLO 时写 `best_effort`）
 - 分析范围：`slo` / `both`
 
 ## 2. Roofline v2.0 三层下界与硬件校准
@@ -23,7 +23,7 @@
 
 ## 3. SLO 判定
 
-- 判定：`feasible` / `marginal` / `infeasible` / `undetermined`
+- 判定：`feasible` / `marginal` / `infeasible` / `undetermined` / `best_effort`
 - 达到 SLO 所需加速比：`<baseline / target = ...x>`
 - 相对经验下界的加速上限：`<baseline / T_emp = ...x>`
 - 限制资源：`compute` / `memory` / `communication` / `free` / `unknown`

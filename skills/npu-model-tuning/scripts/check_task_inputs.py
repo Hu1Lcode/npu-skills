@@ -31,6 +31,7 @@ TASKS = (
 )
 MODES = ("inference", "training")
 ANALYSIS_SCOPES = ("slo", "optimization_points", "both", "experiment_review")
+BEST_EFFORT_ALIASES = {"best_effort", "no_slo", "none"}
 DEFAULTS = {
     "precision_threshold": 0.999,
     "baseline_runs": 3,
@@ -112,7 +113,16 @@ def build_values(args):
         values["run_commands"] = list(args.run_command)
     if args.allow_invasive:
         values["allow_invasive"] = True
+    if getattr(args, "no_slo", False) and is_empty(values.get("target")):
+        values["target"] = "best_effort"
+    if is_best_effort_target(values.get("target")):
+        values["target"] = "best_effort"
     return values
+
+
+def is_best_effort_target(value):
+    """无 SLO 压榨模式（仍强制执行 P3 硬件标定与 Roofline v2.0 三层下界计算）。"""
+    return str(value or "").strip().lower() in BEST_EFFORT_ALIASES
 
 
 def is_absolute_target(value):
@@ -196,7 +206,8 @@ def question_for(field, values, suggestion=None):
     if field == "metric":
         return "请提供目标指标（推理用 `e2e_ms`，训练用 `s_per_step`），不要使用默认猜测值。"
     if field == "target":
-        return "请提供绝对时间目标（如推理 `<= 800`，单位 ms；训练 `<= 2.5`，单位 s），不要使用 `>= 1.20x` 这类相对加速比。"
+        return ("请二选一：(1) 提供绝对时间目标（推理 `<= 800` ms / 训练 `<= 2.5` s，不接受 `>= 1.20x`）；"
+                "(2) 若暂无 SLO，请确认 `--target best_effort`（或 `--no-slo`），仍强制计算 P3 硬件标定与 Roofline v2.0 并以 `T_hw_achievable` 收敛。")
     if field == "analysis_scope":
         return (
             "请确认分析范围：`slo`（仅 SLO 可行性）、`optimization_points`（仅优化点分析）、"
@@ -261,12 +272,12 @@ def check(values, args):
         if values.get("mode") and values["mode"] not in MODES:
             if not any(item["field"] == "mode" for item in missing):
                 missing.append(_missing_item("mode", "L1", f"非法运行模式: {values['mode']!r}", list(MODES)))
-        if values.get("target") and not is_absolute_target(values["target"]):
+        if values.get("target") and not (is_absolute_target(values["target"]) or is_best_effort_target(values["target"])):
             if not any(item["field"] == "target" for item in missing):
                 missing.append(_missing_item(
                     "target", "L3",
                     f"非法目标值: {values['target']!r}",
-                    "必须是绝对时间目标并使用 `<=`，如 `<= 800`（ms）或 `<= 2.5`（s）；"
+                    "必须是绝对时间目标并使用 `<=`（如 `<= 800` ms / `<= 2.5` s），或无 SLO 模式 `best_effort`（`--no-slo`）；"
                     "`>= 1.20x` 等相对加速比不接受",
                 ))
         if task == "optimization_analysis" and values.get("analysis_scope") not in (None, "", *ANALYSIS_SCOPES):
@@ -300,11 +311,17 @@ def check(values, args):
         "status": "blocked" if missing else "ok",
         "requirements": requirements,
         "provided": {
-            key: values.get(key) for key in (
-                "task", "mode", "out_dir", "repo", "entry", "devices", "profile_dir",
-                "reference", "candidate", "run_commands", "metric", "target",
-                "analysis_scope", "change_scope", "time_budget", "experience_store",
-            ) if not is_empty(values.get(key))
+            **{
+                key: values.get(key) for key in (
+                    "task", "mode", "out_dir", "repo", "entry", "devices", "profile_dir",
+                    "reference", "candidate", "run_commands", "metric", "target",
+                    "analysis_scope", "change_scope", "time_budget", "experience_store",
+                ) if not is_empty(values.get(key))
+            },
+            **(
+                {"slo_mode": "best_effort" if is_best_effort_target(values.get("target")) else "target"}
+                if not is_empty(values.get("target")) else {}
+            ),
         },
         "missing": missing,
         "questions": questions,
@@ -358,6 +375,8 @@ def main():
                         help="可重复，精度对比需要恰好 2 条")
     parser.add_argument("--metric", default=None)
     parser.add_argument("--target", default=None)
+    parser.add_argument("--no-slo", action="store_true", default=False,
+                        help="无 SLO 压榨模式（等价 --target best_effort），仍强制计算 P3 Roofline v2.0")
     parser.add_argument("--analysis-scope", choices=ANALYSIS_SCOPES, default=None)
     parser.add_argument("--precision-threshold", type=float, default=None)
     parser.add_argument("--baseline-runs", type=int, default=None)
