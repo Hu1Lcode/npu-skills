@@ -28,6 +28,7 @@
 import argparse
 import json
 import math
+import os
 import statistics
 import sys
 
@@ -45,16 +46,23 @@ T_CRIT_95 = {
 def compute(values, threshold):
     if not values:
         raise ValueError("至少需要 1 个测量值")
+    if any(not math.isfinite(float(v)) for v in values):
+        raise ValueError("测量值包含 NaN 或 Inf")
     mean = statistics.fmean(values)
     stdev = statistics.stdev(values) if len(values) >= 2 else 0.0
-    if mean:
+    if mean > 0:
         jitter = (max(values) - min(values)) / mean * 100.0
         cv_pct = stdev / mean * 100.0
         noise_floor_pct = max(jitter, 2.0 * cv_pct)
+        jitter_out = round(jitter, 3)
+        cv_out = round(cv_pct, 3)
+        nf_out = round(noise_floor_pct, 3)
+        valid = jitter <= threshold
     else:
-        jitter = float("inf")
-        cv_pct = float("inf")
-        noise_floor_pct = float("inf")
+        jitter_out = None
+        cv_out = None
+        nf_out = None
+        valid = False
     return {
         "values": values,
         "count": len(values),
@@ -62,11 +70,11 @@ def compute(values, threshold):
         "median": statistics.median(values),
         "min": min(values),
         "max": max(values),
-        "jitter_pct": round(jitter, 3),
-        "cv_pct": round(cv_pct, 3),
-        "noise_floor_pct": round(noise_floor_pct, 3),
+        "jitter_pct": jitter_out,
+        "cv_pct": cv_out,
+        "noise_floor_pct": nf_out,
         "threshold_pct": threshold,
-        "valid": jitter <= threshold,
+        "valid": valid,
     }
 
 
@@ -144,7 +152,8 @@ def compute_paired(
         significant = (ci_low > 0.0 and gain_pct > 0.0) or (ci_high < 0.0 and gain_pct < 0.0)
     else:
         same_sign = all((g > 0.0 if gain_pct > 0.0 else g < 0.0) for g in pair_gains)
-        significant = same_sign and abs(gain_pct) > max(control["jitter_pct"], candidate["jitter_pct"])
+        max_jit = max(control["jitter_pct"] or 0.0, candidate["jitter_pct"] or 0.0)
+        significant = same_sign and abs(gain_pct) > max_jit
 
     if gain_pct < 0.0 and significant:
         verdict_hint = "regression"
@@ -153,6 +162,7 @@ def compute_paired(
     else:
         verdict_hint = "inconclusive"
 
+    ctrl_nf = control["noise_floor_pct"] if control["noise_floor_pct"] is not None else 0.0
     return {
         "mode": "paired",
         "control": control,
@@ -167,8 +177,8 @@ def compute_paired(
         "t_crit_95": t_crit,
         "min_gain_pct": min_gain_pct,
         "baseline_noise_floor_pct": control["noise_floor_pct"],
-        "effective_min_gain_pct": round(max(min_gain_pct, control["noise_floor_pct"]), 3),
-        "exceeds_unpaired_noise_floor": bool(abs(gain_pct) >= max(min_gain_pct, control["noise_floor_pct"])),
+        "effective_min_gain_pct": round(max(min_gain_pct, ctrl_nf), 3),
+        "exceeds_unpaired_noise_floor": bool(abs(gain_pct) >= max(min_gain_pct, ctrl_nf)),
         "significance_basis": "paired_student_t_95ci" if n >= 3 else "paired_same_sign_gt_jitter",
         "higher_is_better": bool(higher_is_better),
         "order": order_tokens,
@@ -218,6 +228,15 @@ def from_baseline(path):
     return _measurements_from_baseline(data)
 
 
+def threshold_from_baseline(path, default=5.0):
+    with open(path, "r", encoding="utf-8") as handle:
+        data = json.load(handle)
+    thr = (data.get("protocol") or {}).get("jitter_threshold_pct")
+    if isinstance(thr, (int, float)) and not isinstance(thr, bool) and math.isfinite(float(thr)) and float(thr) > 0:
+        return float(thr)
+    return float(default)
+
+
 def main():
     parser = argparse.ArgumentParser(description="无打点基线平均值、抖动校验与 AB/BA 配对统计")
     source = parser.add_mutually_exclusive_group(required=True)
@@ -236,7 +255,8 @@ def main():
                         help="配对模式指标越大越好（默认耗时类越小越好）")
     parser.add_argument("--label", default="metric", help="指标名，默认 metric")
     parser.add_argument("--unit", default="", help="单位（可选）")
-    parser.add_argument("--threshold", type=float, default=5.0, help="抖动阈值%%，默认 5")
+    parser.add_argument("--threshold", type=float, default=None,
+                        help="抖动阈值%%（未指定时 --baseline 优先读取 protocol.jitter_threshold_pct，否则默认 5）")
     parser.add_argument("--json-out", default=None, help="结果写入 JSON 文件")
     args = parser.parse_args()
 
@@ -244,10 +264,11 @@ def main():
         if args.control is not None:
             if args.candidate is None:
                 raise ValueError("使用 --control 时必须同时提供 --candidate")
+            eff_threshold = 5.0 if args.threshold is None else args.threshold
             result = compute_paired(
                 args.control,
                 args.candidate,
-                args.threshold,
+                eff_threshold,
                 min_gain_pct=args.min_gain_pct,
                 higher_is_better=args.higher_is_better,
                 order=args.order,
@@ -259,9 +280,14 @@ def main():
                 raise ValueError("--candidate 仅能与 --control 配合使用")
             if args.baseline:
                 values, label, unit = from_baseline(args.baseline)
+                eff_threshold = (
+                    threshold_from_baseline(args.baseline, default=5.0)
+                    if args.threshold is None else args.threshold
+                )
             else:
                 values, label, unit = args.values, args.label, args.unit
-            result = compute(values, args.threshold)
+                eff_threshold = 5.0 if args.threshold is None else args.threshold
+            result = compute(values, eff_threshold)
             result["label"] = label
             result["unit"] = unit
             result["all_valid"] = result["valid"]
@@ -269,10 +295,12 @@ def main():
         print(f"[baseline_stats] ERROR: {exc}", file=sys.stderr)
         return 1
 
-    print(json.dumps(result, ensure_ascii=False, indent=2))
+    print(json.dumps(result, ensure_ascii=False, indent=2, allow_nan=False))
     if args.json_out:
+        os.makedirs(os.path.dirname(os.path.abspath(args.json_out)), exist_ok=True)
         with open(args.json_out, "w", encoding="utf-8") as handle:
-            json.dump(result, handle, ensure_ascii=False, indent=2)
+            json.dump(result, handle, ensure_ascii=False, indent=2, allow_nan=False)
+            handle.write("\n")
     return 0 if result["all_valid"] else 1
 
 

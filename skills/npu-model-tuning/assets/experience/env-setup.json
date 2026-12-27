@@ -768,5 +768,277 @@
     "precision_impact": "n/a",
     "polarity": "positive",
     "expert_scope": "orchestrator"
+  },
+  {
+    "id": "code-20261125-000001",
+    "category": "env_setup",
+    "title": "DrivingSDK model_examples 的阅读顺序：README → install 脚本 → patch → test → migrate_to_ascend",
+    "symptom": "第一次看 DrivingSDK 模型示例，不知道适配代码在哪里、怎么跑性能/精度，容易直接改上游源码。",
+    "action": "先读 README 的版本表、安装步骤、训练/性能脚本和结果表；再看 `install_<Model>.sh` 如何拉源码、打 patch、编译 mmcv；`migrate_to_ascend/` 下通常有 `patch.py`、`train.py`、`test.py`、`train_8p.sh`；原始模型源码保持不改，适配通过 runtime Patcher 加载。",
+    "evidence": {
+      "source": "DrivingSDK/docs/zh/features/patcher.md",
+      "detail": "Patcher 文档推荐 migrate_to_ascend 目录布局；Sparse4D、UniAD、PanoOcc、DiffusionDrive 等 README 均采用该结构。"
+    },
+    "confidence": "observed",
+    "tags": [
+      "model-examples",
+      "migrate-to-ascend",
+      "patcher",
+      "code-reading"
+    ],
+    "applies_to": {
+      "model_types": [
+        "any"
+      ],
+      "frameworks": [
+        "DrivingSDK"
+      ],
+      "hardware": [
+        "Ascend910"
+      ],
+      "software": {}
+    },
+    "caveats": [
+      "不同模型目录结构略有差异，以 README 和 install 脚本为准",
+      "不要把示例 README 的版本表当成当前环境实际版本，先核对"
+    ],
+    "source_run": "DrivingSDK/docs/zh/features/patcher.md",
+    "created_at": "2026-11-25",
+    "last_verified": "2026-11-25",
+    "usage": {
+      "applied": 0,
+      "success": 0,
+      "failed": 0
+    },
+    "sub_category": "migration_audit",
+    "sop_phases": [
+      "P0",
+      "P1"
+    ],
+    "expert_role": null,
+    "edit_layer": null,
+    "precision_impact": "n/a",
+    "polarity": "positive",
+    "expert_scope": "orchestrator"
+  },
+  {
+    "id": "code-20261125-000002",
+    "category": "env_setup",
+    "title": "一键 Patcher：apply() 必须在所有 import 之前，replace_import 对已导入模块无效",
+    "symptom": "加了 `default_patcher.apply()` 但 patch 不生效，或 `replace_import` 只打印 warning。",
+    "action": "把 `from mx_driving.patcher import default_patcher; default_patcher.apply()` 放在训练/测试脚本最顶部、任何模型/三方库 import 之前；`replace_import` 在目标模块已进入 `sys.modules` 时会跳过，需要把 apply 提前或改用其他导入控制。`skip_import` 用于顶层 import 但实际不走 CUDA 的模块，`inject_import` 用于父模块未导出的类。",
+    "evidence": {
+      "source": "DrivingSDK/docs/zh/features/patcher.md",
+      "detail": "Patcher 文档明确 apply() 必须在所有其他 import 之前；replace_import 对已导入模块会跳过并 warning；给出 skip_import/replace_import/inject_import 的适用场景。"
+    },
+    "confidence": "observed",
+    "tags": [
+      "patcher",
+      "import-order",
+      "replace-import",
+      "skip-import",
+      "inject-import"
+    ],
+    "applies_to": {
+      "model_types": [
+        "any"
+      ],
+      "frameworks": [
+        "DrivingSDK"
+      ],
+      "hardware": [
+        "Ascend910"
+      ],
+      "software": {}
+    },
+    "caveats": [
+      "Patcher 2.0 与 1.0 API 不同",
+      "关闭必需兼容补丁可能导致模型无法运行",
+      "allow_internal_format 默认关闭"
+    ],
+    "source_run": "DrivingSDK/docs/zh/features/patcher.md",
+    "created_at": "2026-11-25",
+    "last_verified": "2026-11-25",
+    "usage": {
+      "applied": 0,
+      "success": 0,
+      "failed": 0
+    },
+    "sub_category": "migration_audit",
+    "sop_phases": [
+      "P0",
+      "P1"
+    ],
+    "expert_role": null,
+    "edit_layer": null,
+    "precision_impact": "n/a",
+    "polarity": "positive",
+    "expert_scope": "orchestrator"
+  },
+  {
+    "id": "code-20261125-000005",
+    "category": "env_setup",
+    "title": "区分模型补丁、依赖补丁和推理增量补丁，按 README 顺序应用",
+    "symptom": "补丁 apply 失败或应用后功能异常；训练补丁和推理补丁混用，或跨 commit 强行打补丁。",
+    "action": "模型补丁改上游源码；依赖补丁改 mmcv/mmdet/mmdet3d/site-packages；NPU 推理补丁可能是训练补丁之上的增量（如 Spirit-v1.5 先训练补丁再 `spirit_v15_npu_inference_inc.patch`；Cosmos-Drive-Dreams 先 `Cosmos_Drive_Dreams.patch` 再子仓 `Cosmos_Transfer1.patch`）。应用前 `git apply --check`，严格匹配 README 的 commit id。",
+    "evidence": {
+      "source": "DrivingSDK/model_examples/Spirit-v1.5/inference/README.md",
+      "detail": "Spirit-v1.5 推理补丁明确要求先训练补丁、再推理增量；Cosmos-Drive-Dreams README 说明两级 patch 链；Sparse4D README 固定上游 commit 并只应用检查通过的 patch。"
+    },
+    "confidence": "observed",
+    "tags": [
+      "patch",
+      "apply-order",
+      "inference",
+      "dependency",
+      "code-reading"
+    ],
+    "applies_to": {
+      "model_types": [
+        "any"
+      ],
+      "frameworks": [
+        "DrivingSDK"
+      ],
+      "hardware": [
+        "Ascend910"
+      ],
+      "software": {}
+    },
+    "caveats": [
+      "补丁只保证指定 commit，不要用 --reject 强行应用到其他版本",
+      "补丁顺序错会冲突",
+      "推理补丁可能依赖训练补丁的文件改动"
+    ],
+    "source_run": "DrivingSDK/model_examples/Spirit-v1.5/inference/README.md",
+    "created_at": "2026-11-25",
+    "last_verified": "2026-11-25",
+    "usage": {
+      "applied": 0,
+      "success": 0,
+      "failed": 0
+    },
+    "sub_category": "migration_audit",
+    "sop_phases": [
+      "P0",
+      "P1"
+    ],
+    "expert_role": null,
+    "edit_layer": null,
+    "precision_impact": "n/a",
+    "polarity": "positive",
+    "expert_scope": "orchestrator"
+  },
+  {
+    "id": "code-20261125-000006",
+    "category": "env_setup",
+    "title": "用 --disable-patch / --no-legacy-optimizations 隔离单个补丁做单点测试",
+    "symptom": "Patcher 2.0 集成后性能变化不知道来自哪个补丁；某个可选性能补丁引入精度问题，需要单独回退。",
+    "action": "Sparse4D migrate_to_ascend 支持 `--disable-patch=NAME`（可重复）、`SPARSE4D_PATCH_DISABLE` 逗号分隔；`--no-legacy-optimizations` 或 `SPARSE4D_PATCH_DISABLE='*'` 只关可选性能补丁（sparse4d_project_points/detection_blocks/detection_target/head，A5 focal_loss），保留算子加载、并行和优化器等兼容补丁；`--no-sparse4d-patch` 跳过全部模型补丁仅用于诊断。",
+    "evidence": {
+      "source": "DrivingSDK/model_examples/Sparse4D/README.md",
+      "detail": "Sparse4D README 明确列出 --disable-patch、--no-legacy-optimizations、--no-sparse4d-patch 的语义和可选性能补丁名单。"
+    },
+    "confidence": "observed",
+    "tags": [
+      "patcher",
+      "single-point-test",
+      "disable-patch",
+      "ablation"
+    ],
+    "applies_to": {
+      "model_types": [
+        "perception",
+        "BEV",
+        "any"
+      ],
+      "frameworks": [
+        "DrivingSDK"
+      ],
+      "hardware": [
+        "Ascend910"
+      ],
+      "software": {}
+    },
+    "caveats": [
+      "关闭必需兼容补丁可能导致无法运行",
+      "单点测试保持其他条件一致",
+      "用 patch 名精确控制，不要直接改源码"
+    ],
+    "source_run": "DrivingSDK/model_examples/Sparse4D/README.md",
+    "created_at": "2026-11-25",
+    "last_verified": "2026-11-25",
+    "usage": {
+      "applied": 0,
+      "success": 0,
+      "failed": 0
+    },
+    "sub_category": "migration_audit",
+    "sop_phases": [
+      "P0",
+      "P1"
+    ],
+    "expert_role": null,
+    "edit_layer": null,
+    "precision_impact": "n/a",
+    "polarity": "positive",
+    "expert_scope": "orchestrator"
+  },
+  {
+    "id": "code-20261125-000008",
+    "category": "env_setup",
+    "title": "推理补丁常见坑：权重构造 dtype、采样噪声原地写、可选依赖",
+    "symptom": "推理结果与 GPU 偏差大；重复调用时输入噪声被修改；缺少 wandb 等非必要依赖导致 import 失败。",
+    "action": "离线构造 backbone 用 fp32（见 Spirit-v1.5 推理补丁）；Euler 采样对调用方传入的 `noise` 做 `clone()`，避免 denoise 原地更新覆写输入；wandb 改可选导入；推理补丁通常要在训练补丁之上按顺序应用。",
+    "evidence": {
+      "source": "DrivingSDK/model_examples/Spirit-v1.5/inference/README.md",
+      "detail": "README 主要改动包括 transfer_to_npu、离线骨干构造强制 fp32、Euler 采样 noise clone、wandb 可选导入；常见问题列出 backbone 精度偏差和 ModuleNotFoundError wandb。"
+    },
+    "confidence": "observed",
+    "tags": [
+      "inference",
+      "backbone",
+      "noise",
+      "clone",
+      "wandb",
+      "patch"
+    ],
+    "applies_to": {
+      "model_types": [
+        "VLA",
+        "DiT",
+        "world-model"
+      ],
+      "frameworks": [
+        "PyTorch",
+        "torch_npu"
+      ],
+      "hardware": [
+        "Ascend910"
+      ],
+      "software": {}
+    },
+    "caveats": [
+      "推理补丁与训练补丁可能修改同一文件，按 README 顺序应用",
+      "合成输入测试只能测时延，不能评估精度/任务成功率"
+    ],
+    "source_run": "DrivingSDK/model_examples/Spirit-v1.5/inference/README.md",
+    "created_at": "2026-11-25",
+    "last_verified": "2026-11-25",
+    "usage": {
+      "applied": 0,
+      "success": 0,
+      "failed": 0
+    },
+    "sub_category": "migration_audit",
+    "sop_phases": [
+      "P0",
+      "P1"
+    ],
+    "expert_role": null,
+    "edit_layer": null,
+    "precision_impact": "n/a",
+    "polarity": "positive",
+    "expert_scope": "orchestrator"
   }
 ]

@@ -23,11 +23,14 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import sys
 from datetime import datetime, timezone
 from typing import Any
 
+MAX_ALLOWED_ROUNDS = 3
+FAST_PRUNE_MAX_GAIN_PCT = 5.0
 RESOURCE_HINTS = ("hbm", "graph_break", "layout", "cpu_core", "same_file")
 
 RESOURCE_KEYWORDS: dict[str, tuple[str, ...]] = {
@@ -151,7 +154,12 @@ def _collect_suspects(
 
     for x in active:
         same_role_or_layer = (x.get("expert_role") == c_role) or (x.get("edit_layer") == c_layer)
+        x_files = _files_of(x)
+        shares_file = (x["id"] in cg_peers) or bool(c_files and x_files and (c_files & x_files))
         if same_role_or_layer:
+            t1_tags = ["same_expert_or_layer"]
+            if shares_file:
+                t1_tags.insert(0, "same_file")
             tier1.append({
                 "id": x["id"],
                 "name": x.get("name", ""),
@@ -161,14 +169,13 @@ def _collect_suspects(
                 "stacked_gain_pct": x.get("stacked_gain_pct", 0.0),
                 "retention_role": x.get("retention_role", "direct_gain"),
                 "enables_item_ids": list(x.get("enables_item_ids") or []),
-                "reason_tags": ["same_expert_or_layer"],
+                "reason_tags": t1_tags,
             })
             continue
 
         score = 0
         tags: list[str] = []
-        x_files = _files_of(x)
-        if x["id"] in cg_peers or (c_files and x_files and (c_files & x_files)):
+        if shares_file:
             score += 10
             tags.append("same_file")
         if inferred_hint and inferred_hint != "same_file":
@@ -198,7 +205,7 @@ def _collect_suspects(
             },
         ))
 
-    tier1.sort(key=lambda item: (float(item.get("stacked_gain_pct", 0.0) or 0.0), item["id"]))
+    tier1.sort(key=lambda item: (0 if "same_file" in (item.get("reason_tags") or []) else 1, float(item.get("stacked_gain_pct", 0.0) or 0.0), item["id"]))
     tier2_scored.sort(key=lambda tup: (tup[0], tup[1], tup[2]["id"]))
     tier2 = [tup[2] for tup in tier2_scored]
     return tier1, tier2
@@ -217,10 +224,12 @@ def _record_conflict_pair(
     if w_gain < min_pair_gain_pct or l_gain < min_pair_gain_pct:
         return None
     pairs = state.setdefault("stack_conflict_pairs", [])
-    existing_keys = {(p.get("winner_id"), p.get("loser_id")) for p in pairs}
-    if (winner["id"], loser["id"]) in existing_keys:
+    cur_round = int(state.get("round", 1) or 1)
+    existing_keys = {(p.get("winner_id"), p.get("loser_id"), p.get("round")) for p in pairs}
+    if (winner["id"], loser["id"], cur_round) in existing_keys:
         return None
     pair = {
+        "round": cur_round,
         "winner_id": winner["id"],
         "loser_id": loser["id"],
         "winner_role": winner.get("expert_role"),
@@ -275,6 +284,11 @@ def _build_accept_queue_items(out_dir: str) -> tuple[list[dict[str, Any]], str |
         if not isinstance(rid, str):
             continue
         rep = reports_by_id.get(rid) or {}
+        if str(rep.get("tier") or "").strip().lower() == "screen":
+            continue
+        p6 = rep.get("p6_gate")
+        if isinstance(p6, dict) and p6.get("passed") is False:
+            continue
         ait = analysis_by_id.get(rid) or {}
         pmeta = plan_meta_by_id.get(rid) or {}
         perf = rep.get("performance") if isinstance(rep.get("performance"), dict) else {}
@@ -342,21 +356,34 @@ def cmd_extend(args: argparse.Namespace) -> int:
         print(json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False), file=sys.stderr)
         return 1
 
+    round_num = int(args.round) if getattr(args, "round", None) else int(state.get("round", 1)) + 1
+    if round_num < 1 or round_num > MAX_ALLOWED_ROUNDS:
+        print(
+            json.dumps({"ok": False, "error": f"--round 必须在 1..{MAX_ALLOWED_ROUNDS} 之间，当前: {round_num}"}, ensure_ascii=False),
+            file=sys.stderr,
+        )
+        return 2
+
     active_ids = {x["id"] for x in (state.get("active_stack") or []) if isinstance(x, dict) and x.get("id")}
     pending_ids = {
         q["id"] for q in (state.get("queue") or [])
         if isinstance(q, dict) and q.get("status") == "pending"
     }
     added_items = []
-    round_num = int(args.round) if getattr(args, "round", None) else int(state.get("round", 1)) + 1
+    added_ids: set[str] = set()
     for item in incoming:
         if item["id"] in active_ids or item["id"] in pending_ids:
             continue
         item["round"] = round_num
         added_items.append(item)
         pending_ids.add(item["id"])
+        added_ids.add(item["id"])
 
-    resolved_q = [q for q in (state.get("queue") or []) if isinstance(q, dict) and q.get("status") != "pending"]
+    # 若新轮重新入队历史 dropped/evicted 同 ID 项，移除旧非活跃 queue 槽位避免重复 ID 死锁
+    resolved_q = [
+        q for q in (state.get("queue") or [])
+        if isinstance(q, dict) and q.get("status") != "pending" and q.get("id") not in added_ids
+    ]
     pending_q = [q for q in (state.get("queue") or []) if isinstance(q, dict) and q.get("status") == "pending"]
     pending_q.extend(added_items)
     pending_q.sort(key=_sort_key)
@@ -493,22 +520,29 @@ def cmd_record(args: argparse.Namespace) -> int:
         )
         return 1
 
-    cand = next((q for q in state["queue"] if q["id"] == args.item_id), None)
+    cand = next((q for q in state["queue"] if q["id"] == args.item_id and q.get("status") == "pending"), None)
     if cand is None:
-        print(json.dumps({"ok": False, "error": f"queue 中找不到 {args.item_id}"}, ensure_ascii=False), file=sys.stderr)
-        return 1
-    if cand["status"] != "pending":
+        any_cand = next((q for q in state["queue"] if q["id"] == args.item_id), None)
+        if any_cand is None:
+            print(json.dumps({"ok": False, "error": f"queue 中找不到 {args.item_id}"}, ensure_ascii=False), file=sys.stderr)
+            return 1
         print(
-            json.dumps({"ok": False, "error": f"{args.item_id} 当前状态为 {cand['status']}，不可重复 record"}, ensure_ascii=False),
+            json.dumps({"ok": False, "error": f"{args.item_id} 当前状态为 {any_cand['status']}，不可重复 record"}, ensure_ascii=False),
             file=sys.stderr,
         )
         return 1
 
     stacked_gain = float(args.stacked_gain_pct)
     cum_gain = float(args.cumulative_gain_pct)
+    if not (math.isfinite(stacked_gain) and math.isfinite(cum_gain)):
+        print(json.dumps({"ok": False, "error": "stacked_gain_pct 与 cumulative_gain_pct 必须为有限数值"}, ensure_ascii=False), file=sys.stderr)
+        return 2
     sig = bool(args.significant)
     p6_ok = bool(args.p6_passed)
     enables_ids = [x.strip() for x in (args.enables or "").split(",") if x.strip()]
+    if not enables_ids and isinstance(cand.get("enables_item_ids"), list):
+        enables_ids = [str(x).strip() for x in cand["enables_item_ids"] if str(x).strip()]
+    effective_role = "enabler" if (args.retention_role == "enabler" or cand.get("retention_role") == "enabler") else "direct_gain"
 
     # Case 1: Clean keep
     if p6_ok and sig and stacked_gain > 0:
@@ -516,8 +550,10 @@ def cmd_record(args: argparse.Namespace) -> int:
             **cand,
             "status": "kept",
             "stacked_gain_pct": stacked_gain,
-            "retention_role": "direct_gain",
+            "retention_role": effective_role,
         }
+        if effective_role == "enabler" and enables_ids:
+            entry["enables_item_ids"] = enables_ids
         cand["status"] = "kept"
         state["active_stack"].append(entry)
         state["active_stack"].sort(key=_sort_key)
@@ -529,21 +565,22 @@ def cmd_record(args: argparse.Namespace) -> int:
         return 0
 
     # Case 2: Explicit enabler with verified positive compound gain
-    if p6_ok and args.retention_role == "enabler" and enables_ids and args.compound_e2e_gain_pct is not None and float(args.compound_e2e_gain_pct) > 0:
+    comp_gain = args.compound_e2e_gain_pct if args.compound_e2e_gain_pct is not None else cand.get("compound_e2e_gain_pct")
+    if p6_ok and effective_role == "enabler" and enables_ids and comp_gain is not None and math.isfinite(float(comp_gain)) and float(comp_gain) > 0:
         entry = {
             **cand,
             "status": "kept_enabler",
             "stacked_gain_pct": stacked_gain,
             "retention_role": "enabler",
             "enables_item_ids": enables_ids,
-            "compound_e2e_gain_pct": float(args.compound_e2e_gain_pct),
+            "compound_e2e_gain_pct": float(comp_gain),
         }
         cand["status"] = "kept_enabler"
         state["active_stack"].append(entry)
         state["active_stack"].sort(key=_sort_key)
         state["cumulative_gain_pct"] = cum_gain
         state["updated_at"] = _now()
-        state["history"].append({"at": _now(), "event": "kept_enabler", "item_id": cand["id"], "enables_item_ids": enables_ids, "compound_e2e_gain_pct": float(args.compound_e2e_gain_pct)})
+        state["history"].append({"at": _now(), "event": "kept_enabler", "item_id": cand["id"], "enables_item_ids": enables_ids, "compound_e2e_gain_pct": float(comp_gain)})
         _save_json(_stack_path(out_dir), state)
         print(json.dumps({"ok": True, "decision": "kept_enabler", "item_id": cand["id"], "enables_item_ids": enables_ids}, ensure_ascii=False, indent=2))
         return 0
@@ -553,11 +590,17 @@ def cmd_record(args: argparse.Namespace) -> int:
     failure_reason = str(args.failure_reason or "").strip()
     tier1, tier2 = _collect_suspects(state, cand, args.resource_hint, failure_reason)
 
-    # Fast prune: no regression, no resource/failure hint, and candidate is smaller than active stack
+    # Fast prune: ONLY for small (< 5%) non-regressed subsumed candidates; high-value (>= 5%) conflicts MUST enter Tier 1 triage
     active = state["active_stack"]
     direct_active = [x for x in active if x.get("retention_role") != "enabler"]
     direct_tier1 = [x for x in tier1 if x.get("retention_role") != "enabler"]
-    if not regressed and not args.resource_hint and not failure_reason and direct_active:
+    if (
+        not regressed
+        and not args.resource_hint
+        and not failure_reason
+        and direct_active
+        and float(cand.get("standalone_gain_pct", 0.0) or 0.0) < FAST_PRUNE_MAX_GAIN_PCT
+    ):
         min_stack_gain = min(float(x.get("standalone_gain_pct", 0.0) or 0.0) for x in direct_active)
         same_layer_max = max((float(x.get("standalone_gain_pct", 0.0) or 0.0) for x in direct_tier1), default=0.0)
         if cand["standalone_gain_pct"] <= min_stack_gain and cand["standalone_gain_pct"] <= state["cumulative_gain_pct"] and (not direct_tier1 or cand["standalone_gain_pct"] <= same_layer_max):
@@ -665,8 +708,12 @@ def cmd_escalate(args: argparse.Namespace) -> int:
         print(json.dumps({"ok": False, "error": f"{args.item_id} 已处于 {triage.get('tier')}，无法继续 escalate"}, ensure_ascii=False), file=sys.stderr)
         return 1
 
-    cand = next((q for q in state["queue"] if q["id"] == args.item_id), None)
-    assert cand is not None
+    cand = next((q for q in state["queue"] if q["id"] == args.item_id and q.get("status") == "triaging"), None)
+    if cand is None:
+        cand = next((q for q in state["queue"] if q["id"] == args.item_id), None)
+    if cand is None:
+        print(json.dumps({"ok": False, "error": f"状态文件异常：queue 中找不到 triaging 项 {args.item_id}"}, ensure_ascii=False), file=sys.stderr)
+        return 1
     combined_reason = f"{triage.get('failure_reason', '')} {args.reason}".strip()
     _t1, tier2 = _collect_suspects(state, cand, args.resource_hint, combined_reason)
     if not tier2:
@@ -722,8 +769,12 @@ def cmd_resolve(args: argparse.Namespace) -> int:
         print(json.dumps({"ok": False, "error": f"当前无针对 {args.item_id} 的 pending_triage"}, ensure_ascii=False), file=sys.stderr)
         return 1
 
-    cand = next((q for q in state["queue"] if q["id"] == args.item_id), None)
-    assert cand is not None
+    cand = next((q for q in state["queue"] if q["id"] == args.item_id and q.get("status") == "triaging"), None)
+    if cand is None:
+        cand = next((q for q in state["queue"] if q["id"] == args.item_id), None)
+    if cand is None:
+        print(json.dumps({"ok": False, "error": f"状态文件异常：queue 中找不到 triaging 项 {args.item_id}"}, ensure_ascii=False), file=sys.stderr)
+        return 1
     tier_label = str(triage.get("tier") or "tier1_intra_expert")
     action = args.action
     rationale = str(args.rationale or "").strip()
@@ -766,19 +817,38 @@ def cmd_resolve(args: argparse.Namespace) -> int:
         if evict_item is None:
             print(json.dumps({"ok": False, "error": f"active_stack 中找不到 --evict-id={args.evict_id}"}, ensure_ascii=False), file=sys.stderr)
             return 2
+        suspect_ids = {s.get("id") for s in (triage.get("suspects") or []) if isinstance(s, dict)}
+        if tier_label == "tier1_intra_expert" and suspect_ids and args.evict_id not in suspect_ids and not getattr(args, "allow_cross_tier_evict", False):
+            print(
+                json.dumps(
+                    {
+                        "ok": False,
+                        "error": f"Tier 1 仅允许置换本专家/本层嫌疑项 {sorted(suspect_ids)}；跨专家置换 {args.evict_id} 请先执行 escalate 升至 Tier 2",
+                    },
+                    ensure_ascii=False,
+                ),
+                file=sys.stderr,
+            )
+            return 2
         if evict_item.get("retention_role") == "enabler" and not getattr(args, "allow_evict_enabler", False):
             enables_set = set(evict_item.get("enables_item_ids") or [])
             active_deps = [x["id"] for x in state["active_stack"] if x["id"] != evict_item["id"] and x["id"] in enables_set]
-            if active_deps:
+            pending_deps = [
+                q["id"] for q in state["queue"]
+                if q["id"] != evict_item["id"] and q.get("status") == "pending" and q["id"] in enables_set
+            ]
+            all_deps = active_deps + [d for d in pending_deps if d not in active_deps]
+            if all_deps:
                 print(
                     json.dumps(
                         {
                             "ok": False,
                             "error": (
-                                f"拒绝踢出 Enabler {evict_item['id']}：活跃栈内下游项 {active_deps} 依赖它；"
+                                f"拒绝踢出 Enabler {evict_item['id']}：栈内或待叠加队列下游项 {all_deps} 依赖它；"
                                 "请连同被赋能项一起实测评估后显式传 --allow-evict-enabler"
                             ),
                             "active_dependents": active_deps,
+                            "pending_dependents": pending_deps,
                         },
                         ensure_ascii=False,
                     ),
@@ -798,6 +868,9 @@ def cmd_resolve(args: argparse.Namespace) -> int:
             )
             return 2
         new_cum = float(args.measured_cumulative_gain_pct)
+        if not math.isfinite(new_cum):
+            print(json.dumps({"ok": False, "error": "measured_cumulative_gain_pct 必须为有限数值"}, ensure_ascii=False), file=sys.stderr)
+            return 2
         old_cum = float(state["cumulative_gain_pct"])
         if new_cum <= old_cum:
             print(
@@ -831,7 +904,7 @@ def cmd_resolve(args: argparse.Namespace) -> int:
             "stacked_gain_pct": round(new_cum - old_cum, 4),
             "net_delta_vs_old_stack_pct": round(new_cum - old_cum, 4),
             "swapped_out_id": evict_item["id"],
-            "retention_role": "direct_gain",
+            "retention_role": cand.get("retention_role") or "direct_gain",
         }
         cand["status"] = "kept_via_swap"
         state["active_stack"].append(new_entry)
@@ -878,6 +951,9 @@ def cmd_resolve(args: argparse.Namespace) -> int:
         )
         return 2
     new_cum = float(args.measured_cumulative_gain_pct)
+    if not math.isfinite(new_cum):
+        print(json.dumps({"ok": False, "error": "measured_cumulative_gain_pct 必须为有限数值"}, ensure_ascii=False), file=sys.stderr)
+        return 2
     old_cum = float(state["cumulative_gain_pct"])
     if new_cum <= old_cum:
         print(
@@ -896,7 +972,7 @@ def cmd_resolve(args: argparse.Namespace) -> int:
         "status": "kept_adapted",
         "adapted": True,
         "stacked_gain_pct": round(new_cum - old_cum, 4),
-        "retention_role": "direct_gain",
+        "retention_role": cand.get("retention_role") or "direct_gain",
         "adaptation_note": rationale,
     }
     cand["status"] = "kept_adapted"
@@ -932,9 +1008,11 @@ def cmd_status(args: argparse.Namespace) -> int:
         return 1
     print(json.dumps({
         "ok": True,
+        "round": state.get("round", 1),
         "metric": state.get("metric"),
         "cumulative_gain_pct": state.get("cumulative_gain_pct"),
         "active_stack_ids": [x["id"] for x in state.get("active_stack") or []],
+        "pending_queue_ids": [q["id"] for q in state.get("queue") or [] if q.get("status") == "pending"],
         "dropped_ids": [x["id"] for x in state.get("dropped") or []],
         "swap_count": len(state.get("swaps") or []),
         "conflict_pair_count": len(state.get("stack_conflict_pairs") or []),
@@ -987,6 +1065,7 @@ def main() -> int:
     p_res.add_argument("--rationale", default="")
     p_res.add_argument("--min-conflict-pair-gain-pct", type=float, default=5.0)
     p_res.add_argument("--allow-evict-enabler", action="store_true", help="显式允许置换仍被活跃项依赖的 enabler")
+    p_res.add_argument("--allow-cross-tier-evict", action="store_true", help="跳过 Tier 1 本层嫌疑集合检查（一般应先 escalate）")
 
     p_st = sub.add_parser("status", help="查看当前 P5b 叠加状态")
     p_st.add_argument("--out-dir", required=True)

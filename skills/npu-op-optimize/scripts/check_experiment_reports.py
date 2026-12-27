@@ -10,8 +10,13 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
+import re
 import sys
+
+_PLACEHOLDER_PATHS = {"none", "null", "n/a", "na", "todo", "tbd", "-"}
+_SAFE_REPORT_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$")
 
 STATUSES = {"completed", "failed", "blocked", "inconclusive"}
 EXPERIMENT_TYPES = {"env_group", "fusion_op", "attention_backend", "code_logic", "invasive"}
@@ -43,10 +48,10 @@ def load_json(path):
 
 
 def number(value):
-    return isinstance(value, (int, float)) and not isinstance(value, bool)
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(float(value))
 
 
-def check_execution(report, index, errors):
+def check_execution(report, index, out_dir, errors):
     execution = report.get("execution")
     if not isinstance(execution, dict):
         errors.append(f"reports[{index}].execution 必须是对象（记录独占卡与 worktree）")
@@ -71,8 +76,21 @@ def check_execution(report, index, errors):
         if device.get("exclusive") is not True:
             errors.append(f"reports[{index}].execution.device.exclusive 必须为 true：每个实验必须独占一张空闲卡")
     for key in ("worktree", "cards_before", "cards_after"):
-        if not isinstance(execution.get(key), str) or not execution.get(key, "").strip():
-            errors.append(f"reports[{index}].execution.{key} 不能为空")
+        val = execution.get(key)
+        if not isinstance(val, str) or not val.strip() or val.strip().lower() in _PLACEHOLDER_PATHS:
+            errors.append(f"reports[{index}].execution.{key} 不能为空或占位符")
+            continue
+        if key in ("cards_before", "cards_after"):
+            candidate_path = val if os.path.isabs(val) else os.path.join(out_dir, val)
+            if os.path.isfile(candidate_path):
+                try:
+                    snap = load_json(candidate_path)
+                    if not isinstance(snap, dict):
+                        errors.append(f"reports[{index}].execution.{key} 必须是有效 JSON 对象: {val}")
+                    elif key == "cards_before" and snap.get("all_idle") is False:
+                        errors.append(f"reports[{index}].execution.cards_before 显示实验前卡未空闲 (all_idle=false)")
+                except (OSError, json.JSONDecodeError) as exc:
+                    errors.append(f"reports[{index}].execution.{key} 无法解析 JSON ({val}): {exc}")
 
 
 def check_p6_gate(report, index, precision, errors):
@@ -142,7 +160,7 @@ def check_top(payload, errors):
     return reports
 
 
-def check_report(report, index, errors):
+def check_report(report, index, mode, out_dir, errors, warnings):
     if not isinstance(report, dict):
         errors.append(f"reports[{index}] 不是对象")
         return None
@@ -153,6 +171,8 @@ def check_report(report, index, errors):
     report_id = report.get("id")
     if not isinstance(report_id, str) or not report_id.strip():
         errors.append(f"reports[{index}].id 必须是非空字符串")
+    elif not _SAFE_REPORT_ID_RE.match(report_id.strip()) or ".." in report_id:
+        errors.append(f"reports[{index}].id 包含非法路径字符: {report_id!r}")
     status = report.get("status")
     if status not in STATUSES:
         errors.append(f"reports[{index}].status 非法: {status!r}")
@@ -219,7 +239,10 @@ def check_report(report, index, errors):
             errors.append(f"reports[{index}].status={status!r} 时必须写 failure_reason")
         return report_id
 
-    check_execution(report, index, errors)
+    check_execution(report, index, out_dir, errors)
+    execution = report.get("execution") if isinstance(report.get("execution"), dict) else {}
+    phase = execution.get("phase") or "screening"
+
     performance = report.get("performance")
     if not isinstance(performance, dict):
         errors.append(f"reports[{index}].performance 必须是对象")
@@ -227,11 +250,27 @@ def check_report(report, index, errors):
     missing = REQUIRED_PERFORMANCE - set(performance)
     if missing:
         errors.append(f"reports[{index}].performance 缺少字段: {sorted(missing)}")
+    expected_metric = "e2e_ms" if mode == "inference" else ("s_per_step" if mode == "training" else None)
     if performance.get("metric") not in ("e2e_ms", "s_per_step"):
         errors.append(f"reports[{index}].performance.metric 非法: {performance.get('metric')!r}")
+    elif expected_metric and performance.get("metric") != expected_metric:
+        errors.append(f"reports[{index}].performance.metric={performance.get('metric')!r} 与顶层 mode={mode!r}（应为 {expected_metric!r}）不一致")
     for key in ("baseline_value", "candidate_value", "gain_pct", "jitter_pct", "jitter_threshold_pct"):
         if not number(performance.get(key)):
-            errors.append(f"reports[{index}].performance.{key} 必须是数值")
+            errors.append(f"reports[{index}].performance.{key} 必须是有限数值")
+    base_v = performance.get("baseline_value")
+    cand_v = performance.get("candidate_value")
+    gain_v = performance.get("gain_pct")
+    if number(base_v) and base_v <= 0:
+        errors.append(f"reports[{index}].performance.baseline_value 必须为正数")
+    if number(cand_v) and cand_v <= 0:
+        errors.append(f"reports[{index}].performance.candidate_value 必须为正数")
+    if number(base_v) and number(cand_v) and number(gain_v) and base_v > 0:
+        calc_gain = (float(base_v) - float(cand_v)) / float(base_v) * 100.0
+        if abs(float(gain_v) - calc_gain) > 1.0:
+            warnings.append(
+                f"reports[{index}] gain_pct={gain_v}% 与 (baseline-candidate)/baseline={calc_gain:.2f}% 偏差超过 1.0%"
+            )
     repeat_count = performance.get("repeat_count")
     if not isinstance(repeat_count, int) or isinstance(repeat_count, bool) or repeat_count < 2:
         errors.append(f"reports[{index}].performance.repeat_count 必须是 >=2 的整数")
@@ -240,9 +279,14 @@ def check_report(report, index, errors):
     jitter = performance.get("jitter_pct")
     threshold = performance.get("jitter_threshold_pct")
     if number(jitter) and number(threshold) and jitter > threshold:
-        errors.append(
-            f"reports[{index}] 抖动 {jitter}% 超过阈值 {threshold}%：实验无效，需重测"
-        )
+        if phase == "stacking":
+            errors.append(
+                f"reports[{index}] P5b stacking 抖动 {jitter}% 超过阈值 {threshold}%：实验无效，需重测"
+            )
+        else:
+            warnings.append(
+                f"reports[{index}] P5a screening 抖动 {jitter}% 超过阈值 {threshold}%，将由 P4 review_experiment_reports.py 判定 retry/inconclusive"
+            )
 
     precision = report.get("precision")
     if not isinstance(precision, dict):
@@ -253,6 +297,8 @@ def check_report(report, index, errors):
         errors.append(f"reports[{index}].precision 缺少字段: {sorted(missing)}")
     if not isinstance(precision.get("checked"), bool):
         errors.append(f"reports[{index}].precision.checked 必须是布尔值")
+    elif precision.get("checked") is not True:
+        errors.append(f"reports[{index}] completed 报告必须完成精度验证 (precision.checked=true)")
     allowed_metrics = {"cosine", "max_abs_diff", "psnr", "ssim", "tiered"}
     if precision.get("metric") not in allowed_metrics:
         errors.append(
@@ -266,18 +312,26 @@ def check_report(report, index, errors):
         errors.append(f"reports[{index}].precision.threshold 必须是数值")
     if not isinstance(precision.get("passed"), bool):
         errors.append(f"reports[{index}].precision.passed 必须是布尔值")
+    # P5a screening 允许携带精度失败事实流转至 P4 review 判 rollback（须满足 p6_gate 自洽）；P5b stacking 严禁精度失败固化
     if precision.get("checked") is True and precision.get("passed") is not True:
-        errors.append(f"reports[{index}] 精度未通过，不得作为 completed 实验固化")
+        if phase == "stacking":
+            errors.append(f"reports[{index}] P5b stacking 精度未通过，不得作为 completed 实验固化")
+        else:
+            warnings.append(
+                f"reports[{index}] P5a screening 精度未通过，将由 P4 review_experiment_reports.py 判定 rollback"
+            )
 
     check_p6_gate(report, index, precision, errors)
 
-    execution = report.get("execution")
-    if isinstance(execution, dict) and execution.get("phase") == "stacking":
+    if phase == "stacking":
         if report.get("tier") == "screen":
             errors.append(
                 f"reports[{index}] P5b 串行叠加（phase='stacking'）禁止使用 tier='screen' 快筛，"
                 "必须使用完整端到端（tier='full'）口径"
             )
+        p6_gate = report.get("p6_gate") if isinstance(report.get("p6_gate"), dict) else {}
+        if p6_gate.get("passed") is not True:
+            errors.append(f"reports[{index}] P5b stacking 的 p6_gate.passed 必须为 true")
         gain = performance.get("gain_pct")
         sig = performance.get("significant")
         if (number(gain) and gain <= 0) or sig is not True:
@@ -315,6 +369,8 @@ def check_report(report, index, errors):
 
 
 def check_markdown(out_dir, report_id, errors):
+    if not _SAFE_REPORT_ID_RE.match(report_id.strip()) or ".." in report_id:
+        return
     path = os.path.join(out_dir, "experiment_reports", f"{report_id}.md")
     if not os.path.exists(path):
         errors.append(f"缺少文件: {path}")
@@ -327,11 +383,13 @@ def check_markdown(out_dir, report_id, errors):
 
 def check_payload(payload, out_dir):
     errors = []
+    warnings = []
     reports = check_top(payload, errors)
+    mode = payload.get("mode") if isinstance(payload, dict) else None
     seen = set()
     report_ids = []
     for index, report in enumerate(reports, 1):
-        report_id = check_report(report, index, errors)
+        report_id = check_report(report, index, mode, out_dir, errors, warnings)
         if isinstance(report_id, str) and report_id.strip():
             if report_id in seen:
                 errors.append(f"reports 重复 id: {report_id}（同一 item 从 screen 晋升 full 或进入 P5b stacking 时请原地更新条目，勿重复追加）")
@@ -397,31 +455,37 @@ def check_payload(payload, out_dir):
             errors.append(f"以下实验报告找不到对应优化点: {unknown}（跨轮进入 Round 2/3 时请先将上轮报告归档至 artifacts/rounds/round_<k>/）")
     for report_id in report_ids:
         check_markdown(out_dir, report_id, errors)
-    return errors
+    return errors, warnings
 
 
 def main():
     parser = argparse.ArgumentParser(description="校验 P5 逐项实验报告")
     parser.add_argument("--out-dir", required=True)
     parser.add_argument("--json", default=None)
+    parser.add_argument("--strict", action="store_true", help="warning 也视为失败")
     args = parser.parse_args()
     path = os.path.join(args.out_dir, "artifacts", "experiment_reports.json")
     errors = []
+    warnings = []
     if not os.path.exists(path):
         errors.append(f"缺少文件: {path}")
     else:
         try:
-            errors.extend(check_payload(load_json(path), args.out_dir))
+            errs, warns = check_payload(load_json(path), args.out_dir)
+            errors.extend(errs)
+            warnings.extend(warns)
         except (OSError, json.JSONDecodeError) as exc:
             errors.append(f"experiment_reports.json 无法解析: {exc}")
-    payload = {"out_dir": os.path.abspath(args.out_dir), "ok": not errors, "errors": errors}
+    ok = not errors and (not args.strict or not warnings)
+    payload = {"out_dir": os.path.abspath(args.out_dir), "ok": ok, "errors": errors, "warnings": warnings}
     if args.json:
         os.makedirs(os.path.dirname(os.path.abspath(args.json)), exist_ok=True)
         with open(args.json, "w", encoding="utf-8") as handle:
             json.dump(payload, handle, ensure_ascii=False, indent=2)
     print(json.dumps(payload, ensure_ascii=False, indent=2))
-    return 0 if not errors else 1
+    return 0 if ok else 1
 
 
 if __name__ == "__main__":
     sys.exit(main())
+

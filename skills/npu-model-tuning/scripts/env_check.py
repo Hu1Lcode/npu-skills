@@ -250,6 +250,48 @@ def _git_info(repo):
     }
 
 
+def _extract_flat_fields(info):
+    """提取顶层扁平字段（soc_version/chip/cann_version/torch_npu_version），供 route_task/harvest 直接消费。"""
+    soc_version = ""
+    devices = info.get("devices")
+    if isinstance(devices, list):
+        for dev in devices:
+            if isinstance(dev, dict):
+                cand = dev.get("soc_version") or dev.get("name")
+                if isinstance(cand, str) and cand.strip() and not cand.startswith("<"):
+                    soc_version = cand.strip()
+                    break
+
+    cann_version = ""
+    cann = info.get("cann")
+    if isinstance(cann, dict):
+        for key in ("version", "Version", "toolkit_running_version", "package_version"):
+            val = cann.get(key)
+            if isinstance(val, str) and val.strip():
+                cann_version = val.strip()
+                break
+    elif isinstance(cann, str) and cann.strip() and not cann.startswith("<"):
+        cann_version = cann.strip()
+
+    torch_npu_version = ""
+    tn = info.get("torch_npu")
+    if isinstance(tn, str) and tn.strip() and not tn.startswith("<") and tn.strip().lower() != "unknown":
+        torch_npu_version = tn.strip()
+    else:
+        pkgs = info.get("packages")
+        if isinstance(pkgs, dict):
+            pkg_tn = pkgs.get("torch_npu")
+            if isinstance(pkg_tn, str) and pkg_tn.strip() and not pkg_tn.startswith("<"):
+                torch_npu_version = pkg_tn.strip()
+
+    return {
+        "soc_version": soc_version,
+        "chip": soc_version,
+        "cann_version": cann_version,
+        "torch_npu_version": torch_npu_version,
+    }
+
+
 def collect(repo=None, ascend_home=None, driver_info=None):
     info = {
         "python": sys.version.split()[0],
@@ -265,6 +307,7 @@ def collect(repo=None, ascend_home=None, driver_info=None):
     info.update(_try(_torch_info, {"torch": "<not installed>"}))
     info.update(_try(_npu_info, {"torch_npu": "<not installed>"}))
     info.update(_try(_transfer_info, {"transfer_to_npu": "<import failed>"}))
+    info.update(_extract_flat_fields(info))
     return info
 
 

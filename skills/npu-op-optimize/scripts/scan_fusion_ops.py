@@ -10,6 +10,7 @@
 import argparse
 import inspect
 import json
+import os
 import sys
 
 GROUPS = [
@@ -17,9 +18,9 @@ GROUPS = [
     ("norm", ("norm", "layer_norm", "rms")),
     ("rope", ("rope", "rotary")),
     ("activation_ffn", ("swiglu", "gelu", "silu", "ffn", "activation")),
+    ("collective", ("all_reduce", "all_gather", "reduce_scatter", "all_to_all", "mm_all", "all_to_all_matmul")),
+    ("moe", ("moe", "expert", "gating", "grouped_matmul")),
     ("gemm_quant", ("matmul", "gemm", "linear", "quant", "bmm")),
-    ("moe", ("moe", "expert", "gating")),
-    ("collective", ("all_reduce", "all_gather", "reduce_scatter", "all_to_all", "mm_all")),
     ("loss", ("loss", "cross_entropy")),
     ("memory", ("prefetch", "format_cast", "copy", "cache")),
     ("other", ()),
@@ -27,6 +28,7 @@ GROUPS = [
 
 
 def collect():
+    import torch  # noqa: F401
     import torch_npu
 
     names = sorted(name for name in dir(torch_npu) if name.startswith("npu_"))
@@ -56,7 +58,7 @@ def describe_ops(torch_npu_module, names):
         doc_lines = [line.strip() for line in doc.splitlines() if line.strip()]
         prototype = ""
         for line in doc_lines:
-            if name in line and "(" in line:
+            if f"{name}(" in line:
                 prototype = line
                 break
         headings = {"接口原型", "接口说明", "功能说明", "功能描述", "参数说明", "输出说明", "约束说明", "示例"}
@@ -109,6 +111,7 @@ def main():
                 print(f"  {name}")
 
     if args.json:
+        os.makedirs(os.path.dirname(os.path.abspath(args.json)), exist_ok=True)
         payload = {"torch_npu_version": result["torch_npu_version"], "groups": filtered}
         if args.detail:
             payload["details"] = details

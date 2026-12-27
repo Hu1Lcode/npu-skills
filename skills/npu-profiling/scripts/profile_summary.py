@@ -29,6 +29,7 @@ def find_file(root, name, rank=None):
         for filename in files:
             if filename == name or filename.lower() == name.lower():
                 candidates.append(os.path.join(dirpath, filename))
+    candidates.sort()
     if rank is not None:
         for candidate in candidates:
             if _matches_rank(candidate, rank):
@@ -71,7 +72,12 @@ def summarize_step_trace(path):
         return None
     total_comp = total_comm = total_free = 0.0
     per_step = []
+    summary_row_labels = {"total", "average", "avg", "mean", "sum", "summary"}
     for row in body:
+        if step_idx is not None and step_idx < len(row):
+            step_raw = row[step_idx].strip()
+            if step_raw.lower() in summary_row_labels:
+                continue
         def value(idx):
             try:
                 raw = row[idx].strip()
@@ -146,6 +152,7 @@ OP_FAMILY_PATTERNS = (
     ("host_sync", re.compile(r"nonzero|unique|maskedselect|\.item\b", re.I)),
     ("aicpu", re.compile(r"ai_cpu|aicpu", re.I)),
 )
+LAYOUT_EXCLUDE_RE = re.compile(r"(?:conv\d*d?|matmul|bmm|gemm)_?transpose", re.I)
 
 
 def summarize_op_families(rows, name_idx, duration_idx, task_idx, total_us):
@@ -157,10 +164,11 @@ def summarize_op_families(rows, name_idx, duration_idx, task_idx, total_us):
             continue
         name = row[name_idx] if name_idx is not None and name_idx < len(row) else ''
         task = row[task_idx] if task_idx is not None and task_idx < len(row) else ''
-        blob = f'{task} {name}'
         for fam, pat in OP_FAMILY_PATTERNS:
             if fam == 'aicpu':
                 matched = bool(pat.search(task) or pat.search(name))
+            elif fam == 'layout_format':
+                matched = bool(pat.search(name)) and not bool(LAYOUT_EXCLUDE_RE.search(name))
             else:
                 matched = bool(pat.search(name))
             if matched:
@@ -320,6 +328,7 @@ def main():
         print("[profile_summary] 未找到 op_statistics.csv / op_summary.csv（部分 profiler 配置不生成）", file=sys.stderr)
 
     if args.json:
+        os.makedirs(os.path.dirname(os.path.abspath(args.json)), exist_ok=True)
         with open(args.json, "w", encoding="utf-8") as handle:
             json.dump(result, handle, ensure_ascii=False, indent=2)
         print(f"\n[profile_summary] wrote {args.json}")

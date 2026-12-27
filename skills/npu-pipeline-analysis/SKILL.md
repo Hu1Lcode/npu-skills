@@ -93,7 +93,7 @@ python <skills_root>/npu-model-tuning/scripts/check_task_inputs.py \
    - 第 3 节先画模型结构图（Markdown `text` 代码块，用 `├──` / `└──` 表达层级，关键节点附 `file:line`），再写组件与源码映射表，组件/类/定义/构造/调用/forward/关键算子全部落到 `file:line` 或 `external:<package>==<version>`；模型结构图只用于理解模型，不参与第 2 节阶段拆解与计时；
    - 第 4 节用 Markdown 纯文本代码块（` ```text `）画调用流程图，每个阶段后标 `[Tn/Tn+1]` 打点位；**不要使用 Mermaid**；
    - 第 5 节保留所有动态/未解决项及建议回退方式。
-4. **Write optional structured map（可选结构化映射）**：如需给下游脚本使用，写 `<out_dir>/artifacts/pipeline_map.json`，至少包含 `schema_version`、`repo`、`mode`、`entry`、`pipeline`、`components`、`stages`、`probes`、`unresolved`、`evidence`；字段内容必须与 Markdown 一致。
+4. **Write optional structured map & Roofline model info（可选结构化映射与 1-step 采样）**：如需给下游脚本使用，写 `<out_dir>/artifacts/pipeline_map.json`，至少包含 `schema_version`、`repo`、`mode`、`entry`、`pipeline`、`components`、`stages`、`probes`、`unresolved`、`evidence`；字段内容必须与 Markdown 一致。当环境可执行 1-step PyTorch forward 或已有阶段 trace 时，可通过 `scripts/probe_model_info.py`（`ModelInfoProber` Hook 或 `--from-json <trace.json> --out <out_dir>/artifacts/model_info.json`）自动生成与 P3 Roofline v2 字段对齐的 `model_info.json`。
 5. **Validate（自检门禁）**：运行
    `python scripts/check_pipeline_breakdown.py --out-dir <out_dir> --repo <repo> --json <out_dir>/artifacts/pipeline_breakdown_check.json`；
    修复所有 `errors`；`--strict` 时同时修复 `warnings`。SOP P1 的 `validate_artifacts.py --stage P1` 会自动委托本校验器。

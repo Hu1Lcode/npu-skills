@@ -142,15 +142,11 @@ def validate_add_candidate(candidate, store):
         return f"非法 polarity: {entry.get('polarity')!r}"
     if entry.get("polarity") == "anti_pattern" and not str(entry.get("failure_boundary") or "").strip():
         return "anti_pattern 必须填写 failure_boundary（说明失效前提与可能反转的组合条件）"
-    text_blob = " ".join([
-        entry.get("title", ""), entry.get("symptom", ""), entry.get("action", ""),
-        json.dumps(entry.get("evidence", {}), ensure_ascii=False),
-        json.dumps(entry.get("caveats", []), ensure_ascii=False),
-    ])
-    if exp.has_secret_pattern(text_blob):
+    serialized_entry = json.dumps(entry, ensure_ascii=False)
+    if exp.has_secret_pattern(serialized_entry):
         return "候选包含疑似密钥/token，已拒绝入库"
-    if exp.has_private_path(" ".join([entry.get("title", ""), entry.get("symptom", ""), entry.get("action", "")])):
-        return "候选正文包含私有绝对路径（/mnt/、/home/、C:\\Users\\），请脱敏后重试"
+    if exp.has_private_path(serialized_entry):
+        return "候选包含私有绝对路径（/mnt/、/home/、/root/、C:\\Users\\），请脱敏后重试"
     errors = exp.verified_errors(entry)
     if errors:
         return "；".join(errors)
@@ -246,6 +242,40 @@ def _load_recalled_entries(out_dir):
     return merged
 
 
+def _extract_env_versions(env_info):
+    if not isinstance(env_info, dict):
+        return None, None, None
+    soc = env_info.get("soc_version") or env_info.get("chip") or None
+    if not soc and isinstance(env_info.get("devices"), list):
+        for dev in env_info["devices"]:
+            if isinstance(dev, dict):
+                cand = dev.get("soc_version") or dev.get("name")
+                if isinstance(cand, str) and cand.strip() and not cand.startswith("<"):
+                    soc = cand.strip()
+                    break
+    cann = env_info.get("cann_version") or None
+    if not cann:
+        cann_raw = env_info.get("cann")
+        if isinstance(cann_raw, dict):
+            for key in ("version", "Version", "toolkit_running_version", "package_version"):
+                val = cann_raw.get(key)
+                if isinstance(val, str) and val.strip():
+                    cann = val.strip()
+                    break
+        elif isinstance(cann_raw, str) and cann_raw.strip() and not cann_raw.startswith("<"):
+            cann = cann_raw.strip()
+    torch_npu = env_info.get("torch_npu_version") or None
+    if not torch_npu:
+        tn_raw = env_info.get("torch_npu")
+        if isinstance(tn_raw, str) and tn_raw.strip() and not tn_raw.startswith("<") and tn_raw.strip().lower() != "unknown":
+            torch_npu = tn_raw.strip()
+        elif isinstance(env_info.get("packages"), dict):
+            pkg_tn = env_info["packages"].get("torch_npu")
+            if isinstance(pkg_tn, str) and pkg_tn.strip() and not pkg_tn.startswith("<"):
+                torch_npu = pkg_tn.strip()
+    return soc, cann, torch_npu
+
+
 def generate_draft(out_dir, draft_path):
     """从本次运行产物确定性生成 R5 经验候选草稿（含召回回写桩、正向与反模式草稿）。"""
     run_id = f"run:{os.path.basename(out_dir.rstrip(os.sep)) or 'session'}"
@@ -256,18 +286,19 @@ def generate_draft(out_dir, draft_path):
     review_obj = _safe_load_json(os.path.join(out_dir, "artifacts", "experiment_review.json")) or {}
     analysis_obj = _safe_load_json(os.path.join(out_dir, "artifacts", "optimization_analysis.json")) or {}
 
+    e_soc, e_cann, e_tn = _extract_env_versions(env_info)
     applies = {
         "model_types": [model_info["model_type"]] if model_info.get("model_type") not in (None, "", "unknown") else ["any"],
         "frameworks": [model_info["framework"]] if model_info.get("framework") not in (None, "", "unknown") else ["any"],
-        "hardware": [env_info["chip"]] if env_info.get("chip") else [],
+        "hardware": [e_soc] if e_soc else [],
         "software": {},
     }
-    if env_info.get("soc_version") or env_info.get("chip"):
-        applies["soc_versions"] = [env_info.get("soc_version") or env_info.get("chip")]
-    if env_info.get("cann_version"):
-        applies["cann_versions"] = [env_info["cann_version"]]
-    if env_info.get("torch_npu_version"):
-        applies["torch_npu_versions"] = [env_info["torch_npu_version"]]
+    if e_soc:
+        applies["soc_versions"] = [e_soc]
+    if e_cann:
+        applies["cann_versions"] = [e_cann]
+    if e_tn:
+        applies["torch_npu_versions"] = [e_tn]
     mode_val = review_obj.get("mode") or reports_obj.get("mode") or analysis_obj.get("mode")
     if mode_val in ("inference", "training"):
         applies["modes"] = [mode_val]

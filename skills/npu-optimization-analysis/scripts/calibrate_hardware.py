@@ -48,10 +48,17 @@ def detect_chip_from_npu_smi() -> str | None:
         out = subprocess.check_output(["npu-smi", "info"], text=True, stderr=subprocess.DEVNULL, timeout=10)
     except Exception:  # noqa: BLE001
         return None
-    for pattern in (r"(Ascend\s*910[A-Z0-9_]*)", r"(Ascend\s*950[A-Z0-9_]*)"):
+    for pattern in (
+        r"(Ascend\s*910[A-Z0-9_]*)",
+        r"(Ascend\s*950[A-Z0-9_]*)",
+        r"(?<![A-Za-z0-9])(910B[1-4]|910C|910_93\d{2}|950[A-Z0-9_]*)(?![A-Za-z0-9])",
+    ):
         m = re.search(pattern, out, flags=re.IGNORECASE)
         if m:
-            return m.group(1).replace(" ", "")
+            tok = m.group(1).replace(" ", "")
+            if not tok.lower().startswith("ascend"):
+                tok = f"Ascend{tok}"
+            return tok
     return None
 
 
@@ -75,12 +82,29 @@ def resolve_chip_spec(chip: str, dtype: str, spec_table_path: str = DEFAULT_SPEC
         if any(_norm(a) == target_norm for a in aliases):
             canonical, raw = key, entry
             break
-    # Fallback prefix match (e.g. Ascend910_9391 -> Ascend910C)
+    # Fallback prefix match: only match when target is MORE specific than a known key/alias
+    # (e.g. Ascend910_9391 -> Ascend910_93 alias) or conservative median SKU for generic family name.
     if raw is None:
+        specific_matches = []
+        family_matches = []
         for key, entry in chips.items():
-            if target_norm.startswith(_norm(key)) or _norm(key).startswith(target_norm):
-                canonical, raw = key, entry
-                break
+            key_norm = _norm(key)
+            alias_norms = [_norm(a) for a in (entry.get("aliases") or [])]
+            if any(target_norm.startswith(cand) for cand in [key_norm, *alias_norms] if cand):
+                specific_matches.append((len(key_norm), key, entry))
+            elif key_norm.startswith(target_norm):
+                family_matches.append((key, entry))
+        if specific_matches:
+            specific_matches.sort(key=lambda t: -t[0])
+            canonical, raw = specific_matches[0][1], specific_matches[0][2]
+        elif len(family_matches) == 1:
+            canonical, raw = family_matches[0]
+        elif len(family_matches) > 1:
+            # 泛指型号（如 Ascend910B）匹配多个子 SKU 时取中位算力 SKU，避免默认落到顶配误报降频
+            family_matches.sort(
+                key=lambda kv: float((kv[1].get("cube_peak_tflops") or {}).get("bf16") or 0.0)
+            )
+            canonical, raw = family_matches[len(family_matches) // 2]
     if raw is None and not override_spec:
         raise ValueError(f"规格表中未找到芯片 {chip!r}（请提供 --hardware-spec 或检查 assets/hardware_specs.json）")
 
@@ -121,12 +145,18 @@ def resolve_chip_spec(chip: str, dtype: str, spec_table_path: str = DEFAULT_SPEC
 
 
 def run_npu_microbench(dtype: str = "bf16", device_index: int = 0) -> dict:
+    dt_key = dtype.lower().split()[0]
+    if dt_key not in ("bf16", "fp16", "fp32"):
+        raise ValueError(
+            f"在线微基准暂仅支持 bf16/fp16/fp32，不支持 --dtype {dtype!r}（避免用 BF16 GEMM 对标 INT8/FP8 峰值；"
+            "请改用 --measured-json 提供真实量化基准或切回 bf16/fp16 校准）"
+        )
     import torch
     import torch_npu  # noqa: F401
 
     torch.npu.set_device(device_index)
     dev = f"npu:{device_index}"
-    dt = {"bf16": torch.bfloat16, "fp16": torch.float16, "fp32": torch.float32}.get(dtype.lower(), torch.bfloat16)
+    dt = {"bf16": torch.bfloat16, "fp16": torch.float16, "fp32": torch.float32}[dt_key]
 
     # 1. Cube GEMM (4096x4096)
     m = n = k = 4096
@@ -143,10 +173,10 @@ def run_npu_microbench(dtype: str = "bf16", device_index: int = 0) -> dict:
     gemm_sec = (time.perf_counter() - t0) / iters
     cube_tflops = (2.0 * m * n * k) / gemm_sec / 1e12
 
-    # 2. HBM STREAM copy (256 MB)
+    # 2. HBM STREAM copy (256 MB; initialize to avoid zero-page / uninitialized artifacts)
     numel = (256 * 1024 * 1024) // a.element_size()
-    src = torch.empty(numel, dtype=dt, device=dev)
-    dst = torch.empty(numel, dtype=dt, device=dev)
+    src = torch.ones(numel, dtype=dt, device=dev)
+    dst = torch.zeros(numel, dtype=dt, device=dev)
     for _ in range(5):
         dst.copy_(src)
     torch.npu.synchronize()
@@ -202,10 +232,13 @@ def evaluate_calibration(chip: str, dtype: str, spec: dict, measured: dict,
         ("vector", "vector_tflops", "vector_peak_tflops", "Vector 算力"),
         ("comm", "comm_bandwidth_gbps", "comm_bandwidth_gbps", "互联带宽"),
     )
+    def _pos_num(v):
+        return isinstance(v, (int, float)) and not isinstance(v, bool) and v >= 0
+
     for short, m_key, s_key, label in pairs:
         m_val = measured.get(m_key)
         s_val = spec.get(s_key)
-        if isinstance(m_val, (int, float)) and isinstance(s_val, (int, float)) and s_val > 0:
+        if _pos_num(m_val) and isinstance(s_val, (int, float)) and not isinstance(s_val, bool) and s_val > 0:
             r = round(float(m_val) / float(s_val), 4)
             ratios[short] = r
             if r < threshold:
@@ -226,27 +259,27 @@ def evaluate_calibration(chip: str, dtype: str, spec: dict, measured: dict,
                 )
 
     factors = spec.get("achievable_factors") or {}
+    def _pick_ach(m_key, s_key, factor_key, default_factor):
+        mv = measured.get(m_key)
+        if _pos_num(mv) and float(mv) > 0:
+            return float(mv)
+        sv = spec.get(s_key)
+        return round(float(sv) * factors.get(factor_key, default_factor), 3) if sv else None
+
+    vec_fallback = (
+        spec.get("vector_peak_tflops")
+        and measured.get("vector_bench_mode") != "fused_kernel"
+        and ratios.get("vector", 1.0) < threshold
+    )
     achievable_peaks = {
-        "cube_tflops": measured.get("cube_tflops") or (
-            round(spec["cube_peak_tflops"] * factors.get("cube", 0.80), 3) if spec.get("cube_peak_tflops") else None
-        ),
+        "cube_tflops": _pick_ach("cube_tflops", "cube_peak_tflops", "cube", 0.80),
         "vector_tflops": (
             round(spec["vector_peak_tflops"] * factors.get("vector", 0.70), 3)
-            if (
-                spec.get("vector_peak_tflops")
-                and measured.get("vector_bench_mode") != "fused_kernel"
-                and ratios.get("vector", 1.0) < threshold
-            )
-            else (measured.get("vector_tflops") or (
-                round(spec["vector_peak_tflops"] * factors.get("vector", 0.70), 3) if spec.get("vector_peak_tflops") else None
-            ))
+            if vec_fallback
+            else _pick_ach("vector_tflops", "vector_peak_tflops", "vector", 0.70)
         ),
-        "hbm_bandwidth_gbps": measured.get("hbm_bandwidth_gbps") or (
-            round(spec["peak_hbm_bandwidth_gbps"] * factors.get("hbm", 0.80), 3) if spec.get("peak_hbm_bandwidth_gbps") else None
-        ),
-        "comm_bandwidth_gbps": measured.get("comm_bandwidth_gbps") or (
-            round(spec["comm_bandwidth_gbps"] * factors.get("comm", 0.80), 3) if spec.get("comm_bandwidth_gbps") else None
-        ),
+        "hbm_bandwidth_gbps": _pick_ach("hbm_bandwidth_gbps", "peak_hbm_bandwidth_gbps", "hbm", 0.80),
+        "comm_bandwidth_gbps": _pick_ach("comm_bandwidth_gbps", "comm_bandwidth_gbps", "comm", 0.80),
     }
 
     return {

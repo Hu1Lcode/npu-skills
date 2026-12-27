@@ -24,6 +24,7 @@
         "mode": {"enum": ["inference", "training"]},
         "metric": {"type": "string"},
         "target": {"type": "string"},
+        "slo_mode": {"enum": ["target", "best_effort"]},
         "precision": {"type": "string"}
       }
     },
@@ -109,7 +110,8 @@
         "rounds_history": {"type": "array"},
         "converged": {"type": ["boolean", "null"]},
         "stop_reason": {"type": ["string", "null"]},
-        "required_profile_dir": {"type": ["string", "null"]}
+        "required_profile_dir": {"type": ["string", "null"]},
+        "consumed_replan_keys": {"type": "array", "items": {"type": "string"}}
       }
     }
   }

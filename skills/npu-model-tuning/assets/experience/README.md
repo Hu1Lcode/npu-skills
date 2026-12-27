@@ -7,8 +7,8 @@
 | 物理文件 | `category` | `expert_scope` | `edit_layer` | 数量 | 消费时机与内容 |
 |---|---|---|---:|---:|---|
 | `roofline-profiling.json` | `roofline_profiling` | `orchestrator` | `null` | 13 | P1 拆 DiT/TE/VAE 三段、P2 选卡/冷启动/摊薄基线、P3 硬件校准/Profiler 开销归一与 `kernel_details.csv` |
-| `env-setup.json` | `env_setup` | `orchestrator` | `null` | 13 | P0 依赖版本/ABI/系统库/代理/ulimit 与 CUDA 迁移检查清单（按需兜底，不进 P3/P4/P5） |
-| `optimization/common.json` | `optimization` | `common` | `0` | 9 | 优化通用：L0 分层顺序与基础环境变量(3) + 补丁机制(5) + 默认无损红线 `lossy_guardrail`(1，`precision_impact=lossless`) |
+| `env-setup.json` | `env_setup` | `orchestrator` | `null` | 18 | P0 依赖版本/ABI/系统库/代理/ulimit、CUDA 迁移检查清单与 DrivingSDK Patcher/补丁机制(5)（按需兜底，不进 P3/P4/P5） |
+| `optimization/common.json` | `optimization` | `common` | `0` | 4 | 优化通用：L0 分层顺序与基础环境变量(3) + 默认无损红线 `lossy_guardrail`(1，`precision_impact=lossless`) |
 | `optimization/cpu_host.json` | `optimization` | `cpu_host` | `1` | 11 | L1 CPU/Host 调度专家：同步点/nonzero 消除、静态索引缓存、异步 DataLoader、向量化、tcmalloc/LTO-PGO |
 | `optimization/npu_compute.json` | `optimization` | `npu_compute` | `2` | 16 | L2 NPU 计算专家：融合算子/16-32 对齐/`npu_prefetch`/VAE `FRACTAL_NZ`(13) + `>5D matmul`/fp64/VLM fp32 坑(3) |
 | `optimization/comm_parallel.json` | `optimization` | `comm_parallel` | `3` | 9 | L3 通信与并行专家：FSDP/TP/HCCL 芯片开关(3) + HCCL 分布式运行坑(6)（单卡自动裁剪；P0 亦可按需命中） |

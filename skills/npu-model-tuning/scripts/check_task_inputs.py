@@ -15,6 +15,7 @@
 """
 import argparse
 import json
+import math
 import os
 import re
 import sys
@@ -126,8 +127,15 @@ def is_best_effort_target(value):
 
 
 def is_absolute_target(value):
-    """SLO 只接受 `<= <正数> [ms|s]` 的绝对时间目标；相对加速比与其它比较符一律拒绝。"""
-    return bool(re.fullmatch(r"\s*<=\s*\d+(?:\.\d+)?\s*(?:ms|s)?\s*", str(value or "")))
+    """SLO 只接受 `<= <正数> [ms|s]` 的绝对时间目标；0/负数、相对加速比与其它比较符一律拒绝。"""
+    m = re.fullmatch(r"\s*<=\s*(\d+(?:\.\d+)?)\s*(?:ms|s)?\s*", str(value or ""))
+    if not m:
+        return False
+    try:
+        num = float(m.group(1))
+    except ValueError:
+        return False
+    return math.isfinite(num) and num > 0.0
 
 
 def is_empty(value):
@@ -284,6 +292,25 @@ def check(values, args):
             missing.append(_missing_item(
                 "analysis_scope", "L1", f"非法分析范围: {values['analysis_scope']!r}", list(ANALYSIS_SCOPES)
             ))
+
+        if not is_empty(values.get("precision_threshold")):
+            pt = values["precision_threshold"]
+            if isinstance(pt, bool) or not isinstance(pt, (int, float)) or not math.isfinite(float(pt)) or not (0.0 < float(pt) <= 1.0):
+                missing.append(_missing_item(
+                    "precision_threshold", "L3", f"非法精度阈值: {pt!r}（必须在 (0, 1] 内）", "如 0.999"
+                ))
+        if not is_empty(values.get("baseline_runs")):
+            br = values["baseline_runs"]
+            if isinstance(br, bool) or not isinstance(br, int) or br < 1:
+                missing.append(_missing_item(
+                    "baseline_runs", "L3", f"非法 baseline_runs: {br!r}（必须是 >= 1 的整数）", "默认 3"
+                ))
+        if not is_empty(values.get("jitter_threshold_pct")):
+            jt = values["jitter_threshold_pct"]
+            if isinstance(jt, bool) or not isinstance(jt, (int, float)) or not math.isfinite(float(jt)) or float(jt) <= 0.0:
+                missing.append(_missing_item(
+                    "jitter_threshold_pct", "L3", f"非法 jitter_threshold_pct: {jt!r}（必须是正数）", "默认 5"
+                ))
 
     # 去重：同字段保留第一条（优先更具体的必填原因）。
     seen = {}

@@ -31,6 +31,15 @@ SLO_CHECK = os.path.join(
 OPTIMIZATION_ANALYSIS_CHECK = os.path.join(
     SKILLS_ROOT, "npu-optimization-analysis", "scripts", "check_optimization_analysis.py"
 )
+EXPERIMENT_REPORTS_CHECK = os.path.join(
+    SKILLS_ROOT, "npu-op-optimize", "scripts", "check_experiment_reports.py"
+)
+VALID_SLO_STATES = {"feasible", "marginal", "best_effort", "infeasible", "undetermined"}
+VALID_REVIEW_VERDICTS = {"accept", "promote_to_full", "retry", "rollback", "replan", "inconclusive", "deferred_lossy"}
+NEGATED_EVIDENCE_RE = re.compile(
+    r"(?:未在\s*p7|未测|未做|未验证|无成对|无净收益|无\s*e2e|没有净收益|no\s+paired|not\s+measured|no\s+e2e)",
+    re.I,
+)
 
 VERIFICATION_STATUSES = {"verified", "mechanism_verified", "time_only", "failed"}
 HARVEST_STATUSES = {"updated", "partial", "no_update"}
@@ -155,9 +164,11 @@ def check_baseline(payload, errors, warnings):
             threshold = protocol.get("jitter_threshold_pct", 5)
             jitter = (max(values) - min(values)) / expected * 100.0 if expected else float("inf")
             if jitter > threshold:
-                warnings.append(
-                    f"推理 3 次 e2e_ms 抖动 {jitter:.2f}% > {threshold}%，需确认 baseline_stats 判定无效"
-                )
+                msg = f"推理 3 次 e2e_ms 抖动 {jitter:.2f}% > {threshold}%，不得标记 baseline.valid=true"
+                if baseline.get("valid") is True:
+                    errors.append(msg)
+                else:
+                    warnings.append(msg)
     else:
         steps = payload.get("step_times")
         if not isinstance(steps, list) or len(steps) != 10:
@@ -189,6 +200,14 @@ def check_baseline(payload, errors, warnings):
                 warnings.append(
                     f"baseline.mean_s_per_step={mean_s} 与 10 步平均值 {expected:.6f} 差异超过 1%"
                 )
+            threshold = protocol.get("jitter_threshold_pct", 5)
+            jitter = (max(values_s) - min(values_s)) / expected * 100.0 if expected else float("inf")
+            if jitter > threshold:
+                msg = f"训练后 10 步 step time 抖动 {jitter:.2f}% > {threshold}%，不得标记 baseline.valid=true"
+                if baseline.get("valid") is True:
+                    errors.append(msg)
+                else:
+                    warnings.append(msg)
 
     breakdown = payload.get("stage_breakdown")
     if not isinstance(breakdown, dict):
@@ -235,10 +254,8 @@ def check_manifest(path, purpose, errors):
     require_keys(payload, MANIFEST_REQUIRED, os.path.basename(path), errors)
     if payload.get("purpose") != purpose:
         errors.append(f"{path} purpose 应为 {purpose!r}，实际 {payload.get('purpose')!r}")
-    if "active" not in payload and "active_steps" not in payload:
-        errors.append(f"{path} 缺少 active（或 active_steps）")
-    if "denoise_steps" not in payload and "active" not in payload and "active_steps" not in payload:
-        errors.append(f"{path} 缺少 active/denoise_steps")
+    if "active" not in payload and "active_steps" not in payload and "denoise_steps" not in payload:
+        errors.append(f"{path} 缺少 active / active_steps / denoise_steps")
     return payload
 
 
@@ -285,16 +302,22 @@ def check_optimization_verification(path, errors):
             counts[status] = counts.get(status, 0) + 1
             if status == "failed":
                 errors.append("optimization_verification.md 存在 failed 项，P8 前必须回查/回滚")
-            if status == "time_only" and not any(
-                word in " ".join(cells).lower() for word in ("p7", "result.json", "成对", "paired")
+            row_text = " ".join(cells)
+            row_low = row_text.lower()
+            if status == "time_only" and (
+                NEGATED_EVIDENCE_RE.search(row_text)
+                or not any(word in row_low for word in ("p7", "result.json", "成对", "paired"))
             ):
-                errors.append("optimization_verification.md 的 time_only 项缺少 P7 同卡成对性能证据")
-            if status == "mechanism_verified" and not any(
-                word in " ".join(cells).lower()
-                for word in ("enabler", "前置", "配对", "enables", "compound", "p7", "stacked_gain", "成对", "paired", "净收益", "全栈")
+                errors.append("optimization_verification.md 的 time_only 项缺少有效 P7 同卡成对性能证据")
+            if status == "mechanism_verified" and (
+                NEGATED_EVIDENCE_RE.search(row_text)
+                or not any(
+                    word in row_low
+                    for word in ("enabler", "前置", "配对", "enables", "compound", "p7", "stacked_gain", "成对", "paired", "净收益", "全栈")
+                )
             ):
                 errors.append(
-                    "optimization_verification.md 的 mechanism_verified 项缺少前置 Enabler 依赖说明或 P7/全栈 E2E 净收益证据"
+                    "optimization_verification.md 的 mechanism_verified 项缺少有效前置 Enabler 依赖说明或 P7/全栈 E2E 净收益证据"
                     "（单测/机制生效但端到端无收益的补丁默认应回滚，不得借 mechanism_verified 残留）"
                 )
     if status_col is None:
@@ -759,7 +782,11 @@ def check_stage(out_dir, stage, errors, warnings, repo=None):
                 slo = load_json(slo_path, errors, warnings, "slo_feasibility.json")
                 verdict = slo.get("verdict", {}) if isinstance(slo, dict) else {}
                 state = verdict.get("state") if isinstance(verdict, dict) else None
-                if state == "best_effort":
+                if state not in VALID_SLO_STATES:
+                    errors.append(
+                        f"SLO verdict.state 非法或缺失: {state!r}（允许 {sorted(VALID_SLO_STATES)}）；P5 执行被阻断"
+                    )
+                elif state == "best_effort":
                     t_emp_v = ((slo.get("bounds") or {}).get("T_emp") or {}).get("value_ms") if isinstance(slo, dict) else None
                     if not _number(t_emp_v) or t_emp_v <= 0:
                         errors.append("best_effort 模式下仍必须完成 P3 Roofline 计算（缺少有效 bounds.T_emp.value_ms）")
@@ -779,6 +806,22 @@ def check_stage(out_dir, stage, errors, warnings, repo=None):
         for relative in ("optimization_ledger.md", "artifacts/optimization_candidates.json"):
             require_file(out_dir, relative, errors)
         check_candidates(os.path.join(out_dir, "artifacts/optimization_candidates.json"), errors)
+        if os.path.exists(os.path.join(out_dir, "artifacts", "experiment_reports.json")):
+            run_dedicated_check(EXPERIMENT_REPORTS_CHECK, out_dir, "experiment_reports", errors)
+        review_path = os.path.join(out_dir, "artifacts", "experiment_review.json")
+        if os.path.exists(review_path):
+            rev_payload = load_json(review_path, errors, warnings, "experiment_review.json")
+            if isinstance(rev_payload, dict):
+                reviews = rev_payload.get("reviews")
+                if not isinstance(reviews, list):
+                    errors.append("experiment_review.json reviews 必须是数组")
+                else:
+                    for idx, rv in enumerate(reviews, 1):
+                        if not isinstance(rv, dict):
+                            errors.append(f"experiment_review.json reviews[{idx}] 必须是对象")
+                            continue
+                        if rv.get("verdict") not in VALID_REVIEW_VERDICTS:
+                            errors.append(f"experiment_review.json reviews[{idx}] 非法 verdict: {rv.get('verdict')!r}")
         expert_plan_path = os.path.join(out_dir, "artifacts", "expert_plan.json")
         if os.path.exists(expert_plan_path):
             plan = load_json(expert_plan_path, errors, warnings, "expert_plan.json")
@@ -840,6 +883,8 @@ def check_stage(out_dir, stage, errors, warnings, repo=None):
                     errors.append("precision_report.json pass != true")
         else:
             warnings.append("缺少 artifacts/precision/precision_report.json")
+        if not os.path.exists(os.path.join(out_dir, "precision_report.md")):
+            warnings.append("缺少 precision_report.md（建议输出分级精度验收 Markdown 报告）")
     elif stage == "P7.5":
         check_frozen_files(out_dir, errors, warnings)
         baseline_manifest_path = os.path.join(out_dir, "prof/baseline/manifest.json")

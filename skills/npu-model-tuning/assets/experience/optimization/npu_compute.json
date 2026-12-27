@@ -382,9 +382,8 @@
         "autonomous-driving"
       ],
       "frameworks": [
-        "PyTorch",
-        "torch_npu",
         "DrivingSDK",
+        "mx_driving",
         "mmcv"
       ],
       "hardware": [
@@ -440,8 +439,6 @@
         "autonomous-driving"
       ],
       "frameworks": [
-        "PyTorch",
-        "torch_npu",
         "DrivingSDK"
       ],
       "hardware": [
@@ -612,8 +609,6 @@
         "autonomous-driving"
       ],
       "frameworks": [
-        "PyTorch",
-        "torch_npu",
         "DrivingSDK"
       ],
       "hardware": [
@@ -669,8 +664,7 @@
         "autonomous-driving"
       ],
       "frameworks": [
-        "PyTorch",
-        "torch_npu",
+        "DrivingSDK",
         "Pointcept"
       ],
       "hardware": [

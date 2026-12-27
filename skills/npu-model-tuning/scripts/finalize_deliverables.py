@@ -481,27 +481,66 @@ def build_html_report(out_dir: str, keep_patches: bool = True) -> str:
             + '</section>'
         )
 
-    # Profile compare delta
+    # Profile compare delta (supports both nested step_trace_time from profile_compare.py and flat numeric dicts)
     prof_delta_html = ""
     if prof_compare:
-        b = prof_compare.get("baseline") if isinstance(prof_compare.get("baseline"), dict) else {}
-        f = prof_compare.get("final") if isinstance(prof_compare.get("final"), dict) else {}
-        d = prof_compare.get("delta") if isinstance(prof_compare.get("delta"), dict) else {}
-        keys = sorted(set(b) | set(f) | set(d))
-        numeric_keys = [k for k in keys if isinstance(b.get(k), (int, float)) or isinstance(f.get(k), (int, float))]
-        if numeric_keys:
-            rows = "".join(
-                f'<tr><td class="mono">{_esc(k)}</td>'
-                f'<td class="mono">{_fmt_num(b.get(k))}</td>'
-                f'<td class="mono">{_fmt_num(f.get(k))}</td>'
-                f'<td class="mono">{_fmt_num(d.get(k))}</td></tr>'
-                for k in numeric_keys[:12]
-            )
-            prof_delta_html = (
-                '<h3>Baseline vs Final Profile 指标对比</h3>'
-                '<table><thead><tr><th>指标</th><th>Baseline</th><th>Final</th><th>Delta</th></tr></thead>'
-                f'<tbody>{rows}</tbody></table>'
-            )
+        b_raw = prof_compare.get("baseline") if isinstance(prof_compare.get("baseline"), dict) else {}
+        f_raw = prof_compare.get("final") if isinstance(prof_compare.get("final"), dict) else {}
+        d_raw = prof_compare.get("delta") if isinstance(prof_compare.get("delta"), dict) else {}
+        if isinstance(b_raw.get("step_trace_time"), dict) or isinstance(f_raw.get("step_trace_time"), dict):
+            b = b_raw.get("step_trace_time") if isinstance(b_raw.get("step_trace_time"), dict) else {}
+            f = f_raw.get("step_trace_time") if isinstance(f_raw.get("step_trace_time"), dict) else {}
+            d_ms = d_raw.get("step_trace_time_ms") if isinstance(d_raw.get("step_trace_time_ms"), dict) else {}
+            d_pct = d_raw.get("step_trace_time_pct") if isinstance(d_raw.get("step_trace_time_pct"), dict) else {}
+            keys = sorted(set(b) | set(f) | set(d_ms))
+            numeric_keys = [
+                k for k in keys
+                if (isinstance(b.get(k), (int, float)) and not isinstance(b.get(k), bool))
+                or (isinstance(f.get(k), (int, float)) and not isinstance(f.get(k), bool))
+            ]
+            if numeric_keys:
+                rows = []
+                for k in numeric_keys[:16]:
+                    bv, fv = b.get(k), f.get(k)
+                    dv = d_ms.get(k)
+                    if dv is None and isinstance(bv, (int, float)) and isinstance(fv, (int, float)):
+                        dv = fv - bv
+                    dp = d_pct.get(k)
+                    d_str = _fmt_num(dv)
+                    if isinstance(dp, (int, float)) and not isinstance(dp, bool):
+                        d_str = f"{d_str} ({dp:+.1f}%)"
+                    rows.append(
+                        f'<tr><td class="mono">{_esc(k)}</td>'
+                        f'<td class="mono">{_fmt_num(bv)}</td>'
+                        f'<td class="mono">{_fmt_num(fv)}</td>'
+                        f'<td class="mono">{_esc(d_str)}</td></tr>'
+                    )
+                prof_delta_html = (
+                    '<h3>Baseline vs Final Profile 指标对比（step_trace_time）</h3>'
+                    '<table><thead><tr><th>指标</th><th>Baseline</th><th>Final</th><th>Delta</th></tr></thead>'
+                    f'<tbody>{"".join(rows)}</tbody></table>'
+                )
+        else:
+            b, f, d = b_raw, f_raw, d_raw
+            keys = sorted(set(b) | set(f) | set(d))
+            numeric_keys = [
+                k for k in keys
+                if (isinstance(b.get(k), (int, float)) and not isinstance(b.get(k), bool))
+                or (isinstance(f.get(k), (int, float)) and not isinstance(f.get(k), bool))
+            ]
+            if numeric_keys:
+                rows = "".join(
+                    f'<tr><td class="mono">{_esc(k)}</td>'
+                    f'<td class="mono">{_fmt_num(b.get(k))}</td>'
+                    f'<td class="mono">{_fmt_num(f.get(k))}</td>'
+                    f'<td class="mono">{_fmt_num(d.get(k))}</td></tr>'
+                    for k in numeric_keys[:12]
+                )
+                prof_delta_html = (
+                    '<h3>Baseline vs Final Profile 指标对比</h3>'
+                    '<table><thead><tr><th>指标</th><th>Baseline</th><th>Final</th><th>Delta</th></tr></thead>'
+                    f'<tbody>{rows}</tbody></table>'
+                )
 
     # Per-stage Markdown reports table
     stage_rows_list = []
@@ -547,10 +586,33 @@ def build_html_report(out_dir: str, keep_patches: bool = True) -> str:
     else:
         prof_files_html = '<p class="muted">未检测到 <code>prof/final/</code> 目录。</p>'
 
-    # Optional Cost Ledger
+    # Optional Cost Ledger (supports both legacy totals dict and cost_ledger.py entries list)
     cost_html = ""
     if cost_ledger:
-        totals = cost_ledger.get("totals") if isinstance(cost_ledger.get("totals"), dict) else cost_ledger
+        if isinstance(cost_ledger.get("totals"), dict):
+            totals = cost_ledger["totals"]
+        elif isinstance(cost_ledger.get("entries"), list):
+            entries = [e for e in cost_ledger["entries"] if isinstance(e, dict)]
+            total_ch = sum(float(e.get("card_hours", 0.0) or 0.0) for e in entries)
+            accepted_ch = sum(float(e.get("card_hours", 0.0) or 0.0) for e in entries if e.get("outcome") == "accepted")
+            wasted_ch = sum(float(e.get("card_hours", 0.0) or 0.0) for e in entries if e.get("outcome") in ("rejected", "failed", "inconclusive"))
+            overhead_ch = sum(float(e.get("card_hours", 0.0) or 0.0) for e in entries if e.get("outcome") == "overhead")
+            total_in = sum(int(e.get("llm_input_tokens", 0) or 0) for e in entries)
+            total_out = sum(int(e.get("llm_output_tokens", 0) or 0) for e in entries)
+            total_tok = sum(int(e.get("llm_tokens", int(e.get("llm_input_tokens", 0) or 0) + int(e.get("llm_output_tokens", 0) or 0)) or 0) for e in entries)
+            totals = {
+                "entry_count": len(entries),
+                "total_card_hours": round(total_ch, 6),
+                "accepted_card_hours": round(accepted_ch, 6),
+                "wasted_card_hours": round(wasted_ch, 6),
+                "overhead_card_hours": round(overhead_ch, 6),
+                "wasted_card_hours_pct": round(wasted_ch / total_ch * 100.0, 2) if total_ch > 0 else 0.0,
+                "total_llm_input_tokens": total_in,
+                "total_llm_output_tokens": total_out,
+                "total_llm_tokens": total_tok,
+            }
+        else:
+            totals = cost_ledger
         rows = "".join(
             f'<tr><td class="mono">{_esc(k)}</td><td class="mono">{_esc(v)}</td></tr>'
             for k, v in totals.items()
@@ -572,6 +634,32 @@ def build_html_report(out_dir: str, keep_patches: bool = True) -> str:
 
     patches_note = "已保留（patches/）" if keep_patches else "已按 --no-keep-patches 移除"
     generated_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+    deliverable_meta = {
+        "schema_version": 1,
+        "model": model_name,
+        "mode": mode,
+        "baseline_ms": base_ms,
+        "final_ms": final_ms,
+        "best_ms": best_ms,
+        "speedup": round(speedup, 4) if speedup is not None else None,
+        "gain_pct": round(gain_pct, 2) if gain_pct is not None else None,
+        "roofline": {
+            "chip": rf["chip"],
+            "dtype": rf["dtype"],
+            "slo_state": rf["slo_state"],
+            "T_emp_ms": t_emp,
+            "T_hw_achievable_ms": t_hw_ach,
+            "T_hw_ms": t_hw,
+            "limiting_resource": rf["limiting_resource"],
+            "limiting_stage": rf["limiting_stage"],
+        },
+        "precision": {"pass": prec_pass, "cosine": prec_cos},
+        "patch_count": patch_count,
+        "stage_reports_present": present_md_count,
+        "generated_at": generated_at,
+    }
+    embedded_meta_json = json.dumps(deliverable_meta, ensure_ascii=False).replace("</", "<\\/")
 
     return f"""<!DOCTYPE html>
 <html lang="zh-CN">
@@ -696,6 +784,7 @@ def build_html_report(out_dir: str, keep_patches: bool = True) -> str:
       <span>交付保留策略：final_report.html + 阶段 MD 报告 + prof/final/ · patches/: {_esc(patches_note)}</span>
     </footer>
   </div>
+  <script type="application/json" id="npu-skills-deliverable-meta">{embedded_meta_json}</script>
 </body>
 </html>
 """
@@ -782,6 +871,37 @@ def _check_prune_safety(out_dir: str) -> None:
             )
 
 
+_SOURCE_ARTIFACTS = (
+    "final_summary.json",
+    "baseline.json",
+    "final_report.md",
+    os.path.join("artifacts", "slo_feasibility.json"),
+    os.path.join("artifacts", "expert_plan.json"),
+    os.path.join("artifacts", "profile_compare.json"),
+    os.path.join("artifacts", "cost_ledger.json"),
+)
+
+
+def _archive_removed(out_dir: str, removed: list[str], archive_dir: str) -> list[str]:
+    archived: list[str] = []
+    os.makedirs(archive_dir, exist_ok=True)
+    for rel in removed:
+        clean_rel = rel.rstrip("/")
+        src = os.path.join(out_dir, clean_rel)
+        if not os.path.lexists(src):
+            continue
+        dst = os.path.join(archive_dir, clean_rel)
+        os.makedirs(os.path.dirname(dst), exist_ok=True)
+        if os.path.isdir(src) and not os.path.islink(src):
+            if os.path.exists(dst):
+                shutil.rmtree(dst)
+            shutil.copytree(src, dst)
+        else:
+            shutil.copy2(src, dst)
+        archived.append(rel)
+    return archived
+
+
 def finalize(
     out_dir: str,
     *,
@@ -789,6 +909,8 @@ def finalize(
     dry_run: bool = False,
     keep_patches: bool = True,
     force_prune: bool = False,
+    archive_dir: str | None = None,
+    force_rebuild: bool = False,
 ) -> dict[str, Any]:
     if not os.path.isdir(out_dir):
         raise FileNotFoundError(f"输出目录不存在: {out_dir}")
@@ -798,21 +920,40 @@ def finalize(
     if not os.path.isdir(os.path.join(out_dir, "prof", "final")):
         warnings.append("未找到 prof/final/ 最优性能 Profiling 目录")
 
-    html_content = build_html_report(out_dir, keep_patches=keep_patches)
-    if not dry_run:
-        with open(html_path, "w", encoding="utf-8") as handle:
-            handle.write(html_content)
-        if not os.path.isfile(html_path) or os.path.getsize(html_path) == 0:
-            raise RuntimeError("final_report.html 生成失败或为空，已中止清理")
+    has_any_source = any(os.path.isfile(os.path.join(out_dir, rel)) for rel in _SOURCE_ARTIFACTS)
+    existing_html = _load_text(html_path)
+    already_pruned = (
+        not force_rebuild
+        and not has_any_source
+        and bool(existing_html.strip())
+        and ("</html>" in existing_html.lower())
+        and ("npu-skills-deliverable-meta" in existing_html or "Ascend NPU 性能调优总体报告" in existing_html)
+    )
+
+    rebuilt_html = False
+    if already_pruned:
+        html_content = existing_html
+        warnings.append("检测到目录已清理且已有有效 final_report.html，已幂等保留原报告（如需强制重建请传 --force-rebuild）")
+    else:
+        html_content = build_html_report(out_dir, keep_patches=keep_patches)
+        if not dry_run:
+            with open(html_path, "w", encoding="utf-8") as handle:
+                handle.write(html_content)
+            if not os.path.isfile(html_path) or os.path.getsize(html_path) == 0:
+                raise RuntimeError("final_report.html 生成失败或为空，已中止清理")
+            rebuilt_html = True
 
     kept, removed = _plan_prune(out_dir, keep_patches=keep_patches)
     if "final_report.html" not in kept:
         kept.insert(0, "final_report.html")
 
+    archived: list[str] = []
     pruned = False
     if prune and not dry_run:
         if not force_prune:
             _check_prune_safety(out_dir)
+        if archive_dir and removed:
+            archived = _archive_removed(out_dir, removed, os.path.abspath(archive_dir))
         removed = _execute_prune(out_dir, removed)
         pruned = True
 
@@ -823,7 +964,11 @@ def finalize(
         "html_bytes": len(html_content.encode("utf-8")),
         "keep_patches": keep_patches,
         "dry_run": dry_run,
+        "already_pruned": already_pruned,
+        "rebuilt_html": rebuilt_html,
         "pruned": pruned,
+        "archive_dir": os.path.abspath(archive_dir) if archive_dir else None,
+        "archived": archived,
         "kept": kept,
         "removed": removed,
         "warnings": warnings,
@@ -837,6 +982,8 @@ def main() -> int:
     parser.add_argument("--dry-run", action="store_true", help="仅预览将保留/删除的内容，不落盘不删除")
     parser.add_argument("--no-keep-patches", action="store_true", help="清理时一并删除 patches/ 目录")
     parser.add_argument("--force-prune", action="store_true", help="跳过 R5/P5b 前置完成度检查强制清理")
+    parser.add_argument("--archive-dir", default=None, help="清理前先将被删原始产物归档复制到该目录")
+    parser.add_argument("--force-rebuild", action="store_true", help="即使目录已清理仍强制重建 final_report.html")
     args = parser.parse_args()
 
     try:
@@ -846,6 +993,8 @@ def main() -> int:
             dry_run=args.dry_run,
             keep_patches=not args.no_keep_patches,
             force_prune=args.force_prune,
+            archive_dir=args.archive_dir,
+            force_rebuild=args.force_rebuild,
         )
     except (OSError, RuntimeError) as exc:
         print(json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False), file=sys.stderr)

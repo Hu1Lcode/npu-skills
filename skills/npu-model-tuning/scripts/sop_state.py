@@ -471,15 +471,25 @@ def cmd_next_round(args):
         print(json.dumps(out, ensure_ascii=False, indent=2))
         return 0
 
-    # Auto-detect pending compound_replan / P5b high-value conflict pairs so forgetting --has-replan won't drop Round 2/3
-    auto_replan_seeds = 0
+    # Auto-detect pending compound_replan / P5b high-value conflict pairs so forgetting --has-replan won't drop Round 2/3,
+    # while skipping pairs already consumed in earlier rounds or explicitly tagged for older rounds.
+    consumed_replan_keys = set(str(k) for k in (iteration.get("consumed_replan_keys") or []))
+    current_replan_keys = []
     rev_path = os.path.join(args.out_dir, "artifacts", "experiment_review.json")
     if os.path.isfile(rev_path):
         try:
             with open(rev_path, "r", encoding="utf-8") as rh:
                 rev_data = json.load(rh)
             if isinstance(rev_data, dict) and isinstance(rev_data.get("compound_replan_candidates"), list):
-                auto_replan_seeds += len(rev_data["compound_replan_candidates"])
+                rev_round = rev_data.get("round")
+                if not (isinstance(rev_round, int) and not isinstance(rev_round, bool) and rev_round < current_round):
+                    for cand in rev_data["compound_replan_candidates"]:
+                        key = (
+                            f"rev:{cand.get('id') or cand.get('name') or json.dumps(cand, sort_keys=True, ensure_ascii=False)}"
+                            if isinstance(cand, dict) else f"rev:{cand}"
+                        )
+                        if key not in consumed_replan_keys and key not in current_replan_keys:
+                            current_replan_keys.append(key)
         except (OSError, json.JSONDecodeError):
             pass
     p5b_path = os.path.join(args.out_dir, "artifacts", "p5b_stack.json")
@@ -488,9 +498,18 @@ def cmd_next_round(args):
             with open(p5b_path, "r", encoding="utf-8") as ph:
                 p5b_data = json.load(ph)
             if isinstance(p5b_data, dict) and isinstance(p5b_data.get("stack_conflict_pairs"), list):
-                auto_replan_seeds += len(p5b_data["stack_conflict_pairs"])
+                for pair in p5b_data["stack_conflict_pairs"]:
+                    if not isinstance(pair, dict):
+                        continue
+                    p_round = pair.get("round")
+                    if isinstance(p_round, int) and not isinstance(p_round, bool) and p_round < current_round:
+                        continue
+                    key = f"p5b:{pair.get('winner_id', '')}::{pair.get('loser_id', '')}::{p_round if p_round is not None else ''}"
+                    if key not in consumed_replan_keys and key not in current_replan_keys:
+                        current_replan_keys.append(key)
         except (OSError, json.JSONDecodeError):
             pass
+    auto_replan_seeds = len(current_replan_keys)
     effective_has_replan = bool(args.has_replan or auto_replan_seeds > 0)
 
     raw_goal_target = str(state.get("goal", {}).get("target") or "").strip().lower()
@@ -555,6 +574,7 @@ def cmd_next_round(args):
     iteration["converged"] = False
     iteration["stop_reason"] = None
     iteration["required_profile_dir"] = req_prof
+    iteration["consumed_replan_keys"] = sorted(consumed_replan_keys | set(current_replan_keys))
     state["phase"] = "P4"
     state["status"] = "in_progress"
     state["history"].append({

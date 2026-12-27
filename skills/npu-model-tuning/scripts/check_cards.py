@@ -47,22 +47,31 @@ def _chip_map():
     return mapping
 
 
+def _parse_devices_spec(value):
+    """解析逗号/范围卡号规格（如 '0,1,4-5'）为物理 chip logic id 列表。"""
+    devices = []
+    for item in str(value or "").split(","):
+        item = item.strip()
+        if not item:
+            continue
+        if "-" in item:
+            start_s, end_s = item.split("-", 1)
+            start, end = int(start_s.strip()), int(end_s.strip())
+            if start > end:
+                raise ValueError(f"非法卡号范围: {item!r}")
+            devices.extend(range(start, end + 1))
+        else:
+            devices.append(int(item))
+    return devices
+
+
 def _visible_devices():
     """Physical chip logic ids exposed to torch_npu, in logical-index order."""
     value = os.environ.get("ASCEND_RT_VISIBLE_DEVICES", "").strip()
     if not value:
         return None
-    devices = []
     try:
-        for item in value.split(","):
-            item = item.strip()
-            if not item:
-                continue
-            if "-" in item:
-                start, end = (int(part) for part in item.split("-", 1))
-                devices.extend(range(start, end + 1))
-            else:
-                devices.append(int(item))
+        devices = _parse_devices_spec(value)
     except ValueError:
         return None
     return devices or None
@@ -72,13 +81,14 @@ def _number(value):
     return float(value) if value not in ("-", "N/A") else 0.0
 
 
-def sample(mapping):
+def sample(mapping, info_text=None):
     """Return one row per chip: (index, memory_used, memory_total, aicore, power, temp)."""
     rows = []
     power = None
     temperature = None
     npu_id = None
-    for line in _query("info").splitlines():
+    text = info_text if info_text is not None else _query("info")
+    for line in text.splitlines():
         if not line.startswith("|"):
             continue
         cells = [cell.strip() for cell in line.strip().strip("|").split("|")]
@@ -110,14 +120,11 @@ def sample(mapping):
     return sorted(rows)
 
 
-def parse_processes():
+def parse_processes(mapping=None, info_text=None):
     """从 npu-smi info 的进程表解析每张卡的进程。返回 logic_id -> process list。"""
-    mapping = _chip_map()
+    chip_map = mapping if mapping is not None else _chip_map()
+    text = info_text if info_text is not None else _query("info")
     processes = {}
-    try:
-        text = _query("info")
-    except Exception:  # noqa: BLE001
-        return processes
     for line in text.splitlines():
         if not line.startswith("|"):
             continue
@@ -131,7 +138,7 @@ def parse_processes():
             if not pid.isdigit():
                 continue
             npu_id, chip_id = int(head[0]), int(head[1])
-            logic_id = mapping.get((npu_id, chip_id))
+            logic_id = chip_map.get((npu_id, chip_id))
             if logic_id is None:
                 continue
             try:
@@ -146,9 +153,10 @@ def parse_processes():
 
 def snapshot(devices=None, max_util_pct=5.0, max_memory_mib=4096):
     mapping = _chip_map()
-    processes = parse_processes()
+    info_text = _query("info")
+    processes = parse_processes(mapping=mapping, info_text=info_text)
     rows = []
-    for index, used, total, aicore, power, temperature in sample(mapping):
+    for index, used, total, aicore, power, temperature in sample(mapping, info_text=info_text):
         if devices is not None and index not in devices:
             continue
         procs = processes.get(index, [])
@@ -182,26 +190,37 @@ def main():
 
     devices = None
     if args.devices:
-        devices = {int(item.strip()) for item in args.devices.split(",") if item.strip()}
+        try:
+            devices = set(_parse_devices_spec(args.devices))
+        except ValueError as exc:
+            print(f"[check_cards] 非法 --devices 参数: {exc}", file=sys.stderr)
+            return 2
     else:
         visible = _visible_devices()
         devices = set(visible) if visible else None
 
     deadline = time.monotonic() + max(0.0, args.wait)
+    missing_devices = []
     while True:
         try:
             rows = snapshot(devices, args.max_util_pct, args.max_memory_mib)
         except Exception as exc:  # noqa: BLE001
             print(f"[check_cards] 查询 npu-smi 失败: {exc}", file=sys.stderr)
             return 2
-        all_idle = bool(rows) and all(item["idle"] for item in rows)
+        found_ids = {item["index"] for item in rows}
+        missing_devices = sorted(devices - found_ids) if devices is not None else []
+        all_idle = bool(rows) and not missing_devices and all(item["idle"] for item in rows)
         if all_idle or time.monotonic() >= deadline:
             break
         time.sleep(max(0.1, args.interval))
 
+    if missing_devices:
+        print(f"[check_cards] 警告：以下目标卡号未在 npu-smi 中找到: {missing_devices}", file=sys.stderr)
+
     payload = {
         "all_idle": all_idle,
         "checked_devices": [item["index"] for item in rows],
+        "missing_devices": missing_devices,
         "max_util_pct": args.max_util_pct,
         "max_memory_mib": args.max_memory_mib,
         "devices": rows,
@@ -216,6 +235,7 @@ def main():
             f"{'YES' if item['idle'] else 'NO':>7}"
         )
     if args.json:
+        os.makedirs(os.path.dirname(os.path.abspath(args.json)), exist_ok=True)
         with open(args.json, "w", encoding="utf-8") as handle:
             json.dump(payload, handle, ensure_ascii=False, indent=2)
         print(f"[check_cards] wrote {args.json}")

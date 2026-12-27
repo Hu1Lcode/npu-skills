@@ -19,10 +19,26 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from profile_summary import (  # noqa: E402
     find_file,
+    pick,
+    read_rows,
     summarize_kernels,
     summarize_ops,
     summarize_step_trace,
 )
+
+
+def _all_names(path, *col_candidates):
+    """读取完整 CSV 中的全部 kernel/op 名称集合，用于区分真正新增/消失 vs 排名边界浮动。"""
+    if not path:
+        return set()
+    try:
+        header, body = read_rows(path)
+    except OSError:
+        return set()
+    idx = pick(header, *col_candidates)
+    if idx is None:
+        return set()
+    return {row[idx] for row in body if idx < len(row) and row[idx]}
 
 
 def collect_profile(root, rank, top):
@@ -51,7 +67,11 @@ def collect_profile(root, rank, top):
         ops = summarize_ops(op_path, top)
         if ops:
             result[op_kind] = ops
-    return result
+    meta = {
+        "all_kernel_names": _all_names(kernel_path, "kernel name", "op name", "name"),
+        "all_op_names": _all_names(op_path, "op type", "op name", "name", "operator"),
+    }
+    return result, meta
 
 
 def share_by_task(profile):
@@ -102,12 +122,35 @@ def name_set(entries):
     return {entry["name"] for entry in entries}
 
 
-def diff_entries(baseline_entries, final_entries):
+def diff_entries(baseline_entries, final_entries, baseline_all_names=None, final_all_names=None):
     baseline_names = name_set(baseline_entries)
     final_names = name_set(final_entries)
-    new = [entry for entry in final_entries if entry["name"] not in baseline_names]
-    missing = [entry for entry in baseline_entries if entry["name"] not in final_names]
+    new = []
+    for entry in final_entries:
+        if entry["name"] not in baseline_names:
+            item = dict(entry)
+            if baseline_all_names is not None:
+                item["status"] = "entered_top_n" if entry["name"] in baseline_all_names else "newly_appeared"
+            new.append(item)
+    missing = []
+    for entry in baseline_entries:
+        if entry["name"] not in final_names:
+            item = dict(entry)
+            if final_all_names is not None:
+                item["status"] = "dropped_below_top_n" if entry["name"] in final_all_names else "completely_eliminated"
+            missing.append(item)
     return new, missing
+
+
+def _op_families_of(profile):
+    kd = profile.get("kernel_details") or {}
+    if isinstance(kd.get("op_families"), dict):
+        return kd["op_families"]
+    for key in ("op_statistics", "op_summary"):
+        ops = profile.get(key) or {}
+        if isinstance(ops.get("op_families"), dict):
+            return ops["op_families"]
+    return {}
 
 
 def fmt(value):
@@ -165,8 +208,8 @@ def main():
     parser.add_argument("--json", default=None, help="把结构化对比结果写到 JSON")
     args = parser.parse_args()
 
-    baseline = collect_profile(args.baseline, args.rank, args.top)
-    final = collect_profile(args.final, args.rank, args.top)
+    baseline, baseline_meta = collect_profile(args.baseline, args.rank, args.top)
+    final, final_meta = collect_profile(args.final, args.rank, args.top)
 
     baseline_has_data = any((
         baseline.get("step_trace_time"), baseline.get("kernel_details"),
@@ -187,17 +230,43 @@ def main():
     for key in ("computing_pct", "communication_pct", "free_pct"):
         if key in baseline_step and key in final_step:
             delta[key] = round(final_step[key] - baseline_step[key], 2)
+    step_ms_delta = {}
+    step_pct_delta = {}
+    for key in ("total_us", "total_computing_us", "total_communication_us", "total_free_us"):
+        if key in baseline_step and key in final_step:
+            diff_us = round(final_step[key] - baseline_step[key], 1)
+            delta[key] = diff_us
+            step_ms_delta[key] = diff_us
+            if baseline_step[key]:
+                step_pct_delta[key] = round(diff_us / baseline_step[key] * 100.0, 2)
+    if step_ms_delta:
+        delta["step_trace_time_ms"] = {**step_ms_delta, **{k: delta[k] for k in ("computing_pct", "communication_pct", "free_pct") if k in delta}}
+        delta["step_trace_time_pct"] = step_pct_delta
 
     baseline_shares = share_by_task(baseline)
     final_shares = share_by_task(final)
 
     baseline_kernels = top_kernel_entries(baseline)
     final_kernels = top_kernel_entries(final)
-    new_kernels, missing_kernels = diff_entries(baseline_kernels, final_kernels)
+    new_kernels, missing_kernels = diff_entries(
+        baseline_kernels, final_kernels,
+        baseline_meta["all_kernel_names"], final_meta["all_kernel_names"],
+    )
 
     baseline_ops = top_op_entries(baseline)
     final_ops = top_op_entries(final)
-    new_ops, missing_ops = diff_entries(baseline_ops, final_ops)
+    new_ops, missing_ops = diff_entries(
+        baseline_ops, final_ops,
+        baseline_meta["all_op_names"], final_meta["all_op_names"],
+    )
+
+    base_fams = _op_families_of(baseline)
+    final_fams = _op_families_of(final)
+    fam_delta = {}
+    for fam in sorted(set(base_fams) | set(final_fams)):
+        b_sh = float((base_fams.get(fam) or {}).get("share_pct", 0.0) or 0.0)
+        f_sh = float((final_fams.get(fam) or {}).get("share_pct", 0.0) or 0.0)
+        fam_delta[fam] = round(f_sh - b_sh, 2)
 
     print(f"baseline: {args.baseline}")
     print(f"final:    {args.final}\n")
@@ -216,12 +285,18 @@ def main():
             "baseline": baseline_shares,
             "final": final_shares,
         },
+        "op_families": {
+            "baseline": base_fams,
+            "final": final_fams,
+            "delta_share_pct": fam_delta,
+        },
         "new_top_kernels": new_kernels,
         "missing_top_kernels": missing_kernels,
         "new_top_ops": new_ops,
         "missing_top_ops": missing_ops,
     }
     if args.json:
+        os.makedirs(os.path.dirname(os.path.abspath(args.json)), exist_ok=True)
         with open(args.json, "w", encoding="utf-8") as handle:
             json.dump(result, handle, ensure_ascii=False, indent=2)
         print(f"[profile_compare] wrote {args.json}")

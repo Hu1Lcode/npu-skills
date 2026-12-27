@@ -177,10 +177,24 @@ def test_check_experiment_reports_requires_markdown(tmp_path: Path):
 
 
 def test_check_experiment_reports_rejects_failed_precision(tmp_path: Path):
-    out_dir = make_experiment_dir(tmp_path, make_report(precision_passed=False))
-    result = run_script(OP_SCRIPTS / "check_experiment_reports.py", "--out-dir", str(out_dir))
-    assert result.returncode == 1
-    assert any("精度未通过" in item for item in json.loads(result.stdout)["errors"])
+    # P5a screening: precision.passed=False with consistent p6_gate passes schema check
+    # (with warning) so it flows to P4 review_experiment_reports.py -> rollback.
+    scr_dir = make_experiment_dir(tmp_path / "screening", make_report(precision_passed=False))
+    scr_res = run_script(OP_SCRIPTS / "check_experiment_reports.py", "--out-dir", str(scr_dir))
+    assert scr_res.returncode == 0, scr_res.stdout + scr_res.stderr
+    scr_payload = json.loads(scr_res.stdout)
+    assert any("精度未通过" in w for w in scr_payload["warnings"])
+    rev_res = run_script(ANALYSIS_SCRIPTS / "review_experiment_reports.py", "--out-dir", str(scr_dir))
+    assert rev_res.returncode == 0, rev_res.stdout + rev_res.stderr
+    assert read_json(scr_dir / "artifacts" / "experiment_review.json")["reviews"][0]["verdict"] == "rollback"
+
+    # P5b stacking: precision.passed=False is strictly rejected.
+    stack_rep = make_report(precision_passed=False)
+    stack_rep["execution"]["phase"] = "stacking"
+    stk_dir = make_experiment_dir(tmp_path / "stacking", stack_rep)
+    stk_res = run_script(OP_SCRIPTS / "check_experiment_reports.py", "--out-dir", str(stk_dir))
+    assert stk_res.returncode == 1
+    assert any("精度未通过" in item for item in json.loads(stk_res.stdout)["errors"])
 
 
 def test_check_experiment_reports_requires_execution(tmp_path: Path):

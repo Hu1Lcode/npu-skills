@@ -110,10 +110,10 @@
     "category": "optimization",
     "title": "HCCL error code 1/7 或 ACL stream synchronize 507018：先清残留进程",
     "symptom": "多机训练出现 HCCL error code 1/7；或 `RuntimeError: ACL stream synchronize failed, error code:507018`。",
-    "action": "执行 `pkill -9 python; pkill -9 torchrun` 清理残留进程；用 `npu-smi info` 检查目标卡进程表和 AICore 占用；确认没有其他程序占用后重启训练。",
+    "action": "先用 `python scripts/check_cards.py --devices <ids>` 与 `npu-smi info` 查看目标卡进程表并确认属于当前任务的残留 PID（严禁全局盲杀他人任务）；仅按确认 PID 依次 `kill -15 <pid>`（必要时 `kill -9 <pid>`）清理残留进程，确认目标卡空闲后再重启训练。",
     "evidence": {
       "source": "DrivingSDK/model_examples/Cosmos-Predict2/README.md",
-      "detail": "Cosmos-Predict2 FAQ：多机 HCCL error code 1 或 7 优先考虑进程残留，给出 pkill 命令；BEVFusion FAQ 中 ACL stream synchronize error 507018 也建议清理残留进程。"
+      "detail": "Cosmos-Predict2 FAQ：多机 HCCL error code 1 或 7 优先排查进程残留；BEVFusion FAQ 中 ACL stream synchronize error 507018 也建议按目标卡进程表清理残留进程。"
     },
     "confidence": "observed",
     "tags": [

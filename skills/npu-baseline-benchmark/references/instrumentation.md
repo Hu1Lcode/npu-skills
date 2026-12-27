@@ -15,7 +15,7 @@
 
 ### 1.1 协议
 
-1. 确认目标卡空闲：`scripts/check_cards.py --devices <ids>`。
+1. 确认目标卡空闲：`<skills_root>/npu-model-tuning/scripts/check_cards.py --devices <ids>`。
 2. 确认没有应用 `probes.patch`，且 `NPU_TUNE_PROBE=0`。
 3. 使用**原始启动脚本/命令**跑 **1 次完整 warmup**，不计入结果。
 4. 随后用完全相同的启动脚本、输入、seed、dtype、环境变量连续跑 **3 次**。

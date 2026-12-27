@@ -67,6 +67,29 @@ def _build_stage_entry(stats: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+_PASSTHROUGH_FIELDS = (
+    "layers", "num_layers", "hidden_size", "seq_len", "cfg_mult", "cfg_multiplier",
+    "steps", "denoise_steps", "num_heads", "patch_size", "batch_size", "flops",
+    "hbm_bytes", "bytes", "ffn_dim", "intermediate_size", "mlp_ratio",
+    "vocab_size", "in_channels", "out_channels",
+)
+_ALIAS_PAIRS = (
+    ("num_layers", "layers"),
+    ("denoise_steps", "steps"),
+    ("cfg_multiplier", "cfg_mult"),
+    ("bytes", "hbm_bytes"),
+)
+
+
+def _sync_roofline_aliases(entry: dict[str, Any]) -> None:
+    """对齐 Roofline v2 (compute_slo_bounds.py) 规范键名与兼容别名，消除跨脚本字段失配。"""
+    for canonical, alias in _ALIAS_PAIRS:
+        if canonical in entry and alias not in entry:
+            entry[alias] = entry[canonical]
+        elif alias in entry and canonical not in entry:
+            entry[canonical] = entry[alias]
+
+
 def build_model_info(
     trace: dict[str, Any],
     *,
@@ -78,12 +101,19 @@ def build_model_info(
     code_version: str = "unknown",
 ) -> dict[str, Any]:
     stages = trace.get("stages", trace) if isinstance(trace, dict) else {}
+    standard_keys = ("text_encoder", "dit", "vae")
+    extra_keys = [
+        k for k, v in stages.items()
+        if k not in standard_keys and isinstance(v, dict)
+    ] if isinstance(stages, dict) else []
+    stage_keys = [k for k in standard_keys if isinstance(stages, dict) and isinstance(stages.get(k), dict)] + extra_keys
+
     info: dict[str, Any] = {
         "model_name": model_name,
         "model_type": model_type,
         "framework": framework,
         "mode": mode,
-        "structure": list(k for k in ("text_encoder", "dit", "vae") if k in stages),
+        "structure": list(stage_keys),
         "dtype": trace.get("dtype", "unknown") if isinstance(trace, dict) else "unknown",
         "input_spec": trace.get("input_spec", {}) if isinstance(trace, dict) else {},
         "parallel_strategy": parallel_strategy,
@@ -91,7 +121,7 @@ def build_model_info(
         "probe_source": "probe_model_info.py",
     }
 
-    for stage_key in ("text_encoder", "dit", "vae"):
+    for stage_key in stage_keys:
         raw = stages.get(stage_key)
         if not isinstance(raw, dict):
             continue
@@ -99,12 +129,62 @@ def build_model_info(
         if info["dtype"] == "unknown" and entry["dtype"] != "unknown":
             info["dtype"] = entry["dtype"]
         # 透传 Roofline v2 常用的显式结构参数（若 trace 提供）
-        for field in ("layers", "hidden_size", "seq_len", "cfg_mult", "steps", "num_heads", "patch_size", "batch_size", "flops", "hbm_bytes"):
+        for field in _PASSTHROUGH_FIELDS:
             if field in raw:
                 entry[field] = raw[field]
+        if stage_key == "dit" and mode == "inference" and entry.get("calls", 0) > 0:
+            if "denoise_steps" not in entry and "steps" not in entry:
+                entry["denoise_steps"] = entry["calls"]
+                entry["steps"] = entry["calls"]
+        _sync_roofline_aliases(entry)
         info[stage_key] = entry
 
     return info
+
+
+def _extract_module_config(module: Any) -> dict[str, Any]:
+    """启发式从 module.config 或常见属性提取 num_layers/hidden_size/num_heads，减少手工填写。"""
+    extracted: dict[str, Any] = {}
+    cfg = getattr(module, "config", None)
+    sources = [s for s in (cfg, module) if s is not None]
+
+    def _pick_int(names: tuple[str, ...]) -> int | None:
+        for src in sources:
+            for attr in names:
+                val = src.get(attr) if isinstance(src, dict) else getattr(src, attr, None)
+                if isinstance(val, int) and not isinstance(val, bool) and val > 0:
+                    return val
+        return None
+
+    num_layers = _pick_int(("num_layers", "num_hidden_layers", "n_layer", "depth", "num_blocks", "num_transformer_layers"))
+    if num_layers is None:
+        for attr in ("blocks", "layers", "transformer_blocks", "single_transformer_blocks"):
+            seq = getattr(module, attr, None)
+            if seq is not None and hasattr(seq, "__len__"):
+                try:
+                    n = len(seq)
+                    if n > 0:
+                        num_layers = int(n)
+                        break
+                except Exception:
+                    pass
+    if num_layers is not None:
+        extracted["num_layers"] = num_layers
+        extracted["layers"] = num_layers
+
+    hidden = _pick_int(("hidden_size", "d_model", "embed_dim", "dim", "inner_dim"))
+    if hidden is not None:
+        extracted["hidden_size"] = hidden
+
+    heads = _pick_int(("num_heads", "num_attention_heads", "n_head"))
+    if heads is not None:
+        extracted["num_heads"] = heads
+
+    ffn = _pick_int(("intermediate_size", "ffn_dim", "mlp_dim"))
+    if ffn is not None:
+        extracted["ffn_dim"] = ffn
+
+    return extracted
 
 
 class ModelInfoProber:
@@ -134,6 +214,7 @@ class ModelInfoProber:
                 "output_shapes": [],
                 "dtype": "unknown",
                 "source": "forward_hook_probe",
+                **_extract_module_config(module),
             }
 
             def _make_hook(stage_name: str):
@@ -141,7 +222,15 @@ class ModelInfoProber:
                     st = self._stats[stage_name]
                     st["calls"] += 1
                     if not st["input_shapes"]:
-                        st["input_shapes"] = _extract_shapes(inputs)
+                        shapes = _extract_shapes(inputs)
+                        st["input_shapes"] = shapes
+                        if shapes and len(shapes[0]) >= 2:
+                            st.setdefault("batch_size", shapes[0][0])
+                            if len(shapes[0]) == 3:
+                                st.setdefault("seq_len", shapes[0][1])
+                                st.setdefault("hidden_size", shapes[0][2])
+                            elif len(shapes[0]) == 2:
+                                st.setdefault("seq_len", shapes[0][1])
                     if not st["output_shapes"]:
                         st["output_shapes"] = _extract_shapes(outputs)
                     if st["dtype"] == "unknown":
@@ -213,3 +302,4 @@ def main() -> int:
 
 if __name__ == "__main__":
     sys.exit(main())
+

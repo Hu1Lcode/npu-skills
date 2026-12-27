@@ -51,11 +51,11 @@ metadata:
    `python <skills_root>/npu-model-tuning/scripts/route_task.py --task precision_compare --out-dir <out_dir> --query "<精度/cosine/融合算子/模型>"`。
    该脚本读取 `agent/input_check.json`，按 task 映射召回 `optimization` 与 `roofline_profiling` 域历史算子舍入误差、dtype 降级与精度对齐经验，写入 `<out_dir>/agent/experience_recall.json` 与 `agent/route.json`；上游已有召回结果时复用（`--force-recall` 可刷新）。无命中时写入空数组 `[]` 并标记 `no_match`，**不得跳过**。命中条目仅作候选假设，须以当前比对实证为准。
 1. **统一对齐前置条件**：确保 reference 与 candidate 使用**相同随机种子、相同输入样本、相同步数与配置**；训练精度比对使用固定数据 batch。
-2. **执行输出级对比**：
-   - 运行 `scripts/compare_outputs.py <ref> <cand> --json <out_json>`；
-   - 默认主判据：`cosine >= 0.999`；`max_abs_diff`、`mean_abs_diff`、`rel_l2` 作为辅助定位指标（不作第二硬门槛）；
-   - 图像/视频同步检查 PSNR / SSIM 与采样帧视觉差异。
-3. **训练场景辅助监控**：除固定 batch 前向输出 `cosine >= 0.999` 外，连续观察若干 step 的 loss 与 gradient norm 曲线，持续偏离或发散即判定不通过。
+2. **执行输出级对比与多 Shape 泛化门禁**：
+   - 运行 `scripts/compare_outputs.py <ref> <cand> --gate-tier <lossless|op_approx|algorithmic> --json <out_json>`（省略 `--gate-tier` 时默认启用 `cosine >= 0.999` + 全有限值校验）；支持单文件与同名目录递归对比；
+   - 默认主判据：`cosine >= 0.999`；`max_abs_diff`、`mean_abs_diff`、`rel_l2` 作为辅助定位指标；图像/视频同步检查 PSNR / SSIM 与采样帧视觉差异；
+   - 若涉及 ACLGraph / 静态图 / 动态分辨率优化，须额外运行 `scripts/check_shape_generalization.py --input <runs.json> --out <out_dir>/artifacts/precision/shape_generalization.json` 校验多 Shape 冒烟无重编译风暴、无 OOM 与无精度回归。
+3. **训练场景不变量与曲线监控**：除固定 batch 前向输出 `cosine >= 0.999` 外，必须运行 `scripts/check_training_invariants.py --baseline <base_meta.json> --candidate <cand_meta.json> --json <out_dir>/artifacts/precision/training_invariants.json` 核验 Global Batch Size、优化器步数、dtype/AMP 一致性以及 loss / grad_norm 有限性，连续观察若干 step 的曲线无持续偏离或发散。
 4. **未达标时逐层定位**：
    - 若 `cosine < 0.999` 或出现明显视觉/数值异常，按 `references/precision-validation.md` 注册 forward hook 导出关键模块输出；
    - 按执行顺序逐层运行 `scripts/compare_outputs.py`，定位首个 `cosine` 显著下跌的层，检查 dtype 转换、融合算子累加精度、mask/layout 差异。

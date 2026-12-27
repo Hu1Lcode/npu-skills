@@ -69,7 +69,7 @@ metadata:
 0. **Recall prior experience（Step 0 · 经验召回，强制）**：在任何业务动作之前运行
    `python <skills_root>/npu-model-tuning/scripts/route_task.py --task baseline_benchmark --out-dir <out_dir> --query "<模型/打点/抖动>"`。
    该脚本读取 `agent/input_check.json`，按 task 映射召回 `roofline_profiling` 域设备抢卡、冷启动与同步计时经验，写入 `<out_dir>/agent/experience_recall.json` 与 `agent/route.json`；上游已有召回结果时复用（`--force-recall` 可刷新）。无命中时写入空数组 `[]` 并标记 `no_match`，**不得跳过**。命中条目仅作候选假设，须以实测证据为准。
-1. **Verify idle NPU cards（卡空闲门禁）**：运行 `scripts/check_cards.py` 确认目标 NPU 卡无其他进程占用（不能只看 HBM 显存）。
+1. **Verify idle NPU cards（卡空闲门禁）**：运行 `<skills_root>/npu-model-tuning/scripts/check_cards.py` 确认目标 NPU 卡无其他进程占用（不能只看 HBM 显存）。
 2. **Measure the uninstrumented baseline（无打点基线）**：
    - 确认本阶段**不启用任何 StageTimer/profiler**：不应用 `probes.patch`，`NPU_TUNE_PROBE=0`；避免在模型内部逐阶段 `synchronize()`。
    - **推理**：先跑 **1 次完整 warmup**（不计入基线），随后用完全相同的启动脚本 / 输入 / seed / dtype / 环境连续跑 **3 次**完整推理；从启动脚本日志或外层总计时器记录每次 E2E 毫秒值，3 次全部写入 `baseline.json` 的 `runs[]`。
@@ -93,7 +93,7 @@ metadata:
 
 | Script | Purpose | Arguments |
 |---|---|---|
-| `scripts/check_cards.py` | 测试前检查目标 NPU 卡是否空闲（进程表 + 利用率） | `--devices <ids>`, `--wait <sec>`, `--json <out>` |
+| `<skills_root>/npu-model-tuning/scripts/check_cards.py` | 测试前检查目标 NPU 卡是否空闲（进程表 + 利用率） | `--devices <ids>`, `--wait <sec>`, `--json <out>` |
 | `scripts/stage_timer.py` | 可开关同步分段计时器（`NPU_TUNE_PROBE=1` 启用），仅用于打点拆解阶段 | Python 模块导入 `StageTimer`，或直接执行自检 |
 | `scripts/baseline_stats.py` | 读取无打点基线，计算平均值与抖动并返回门禁退出码 | `--baseline <json>` 或 `--values <v...>`, `--threshold 5`, `--json-out <out>` |
 | `<skills_root>/npu-model-tuning/scripts/route_task.py` | Step 0：读取 `input_check.json` 并强制召回任务相关经验 | `--task baseline_benchmark`, `--out-dir <dir>`, `--query`, `--force-recall` |
@@ -101,8 +101,8 @@ metadata:
 
 调用示例（`run_script` 或终端执行）：
 ```bash
-# run_script("scripts/check_cards.py", "--devices 0,1")
-python scripts/check_cards.py --devices 0,1
+# run_script("<skills_root>/npu-model-tuning/scripts/check_cards.py", "--devices 0,1")
+python <skills_root>/npu-model-tuning/scripts/check_cards.py --devices 0,1
 
 # run_script("scripts/baseline_stats.py", "--baseline <out_dir>/baseline.json --json-out <out_dir>/artifacts/baseline_stats.json")
 python scripts/baseline_stats.py --baseline <out_dir>/baseline.json --json-out <out_dir>/artifacts/baseline_stats.json

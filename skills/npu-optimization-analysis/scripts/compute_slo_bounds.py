@@ -35,8 +35,9 @@ import calibrate_hardware as calib  # noqa: E402
 SCHEMA_VERSION = "2.0"
 BEST_EFFORT_ALIASES = {"best_effort", "no_slo", "none"}
 METRIC_UNIT = {"e2e_ms": "ms", "s_per_step": "s"}
-ELIMINABLE_OP_RE = re.compile(r"(transdata|transpose|contiguous|cast|pad|slice|copy_)", re.IGNORECASE)
-COMM_OP_RE = re.compile(r"(hccl|allreduce|allgather|reducescatter|alltoall|broadcast|send|recv)", re.IGNORECASE)
+ELIMINABLE_OP_RE = re.compile(r"(transdata|transpose|contiguous|(?:^|[^a-z])cast(?:[^a-z]|$)|aclnncast|(?<![a-z])pad(?![a-z])|(?<![a-z])slice(?![a-z])|copy_)", re.IGNORECASE)
+ELIMINABLE_EXCLUDE_RE = re.compile(r"(?:conv\d*d?|matmul|bmm|gemm)_?transpose", re.IGNORECASE)
+COMM_OP_RE = re.compile(r"(hccl|hcom|allreduce|allgather|reducescatter|alltoall|broadcast|(?<![a-z])send(?![a-z])|(?<![a-z])recv(?![a-z]))", re.IGNORECASE)
 
 
 def _rel(path, root):
@@ -53,6 +54,7 @@ def find_file(root, name, rank=None):
         for filename in files:
             if filename == name or filename.lower() == name.lower():
                 candidates.append(os.path.join(dirpath, filename))
+    candidates.sort()
     if rank is not None:
         pattern = re.compile(rf"(?:^|[/_.-])(?:worker|rank|device)[_-]?{rank}(?!\d)", re.IGNORECASE)
         for candidate in candidates:
@@ -264,20 +266,32 @@ def adjust_t_emp_for_profiler_overhead(t_emp, profile_total_ms, baseline_ms):
     return updated, scale
 
 
-def _norm_ratio(val):
+def _norm_ratio(val, is_pct_scale=False):
     r = to_float(val)
     if r is None or r < 0:
         return 0.0
-    if r > 1.5:
+    if is_pct_scale or r > 1.5:
         r /= 100.0
-    return r
+    return max(0.0, min(1.0, r))
+
+
+def _col_is_pct_scale(body, col_idx):
+    if col_idx is None:
+        return False
+    for row in body:
+        if col_idx < len(row):
+            v = to_float(row[col_idx])
+            if v is not None and v > 1.5:
+                return True
+    return False
 
 
 def analyze_kernel_roofline(profile_dir, mode, out_dir, step_count_hint=None, scale=1.0):
     """修复版 kernel_details 6 桶 Roofline 分析：
     1) 训练模式按有效 step 数平均（不跨 step 直接求和）；
     2) 乘以 profiler 开销归一系数 scale；
-    3) AICPU / TransData / Cast / Transpose 单独归入 eliminable_overhead，不计入硬件下界。
+    3) 通信算子优先识别（避免 hcom_broadcast 被误判为 Cast/eliminable），
+       AICPU / TransData / Cast / Transpose（排除 ConvTranspose/MatMulTranspose）归入 eliminable_overhead，不计入硬件下界。
     """
     path = find_file(profile_dir, "kernel_details.csv")
     if not path:
@@ -286,7 +300,7 @@ def analyze_kernel_roofline(profile_dir, mode, out_dir, step_count_hint=None, sc
     duration_idx = pick(header, "duration(us)", "duration", "total time(us)", "time(us)")
     if duration_idx is None:
         return None
-    task_idx = pick(header, "task type", "type")
+    task_idx = pick(header, "task type", "accelerator core", "core type", "type")
     name_idx = pick(header, "name", "op name", "kernel name")
     step_idx = pick(header, "step id", "step_id", "step")
 
@@ -295,6 +309,12 @@ def analyze_kernel_roofline(profile_dir, mode, out_dir, step_count_hint=None, sc
     mte2_idx = pick(header, "mte2_ratio")
     mte3_idx = pick(header, "mte3_ratio")
 
+    cube_pct = _col_is_pct_scale(body, cube_idx)
+    vec_pct = _col_is_pct_scale(body, vec_idx)
+    mte2_pct = _col_is_pct_scale(body, mte2_idx)
+    mte3_pct = _col_is_pct_scale(body, mte3_idx)
+
+    invalid_steps = {"", "n/a", "na", "-", "-1", "none", "total", "average", "avg", "mean", "sum"}
     distinct_steps = set()
     buckets = {
         "cube_compute": {"duration_us": 0.0, "floor_us": 0.0, "count": 0},
@@ -313,24 +333,25 @@ def analyze_kernel_roofline(profile_dir, mode, out_dir, step_count_hint=None, sc
             continue
         if step_idx is not None and step_idx < len(row):
             sv = str(row[step_idx]).strip()
-            if sv:
+            if sv.lower() not in invalid_steps:
                 distinct_steps.add(sv)
         task = str(row[task_idx]).strip().upper() if task_idx is not None and task_idx < len(row) else ""
         op_name = str(row[name_idx]).strip() if name_idx is not None and name_idx < len(row) else ""
 
-        c_r = _norm_ratio(row[cube_idx]) if cube_idx is not None and cube_idx < len(row) else 0.0
-        v_r = _norm_ratio(row[vec_idx]) if vec_idx is not None and vec_idx < len(row) else 0.0
+        c_r = _norm_ratio(row[cube_idx], cube_pct) if cube_idx is not None and cube_idx < len(row) else 0.0
+        v_r = _norm_ratio(row[vec_idx], vec_pct) if vec_idx is not None and vec_idx < len(row) else 0.0
         m_r = max(
-            _norm_ratio(row[mte2_idx]) if mte2_idx is not None and mte2_idx < len(row) else 0.0,
-            _norm_ratio(row[mte3_idx]) if mte3_idx is not None and mte3_idx < len(row) else 0.0,
+            _norm_ratio(row[mte2_idx], mte2_pct) if mte2_idx is not None and mte2_idx < len(row) else 0.0,
+            _norm_ratio(row[mte3_idx], mte3_pct) if mte3_idx is not None and mte3_idx < len(row) else 0.0,
         )
 
-        if "AICPU" in task or "AI_CPU" in task or ELIMINABLE_OP_RE.search(op_name):
-            bname = "eliminable_overhead"
-            floor = 0.0  # 可消除开销绝不计入物理硬件下界
-        elif "HCCL" in task or COMM_OP_RE.search(op_name):
+        is_eliminable_op = bool(ELIMINABLE_OP_RE.search(op_name)) and not bool(ELIMINABLE_EXCLUDE_RE.search(op_name))
+        if "HCCL" in task or COMM_OP_RE.search(op_name):
             bname = "comm"
             floor = dur * 0.5
+        elif "AICPU" in task or "AI_CPU" in task or is_eliminable_op:
+            bname = "eliminable_overhead"
+            floor = 0.0  # 可消除开销绝不计入物理硬件下界
         elif max(c_r, v_r, m_r) == 0.0:
             # 无任何 pipe ratio 数据的 device 小算子视作下发/延迟受限
             bname = "launch_or_latency_bound"
@@ -473,8 +494,10 @@ def resolve_hardware(args, model_info, hardware_spec):
 
     cal_info = {
         "status": calibration.get("status", "not_run") if calibration else "not_run",
+        "dtype": calibration.get("dtype") if calibration else None,
         "hardware_anomaly": bool(calibration.get("hardware_anomaly")) if calibration else False,
         "anomaly_reasons": list(calibration.get("anomaly_reasons") or []) if calibration else [],
+        "advisory_notes": list(calibration.get("advisory_notes") or []) if calibration else [],
         "ratios": dict(calibration.get("ratios") or {}) if calibration else {},
     }
     return {
@@ -512,7 +535,7 @@ def _times_ms(cube_flops, vec_flops, hbm_bytes, comm_bytes, hw_spec, hw_ach):
     m_ach = _div(hbm_bytes, hw_ach.get("hbm_bandwidth_gbps"), 1e9)
     k_ach = _div(comm_bytes, hw_ach.get("comm_bandwidth_gbps"), 1e9)
 
-    t_spec = max(c_spec, v_spec, m_spec) + k_spec
+    t_spec = max(c_spec, v_spec, m_spec, k_spec)
     t_ach = max(c_ach, v_ach, m_ach) + k_ach
     comp_map = {"compute": max(c_spec, v_spec), "memory": m_spec, "comm": k_spec}
     lim = max(comp_map, key=lambda k: comp_map[k])
@@ -533,13 +556,14 @@ def _transformer_stage_cost(cfg, mode, eb, default_steps=1, default_cfg_mult=1.0
     b = float(cfg.get("batch_size", 1))
     s = float(cfg.get("seq_len", 1024))
     d = float(cfg.get("hidden_size", 1024))
-    l = float(cfg.get("num_layers", 1))
+    l = float(cfg.get("num_layers") if cfg.get("num_layers") is not None else cfg.get("layers", 1))
     mlp_ratio = float(cfg.get("mlp_ratio", 4.0))
+    num_heads = float(cfg.get("num_heads") or max(1, int(d // 128)))
     tp = max(1.0, float(cfg.get("tp", 1)))
     sp = max(1.0, float(cfg.get("sp", 1)))
     dp = max(1.0, float(cfg.get("dp", 1)))
-    steps = float(cfg.get("denoise_steps", default_steps))
-    cfg_mult = float(cfg.get("cfg_multiplier", default_cfg_mult))
+    steps = float(cfg.get("denoise_steps") if cfg.get("denoise_steps") is not None else cfg.get("steps", default_steps))
+    cfg_mult = float(cfg.get("cfg_multiplier") if cfg.get("cfg_multiplier") is not None else cfg.get("cfg_mult", default_cfg_mult))
     recompute = bool(cfg.get("recompute", False))
 
     s_local = s / sp
@@ -549,8 +573,8 @@ def _transformer_stage_cost(cfg, mode, eb, default_steps=1, default_cfg_mult=1.0
     mlp_flops = 4.0 * b * s_local * d * (d * mlp_ratio) / tp
     fwd_cube = (attn_proj_flops + attn_core_flops + mlp_flops) * l
 
-    # Per-layer Vector FLOPs: Norm/RoPE/AdaLN/SiLU/Softmax approx
-    fwd_vec = (24.0 * b * s_local * d + 5.0 * b * s * s_local) * l
+    # Per-layer Vector FLOPs: Norm/RoPE/AdaLN/SiLU + multi-head Softmax (5 * B * H * S * S_local / TP)
+    fwd_vec = (24.0 * b * s_local * d + 5.0 * b * num_heads * s * s_local / tp) * l
 
     # Per-layer params & bytes
     layer_params = (4.0 * d * d + 2.0 * d * (d * mlp_ratio)) / tp
@@ -594,9 +618,10 @@ def compute_piecewise_roofline(model_info, hw, mode, baseline_payload, component
     # 1. Text Encoder
     te = model_info.get("text_encoder")
     if isinstance(te, dict):
-        if positive_number(te.get("flops")) or positive_number(te.get("bytes")):
+        explicit_te_bytes = positive_number(te.get("bytes")) or positive_number(te.get("hbm_bytes"))
+        if positive_number(te.get("flops")) or explicit_te_bytes:
             cf = float(te.get("flops") or 0.0)
-            hb = float(te.get("bytes") or 0.0)
+            hb = float(explicit_te_bytes or 0.0)
             tm = _times_ms(cf, 0.0, hb, 0.0, hw["spec"], hw["achievable"])
             src = "analytical_explicit"
         else:
@@ -614,11 +639,28 @@ def compute_piecewise_roofline(model_info, hw, mode, baseline_payload, component
     # 2. DiT backbone
     dit = model_info.get("dit")
     if isinstance(dit, dict):
-        cf, vf, hb, cb, dit_total_params = _transformer_stage_cost(dit, mode, eb)
-        tm = _times_ms(cf, vf, hb, cb, hw["spec"], hw["achievable"])
-        actual = actuals.get("dit_denoise") or actuals.get("forward.dit")
+        explicit_dit_bytes = positive_number(dit.get("bytes")) or positive_number(dit.get("hbm_bytes"))
+        if positive_number(dit.get("flops")) or explicit_dit_bytes:
+            cf = float(dit.get("flops") or 0.0)
+            hb = float(explicit_dit_bytes or 0.0)
+            tm = _times_ms(cf, 0.0, hb, 0.0, hw["spec"], hw["achievable"])
+            dit_total_params = float(dit.get("params") or 0.0)
+            src = "analytical_explicit"
+        else:
+            cf, vf, hb, cb, dit_total_params = _transformer_stage_cost(dit, mode, eb)
+            tm = _times_ms(cf, vf, hb, cb, hw["spec"], hw["achievable"])
+            src = "analytical_dit"
+        if mode == "training":
+            fwd_dit = actuals.get("forward.dit")
+            bwd_ms = actuals.get("backward")
+            if fwd_dit is not None and bwd_ms is not None:
+                actual = fwd_dit + bwd_ms
+            else:
+                actual = fwd_dit or actuals.get("dit_denoise")
+        else:
+            actual = actuals.get("dit_denoise") or actuals.get("forward.dit")
         tm.update({
-            "stage": "dit", "source": "analytical_dit",
+            "stage": "dit", "source": src,
             "actual_ms": round(actual, 6) if actual is not None else None,
             "headroom_ms": round(max(0.0, actual - tm["t_achievable_ms"]), 6) if actual is not None else None,
         })
@@ -627,9 +669,10 @@ def compute_piecewise_roofline(model_info, hw, mode, baseline_payload, component
     # 3. VAE
     vae = model_info.get("vae")
     if isinstance(vae, dict):
-        if positive_number(vae.get("flops")) or positive_number(vae.get("bytes")):
+        explicit_vae_bytes = positive_number(vae.get("bytes")) or positive_number(vae.get("hbm_bytes"))
+        if positive_number(vae.get("flops")) or explicit_vae_bytes:
             cf = float(vae.get("flops") or 0.0)
-            hb = float(vae.get("bytes") or 0.0)
+            hb = float(explicit_vae_bytes or 0.0)
             src = "analytical_explicit"
         else:
             out_elems = float(vae.get("output_elements", 1 * 3 * 512 * 512))
@@ -652,10 +695,12 @@ def compute_piecewise_roofline(model_info, hw, mode, baseline_payload, component
         opt = model_info.get("optimizer") if isinstance(model_info.get("optimizer"), dict) else {}
         params = float(opt.get("param_count") or dit_total_params or 0.0)
         dp = max(1.0, float(opt.get("dp") or (dit or {}).get("dp", 1)))
+        tp = max(1.0, float(opt.get("tp") or (dit or {}).get("tp", 1)))
+        shard_divisor = dp * tp
         if params > 0:
-            # AdamW fp32 master + m + v + grad read/write approx 16 bytes/param
-            hb = 16.0 * params / dp
-            tm = _times_ms(0.0, params / dp * 6.0, hb, 0.0, hw["spec"], hw["achievable"])
+            # AdamW fp32 master + m + v + fp16/bf16 weight/grad read-write approx 24 bytes/param
+            hb = 24.0 * params / shard_divisor
+            tm = _times_ms(0.0, params / shard_divisor * 8.0, hb, 0.0, hw["spec"], hw["achievable"])
             actual = actuals.get("optimizer")
             tm.update({
                 "stage": "optimizer", "source": "analytical_adamw",
@@ -666,20 +711,23 @@ def compute_piecewise_roofline(model_info, hw, mode, baseline_payload, component
 
     # 5. CPU framework dispatch & pre/postprocess/dataloader
     cpu_cfg = model_info.get("cpu_overhead") if isinstance(model_info.get("cpu_overhead"), dict) else {}
-    host_stage_ms = 0.0
+    free_ms = float((components or {}).get("free_ms", 0.0) or 0.0)
     if mode == "inference":
         host_stage_ms = float(actuals.get("preprocess", 0.0)) + float(actuals.get("postprocess", 0.0))
+        observed_cpu_ms = host_stage_ms + free_ms
+        cpu_ach_est = 0.5 * host_stage_ms + 0.15 * free_ms
     else:
+        # 训练模式 dataloader 往往包含在 profiler Free 时间内，避免重复累加
         host_stage_ms = float(actuals.get("dataloader", 0.0)) + float(actuals.get("preprocess", 0.0))
-    free_ms = float((components or {}).get("free_ms", 0.0) or 0.0)
-    observed_cpu_ms = host_stage_ms + free_ms
+        observed_cpu_ms = max(host_stage_ms, free_ms)
+        cpu_ach_est = max(0.5 * host_stage_ms, 0.15 * free_ms)
 
     if positive_number(cpu_cfg.get("min_floor_ms")) is not None:
         cpu_spec_ms = float(cpu_cfg["min_floor_ms"])
-        cpu_ach_ms = max(cpu_spec_ms, 0.5 * host_stage_ms + 0.15 * free_ms)
+        cpu_ach_ms = max(cpu_spec_ms, cpu_ach_est)
     else:
         cpu_spec_ms = 0.0
-        cpu_ach_ms = 0.5 * host_stage_ms + 0.15 * free_ms
+        cpu_ach_ms = cpu_ach_est
 
     if observed_cpu_ms > 0 or cpu_spec_ms > 0:
         stage_bounds.append({
@@ -886,10 +934,20 @@ def build_payload(args):
         step_count_hint = 1
 
     t_emp, scale = adjust_t_emp_for_profiler_overhead(t_emp, profile_total_ms, baseline["value_ms"])
+    if scale < 1.0 and isinstance(components, dict):
+        components = {
+            k: (round(float(v) * scale, 6) if isinstance(v, (int, float)) and not isinstance(v, bool) else v)
+            for k, v in components.items()
+        }
     if "normalization" in t_emp:
         unresolved.append(
             f"profile 总耗时 {t_emp['profile_total_ms']} ms 高于无打点 baseline {baseline['value_ms']} ms"
-            f"（开销 +{t_emp['profiler_overhead_pct']}%），T_emp 已按 baseline/profile_total 归一"
+            f"（开销 +{t_emp['profiler_overhead_pct']}%），T_emp 及 components 已按 baseline/profile_total 归一"
+        )
+    cal_dt = hw["calibration"].get("dtype")
+    if cal_dt and str(cal_dt).lower().split()[0] != hw["dtype"]:
+        unresolved.append(
+            f"硬件标定 dtype ({cal_dt}) 与模型 dtype ({hw['dtype']}) 不一致，请按同 dtype 重新校准"
         )
 
     kernel_rf = analyze_kernel_roofline(args.profile_dir, baseline["mode"], out_dir, step_count_hint, scale)
@@ -939,9 +997,13 @@ def build_payload(args):
                 unresolved.append("Roofline 缺少字段：" + ", ".join(flat["missing"]))
             if kernel_rf and kernel_rf["estimated_floor_ms"] > 0:
                 b = kernel_rf["by_bucket"]
-                lim_res = "compute" if b["cube_compute"]["floor_ms"] >= max(b["vector_compute"]["floor_ms"], b["memory_bound"]["floor_ms"]) else (
-                    "vector" if b["vector_compute"]["floor_ms"] >= b["memory_bound"]["floor_ms"] else "memory"
-                )
+                res_floors = {
+                    "compute": b["cube_compute"]["floor_ms"],
+                    "vector": b["vector_compute"]["floor_ms"],
+                    "memory": b["memory_bound"]["floor_ms"],
+                    "comm": b["comm"]["floor_ms"],
+                }
+                lim_res = max(res_floors, key=lambda k: res_floors[k])
                 t_hw = {
                     "value_ms": kernel_rf["estimated_floor_ms"],
                     "method": "utilization_normalized",
@@ -1002,6 +1064,11 @@ def build_payload(args):
         reasons.append("先补齐 T_hw 证据后再判断；当前不能证明目标可达")
     if t_hw.get("status") == "undetermined":
         unresolved.append("T_hw 缺失，判定置信度为 low")
+    if isinstance(t_hw.get("value_ms"), (int, float)) and t_hw["value_ms"] > t_emp["value_ms"] * 1.05:
+        unresolved.append(
+            f"解析估算 T_hw ({t_hw['value_ms']:.2f} ms) 高于实测 T_emp ({t_emp['value_ms']:.2f} ms)，"
+            "请核对 model_info.json 中的 seq_len / num_layers / tp / sp / denoise_steps / dtype 口径"
+        )
 
     diagnosis = build_diagnosis(stage_bounds, kernel_rf, t_hw.get("limiting_resource", "unknown"))
 

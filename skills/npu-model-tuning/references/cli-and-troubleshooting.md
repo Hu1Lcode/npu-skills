@@ -23,10 +23,11 @@ python scripts/experience.py promote --from <local_skill_store> --to <repo_store
 python ../npu-op-optimize/scripts/manage_stack_p5b.py init --out-dir <out_dir>
 python ../npu-op-optimize/scripts/manage_stack_p5b.py status --out-dir <out_dir>
 
-# 全栈 patch 验证与导出
+# 全栈 patch 导出、校验与终局打包（P7 先 make_patches 再 verify_stack，P8 finalize_deliverables）
+python scripts/make_patches.py --repo <repo> --base <sha> --output <out_dir>/patches
 python scripts/verify_stack.py --repo <repo> --base <sha> --patches <out_dir>/patches \
   --smoke-command "bash run.sh --smoke" --full-command "bash run.sh"
-python scripts/make_patches.py --repo <repo> --base <sha> --output <out_dir>/patches
+python scripts/finalize_deliverables.py --out-dir <out_dir> --prune
 
 # 输入检查 → 初始化 / 冻结只读锚点 / 恢复 SOP 状态 / 多轮迭代 / 产物校验
 python scripts/check_task_inputs.py --task end_to_end --mode inference --repo <repo> \

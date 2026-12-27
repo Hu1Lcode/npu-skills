@@ -44,8 +44,9 @@ FILE_LINE_RE = re.compile(
 )
 PROBE_RE = re.compile(r"\bT\d+[a-z]?\b")
 EXTERNAL_RE = re.compile(r"external:([A-Za-z0-9_.-]+)(?:==|@|\s+)([A-Za-z0-9_.+-]+)")
-PLACEHOLDER_RE = re.compile(r"<[^<>\n]{1,80}>")
-HTML_TAG_RE = re.compile(r"</?(?:br|b|i|em|strong|code|span|div|p)\s*/?>", re.IGNORECASE)
+PLACEHOLDER_RE = re.compile(r"<(?![\s=])[^<>\n]{1,80}(?<![\s=])>")
+HTML_TAG_RE = re.compile(r"</?(?:br|b|i|em|strong|code|span|div|p|sub|sup|a|img|table|tr|td|th)\b[^>\n]*>", re.IGNORECASE)
+PY_REPR_RE = re.compile(r"^<(?:class|function|module|method|bound method|built-in|generator|cell)\b", re.IGNORECASE)
 HEADING_RE = re.compile(r"^##\s+([1-5])\.\s*(.*)$")
 
 
@@ -200,6 +201,11 @@ def check_placeholders(text, errors):
     for match in PLACEHOLDER_RE.finditer(text):
         token = match.group(0)
         if HTML_TAG_RE.fullmatch(token):
+            continue
+        if PY_REPR_RE.match(token) or " at 0x" in token:
+            continue
+        inner = token[1:-1]
+        if re.match(r"^[0-9.+-]", inner):
             continue
         prefix = text[max(0, match.start() - 9):match.start()]
         if prefix.endswith("external:"):

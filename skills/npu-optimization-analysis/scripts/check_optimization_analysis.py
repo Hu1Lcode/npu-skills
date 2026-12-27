@@ -133,10 +133,10 @@ def check_payload(payload, require_component_coverage=False):
             not isinstance(file_line, str)
             or not file_line.strip()
             or file_line.strip().lower() == "unknown"
-            or not re.search(r":\d+", file_line)
+            or not re.search(r"[^:\s]+:[1-9]\d*", file_line)
         ):
             errors.append(
-                f"items[{index}].file_line 必须是具体 `file:line`（如 model/norm.py:42）；"
+                f"items[{index}].file_line 必须是具体 `file:line`（如 model/norm.py:42，行号 >= 1）；"
                 "无法定位代码时进 do_not_pursue"
             )
         evidence = item.get("evidence")
@@ -172,6 +172,8 @@ def check_payload(payload, require_component_coverage=False):
             allow_none=gain_basis == "pending_measurement",
         )
         if gain_basis == "pending_measurement":
+            if item.get("expected_gain_pct") is not None:
+                errors.append(f"items[{index}].gain_basis=pending_measurement 时 expected_gain_pct 必须为 null")
             plan = item.get("measurement_plan")
             if not isinstance(plan, str) or not plan.strip():
                 errors.append(f"items[{index}].gain_basis=pending_measurement 时必须写 measurement_plan")
@@ -263,6 +265,8 @@ def check_payload(payload, require_component_coverage=False):
     elif not isinstance(coverage, list):
         errors.append("component_coverage 必须是数组")
     else:
+        if require_component_coverage and not coverage:
+            errors.append("component_coverage 不能为空数组（至少覆盖必扫组件）")
         for ci, entry in enumerate(coverage, 1):
             if not isinstance(entry, dict):
                 errors.append(f"component_coverage[{ci}] 不是对象")

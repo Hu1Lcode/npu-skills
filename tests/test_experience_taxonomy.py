@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -37,8 +38,8 @@ SCOPE_LAYER_MAP = {
 }
 EXPECTED_FILES = {
     "roofline-profiling.json": ("roofline_profiling", "orchestrator", 13),
-    "env-setup.json": ("env_setup", "orchestrator", 13),
-    "optimization/common.json": ("optimization", "common", 9),
+    "env-setup.json": ("env_setup", "orchestrator", 18),
+    "optimization/common.json": ("optimization", "common", 4),
     "optimization/cpu_host.json": ("optimization", "cpu_host", 11),
     "optimization/npu_compute.json": ("optimization", "npu_compute", 16),
     "optimization/comm_parallel.json": ("optimization", "comm_parallel", 9),
@@ -60,7 +61,8 @@ def test_all_experience_entries_follow_scheme_a_layout_and_no_private_paths():
         fpath = STORE / rel
         assert fpath.is_file(), f"missing shard: {rel}"
         raw = fpath.read_text(encoding="utf-8")
-        assert "/mnt/sfs_turbo/wjh/" not in raw, f"private path leaked in {rel}"
+        assert not re.search(r"(?:/mnt/|/home/|/root/|[A-Za-z]:\\Users\\|[A-Za-z]:/Users/)", raw, re.I), f"private path leaked in {rel}"
+        assert "pkill -9" not in raw, f"unsafe blanket pkill leaked in {rel}"
         entries = json.loads(raw)
         assert isinstance(entries, list) and len(entries) == exp_count, f"{rel}: expected {exp_count}, got {len(entries)}"
         for e in entries:
@@ -94,6 +96,7 @@ def test_all_experience_entries_follow_scheme_a_layout_and_no_private_paths():
     assert id_to_file["dev-20261224-vecfma"][0] == "roofline-profiling.json"
     assert id_to_file["code-20260101-000004"][0] == "roofline-profiling.json"
     assert id_to_file["dev-20261125-000001"][0] == "env-setup.json"
+    assert id_to_file["code-20261125-000001"][0] == "env-setup.json"
     assert "opt-20260101-000003" not in seen_ids
 
 
@@ -113,7 +116,7 @@ def test_experience_search_filters_by_role_include_common_phase_and_lossless(tmp
     )
     assert r_comm.returncode == 0
     comm_entries = json.loads((tmp_path / "comm.json").read_text(encoding="utf-8"))
-    assert len(comm_entries) == 18  # 9 comm_parallel + 9 common
+    assert len(comm_entries) == 13  # 9 comm_parallel + 4 common
     assert all(e["category"] == "optimization" and e["expert_scope"] in {"comm_parallel", "common"} for e in comm_entries)
     assert "opt-20261224-lossyguard" in {e["id"] for e in comm_entries}
     assert "dev-20261223-ecd2b6" in {e["id"] for e in comm_entries}

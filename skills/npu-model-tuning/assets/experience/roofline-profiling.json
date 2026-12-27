@@ -273,7 +273,7 @@
     "symptom": "按用户确认的卡 1 采集基线时，check_cards.py --devices 1 返回 NO（HBM 约 55 GB、存在外部进程），直接运行会与别人抢卡导致计时无效。",
     "action": "运行 check_cards.py 不带 --devices 做全卡扫描，选择 idle=YES 且 proc=0 的逻辑卡（本次选卡 10）；把实际 logic_device 和切换原因写入 baseline.json 的 device.logic_device / protocol.device_note，并在 baseline_report.md 证据节注明。",
     "evidence": {
-      "source": "/home/wjh/minimind/perf_reports/20261202/artifacts/check_cards_all.json",
+      "source": "run:minimind-20261202/artifacts/check_cards_all.json",
       "detail": "全卡扫描显示卡 3/10/11/12/13/14 为 idle=YES；卡 1 有 1 个外部进程、HBM 约 55 GB。最终卡 10 上 20-step 基线 0.224229 s/step、抖动 3.41%。"
     },
     "confidence": "verified",
@@ -326,7 +326,7 @@
     "symptom": "train_pretrain.py 只按 epoch 循环，缺少 --max_steps 参数，无法直接满足训练基线要求的 20-step 协议。",
     "action": "从原始 JSONL 取前 batch_size×20 条样本（batch_size=32 → 640 条）生成 pretrain_20step_subset.jsonl，使用 --epochs 1 --data_path subset 运行；不修改 batch、优化器、并行策略与精度配置，并在 baseline.json protocol.subset_note 记录该限制方式。",
     "evidence": {
-      "source": "/home/wjh/minimind/perf_reports/20261202/baseline.json",
+      "source": "run:minimind-20261202/baseline.json",
       "detail": "640 条子集 + batch_size=32 + epochs=1 产生 20 step；后 10 步平均 0.224229 s/step，抖动 3.41%，验证子集方式可复现 20-step 协议。"
     },
     "confidence": "verified",
@@ -378,7 +378,7 @@
     "symptom": "梯度累积配置（accumulation_steps=8）下，optimizer.step 与 zero_grad 不是每步执行；直接使用 StageTimer.summary() 的 mean_s 会把单次执行耗时当成每步耗时，导致阶段占比和总和失真。",
     "action": "计时时仍记录每次实际执行（count=2，例如测量窗口 step 16/20），但写 baseline.json 时一级阶段 mean_ms 按 total_s / measured_steps 换算为每步贡献，并在 note 中说明 count 与摊薄口径；forward 子阶段的 share_pct 以 forward 平均值重算。",
     "evidence": {
-      "source": "/home/wjh/minimind/perf_reports/20261202/artifacts/stages.instrumented.json",
+      "source": "run:minimind-20261202/artifacts/stages.instrumented.json",
       "detail": "optimizer count=2、单次均值 9.276 ms、total 18.553 ms；按 10 个测量 step 摊薄后每步贡献 1.855 ms，阶段总和 225.306 ms/step 与无打点基线 224.229 ms/step 仅差 0.48%。"
     },
     "confidence": "verified",

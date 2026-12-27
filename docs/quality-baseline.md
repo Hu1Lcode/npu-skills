@@ -9,7 +9,7 @@
 - **P5a 4-Expert 无损并行筛选**：`plan_experts.py` + `manage_worktree_lease.py` 动态 `+Add/-Prune` 四个无损专家（Layer 1–4），默认拦截量化/DiT Cache/稀疏剪枝至 `deferred_lossy_items[]`；
 - **P4 独立裁判与单测/E2E 防误收**：`review_experiment_reports.py` 输出 `accept`（含 `partial_accept`）/ `promote_to_full`（`tier=screen` 强制补跑 `tier=full`）/ `retry` / `rollback` / `replan`（含 `compound_replan`）/ `inconclusive`（`drop_no_e2e_gain` 默认回滚且不写死为全局 `anti_pattern`）；
 - **P5b 串行叠加状态机与两级专家冲突分诊**：`manage_stack_p5b.py` 维护 `artifacts/p5b_stack.json`（跨层 Layer 0→4、同层按 P5a 实测 `standalone_gain_pct` 降序、禁 `tier=screen`、零收益仅限合规 `enabler`），冲突先 Tier 1 同专家再 Tier 2 跨专家共享资源，`swap`/`adapt` 须实测通过 `resolve` 硬门禁，高价值冲突对（均 `>=5%`）喂给下轮 `compound_replan`；
-- **Scheme A 经验库（3 领域 × 7 分片，78 条）**：`roofline-profiling.json`(13)、`env-setup.json`(13)、`optimization/{common,cpu_host,npu_compute,comm_parallel,memory_graph}.json`(52)；`route_task.py --stage P0/P3/P4` 分阶段隔离召回，R5 写本地 Skill 经验库并经 `experience.py promote` 回合 Git 仓；
+- **Scheme A 经验库（3 领域 × 7 分片，78 条）**：`roofline-profiling.json`(13)、`env-setup.json`(18)、`optimization/{common,cpu_host,npu_compute,comm_parallel,memory_graph}.json`(47)；`route_task.py --stage P0/P3/P4` 分阶段隔离召回，R5 写本地 Skill 经验库并经 `experience.py promote` 回合 Git 仓；
 - **P7/P7.5/P8 收口**：分级精度门禁（`lossless`/`op_approx`/`algorithmic`）、训练不变量与多 Shape 泛化检查、`mechanism_verified` 须附 `enabler`/E2E 净收益证据、`finalize_deliverables.py --prune` 导出离线 `final_report.html` 并按白名单保留交付物。
 
 ## 工具版本与 SkillEvaluator 历史快照（2026-12-03）

@@ -95,6 +95,8 @@ def check_payload(payload):
         errors.append("bounds.T_emp.value_ms 必须是正数（缺失时 P3 应阻断）")
     if t_emp.get("method") not in ("computing_plus_communication", "kernel_total"):
         errors.append(f"bounds.T_emp.method 非法: {t_emp.get('method')!r}")
+    elif mode == "training" and t_emp.get("method") == "kernel_total":
+        errors.append("训练模式禁止 bounds.T_emp.method='kernel_total'（必须由 step_trace_time.csv 按单 step 计算）")
     if t_emp.get("confidence") not in CONFIDENCES:
         errors.append(f"bounds.T_emp.confidence 非法: {t_emp.get('confidence')!r}")
 
@@ -118,14 +120,19 @@ def check_payload(payload):
         for key in ("hardware", "stage_bounds", "roofline_diagnosis"):
             if key not in payload:
                 errors.append(f"schema_version=2.0 缺少字段: {key}")
+        if "stage_bounds" in payload and not isinstance(payload.get("stage_bounds"), list):
+            errors.append("schema_version=2.0 stage_bounds 必须是数组")
         t_ach = bounds.get("T_hw_achievable")
         if not isinstance(t_ach, dict):
             errors.append("schema_version=2.0 缺少 bounds.T_hw_achievable")
-        elif number(t_hw.get("value_ms")) and number(t_ach.get("value_ms")):
-            if t_ach["value_ms"] + 1e-6 < t_hw["value_ms"]:
-                errors.append(
-                    f"bounds.T_hw_achievable ({t_ach['value_ms']}) 不得小于 bounds.T_hw ({t_hw['value_ms']})"
-                )
+        else:
+            if status != "undetermined" and (not number(t_ach.get("value_ms")) or t_ach["value_ms"] <= 0):
+                errors.append("schema_version=2.0 当 T_hw 已确定时 bounds.T_hw_achievable.value_ms 必须是正数")
+            if number(t_hw.get("value_ms")) and number(t_ach.get("value_ms")):
+                if t_ach["value_ms"] + 1e-6 < t_hw["value_ms"]:
+                    errors.append(
+                        f"bounds.T_hw_achievable ({t_ach['value_ms']}) 不得小于 bounds.T_hw ({t_hw['value_ms']})"
+                    )
         hw = payload.get("hardware")
         if isinstance(hw, dict):
             cal = hw.get("calibration")

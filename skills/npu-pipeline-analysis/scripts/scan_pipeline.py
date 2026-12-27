@@ -116,11 +116,18 @@ def resolve_repo_path(repo, value):
     return None
 
 
+LAUNCHER_RE = re.compile(
+    r"(?:python\d*(?:\.\d+)?|\$\{?PYTHON\}?|torchrun|deepspeed|accelerate|vllm|mpirun|msrun)",
+    re.IGNORECASE,
+)
+
+
 def parse_python_invocation(tokens):
-    """从命令 token 中找 python/torchrun 及其入口。"""
+    """从命令 token 中找 python / torchrun / deepspeed / accelerate / vllm / mpirun / msrun 及其入口。"""
     for index, token in enumerate(tokens):
         base = os.path.basename(token)
-        if base in ("python", "python3") or base.startswith("python3."):
+        low = base.lower()
+        if base in ("python", "python3", "$PYTHON", "${PYTHON}") or base.startswith("python3."):
             cursor = index + 1
             while cursor < len(tokens):
                 value = tokens[cursor]
@@ -135,7 +142,7 @@ def parse_python_invocation(tokens):
                     continue
                 return {"kind": "script", "script": value,
                         "args": tokens[cursor + 1:], "runner": base}
-        if base == "torchrun":
+        if low in ("torchrun", "msrun"):
             cursor = index + 1
             while cursor < len(tokens):
                 value = tokens[cursor]
@@ -145,27 +152,72 @@ def parse_python_invocation(tokens):
                 if value.startswith("-"):
                     cursor += 1
                     continue
-                return {"kind": "torchrun", "script": value,
-                        "args": tokens[cursor + 1:], "runner": "torchrun"}
+                return {"kind": low, "script": value,
+                        "args": tokens[cursor + 1:], "runner": low}
+        if low == "deepspeed":
+            cursor = index + 1
+            while cursor < len(tokens):
+                value = tokens[cursor]
+                if value.startswith("-"):
+                    cursor += 2 if ("=" not in value and cursor + 1 < len(tokens) and not tokens[cursor + 1].startswith("-")) else 1
+                    continue
+                return {"kind": "deepspeed", "script": value,
+                        "args": tokens[cursor + 1:], "runner": "deepspeed"}
+        if low == "accelerate" and index + 1 < len(tokens) and tokens[index + 1] == "launch":
+            cursor = index + 2
+            while cursor < len(tokens):
+                value = tokens[cursor]
+                if value.startswith("-"):
+                    cursor += 2 if ("=" not in value and cursor + 1 < len(tokens) and not tokens[cursor + 1].startswith("-")) else 1
+                    continue
+                return {"kind": "accelerate", "script": value,
+                        "args": tokens[cursor + 1:], "runner": "accelerate"}
+        if low == "vllm":
+            sub = tokens[index + 1] if index + 1 < len(tokens) else ""
+            return {"kind": "vllm", "module": f"vllm.{sub}" if sub else "vllm",
+                    "script": None, "args": tokens[index + 2:], "runner": "vllm"}
+        if low == "mpirun":
+            # 跳过 mpirun 参数并递归解析内层 python/torchrun 命令
+            inner = parse_python_invocation(tokens[index + 1:])
+            if inner:
+                inner["launcher"] = "mpirun"
+                return inner
     return None
+
+
+def _iter_shell_logical_lines(text):
+    """合并反斜杠续行同时保留每条逻辑命令在原文件中的真实起始行号。"""
+    lines = text.splitlines()
+    buf = []
+    start_line = 1
+    for lineno, raw in enumerate(lines, 1):
+        if not buf:
+            start_line = lineno
+        stripped_r = raw.rstrip()
+        if stripped_r.endswith("\\") and not stripped_r.endswith("\\\\"):
+            buf.append(stripped_r[:-1])
+        else:
+            buf.append(raw)
+            yield start_line, " ".join(part.strip() for part in buf if part.strip())
+            buf = []
+    if buf:
+        yield start_line, " ".join(part.strip() for part in buf if part.strip())
 
 
 def parse_shell_entry(path, repo):
     text = read_text(path)
-    text = text.replace("\\\n", " ")
     env = {}
-    commands = []
     parsed_invocations = []
     unresolved = []
-    for line_number, raw in enumerate(text.splitlines(), 1):
-        line = raw.strip()
+    for line_number, line in _iter_shell_logical_lines(text):
+        line = line.strip()
         if not line or line.startswith("#"):
             continue
         match = re.match(r"^(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)=(.*?)\s*;?\s*$", line)
-        if match and not line.startswith(("python", "torchrun")):
+        if match and not LAUNCHER_RE.match(line):
             value = match.group(2).strip().strip("'\"")
             env[match.group(1)] = value
-        if "python" not in line and "torchrun" not in line:
+        if not LAUNCHER_RE.search(line):
             continue
         try:
             tokens = shlex.split(line, comments=True)
@@ -184,7 +236,7 @@ def parse_shell_entry(path, repo):
         else:
             unresolved.append({
                 "kind": "unrecognized_command", "file": rel(path, repo), "line": line_number,
-                "reason": "未识别出 python/torchrun 入口", "suggested_fallback": "人工确认启动命令",
+                "reason": "未识别出 python/torchrun 启动入口", "suggested_fallback": "人工确认启动命令",
             })
     first = parsed_invocations[0] if parsed_invocations else None
     return {
@@ -385,8 +437,8 @@ def collect_python_files(repo, max_files):
 
 def mode_signals(repo, entry_info, max_files=5000):
     evidence = []
-    training_score = 0
-    inference_score = 0
+    training_score = 0.0
+    inference_score = 0.0
     command_text = " ".join(str(item) for item in entry_info.get("commands", []))
     entry_name = (
         entry_info.get("python_entry")
@@ -394,34 +446,86 @@ def mode_signals(repo, entry_info, max_files=5000):
         or entry_info.get("script")
         or ""
     )
-    if "torchrun" in command_text:
+    if any(tok in command_text for tok in ("torchrun", "deepspeed", "msrun")):
         training_score += 6
-        evidence.append("启动命令包含 torchrun")
+        evidence.append("启动命令包含分布式训练启动器")
+    if "vllm" in command_text:
+        inference_score += 6
+        evidence.append("启动命令包含 vllm 推理服务/引擎")
     lowered_entry = entry_name.lower()
     if any(token in lowered_entry for token in ("train", "finetune", "pretrain")):
-        training_score += 4
+        training_score += 6
         evidence.append(f"入口文件名提示训练: {entry_name}")
-    if any(token in lowered_entry for token in ("infer", "generate", "predict", "sample")):
-        inference_score += 4
+    if any(token in lowered_entry for token in ("infer", "generate", "predict", "sample", "serve")):
+        inference_score += 6
         evidence.append(f"入口文件名提示推理: {entry_name}")
     combined = " ".join(str(item) for item in entry_info.get("args", []))
     if "num_inference_steps" in combined or "--steps" in combined:
-        inference_score += 2
+        inference_score += 3
         evidence.append("启动参数包含推理步数信号")
-    for path in collect_python_files(repo, max_files)[0]:
+
+    entry_file = resolve_repo_path(repo, entry_info.get("python_entry"))
+    entry_abs = os.path.abspath(entry_file) if entry_file and os.path.isfile(entry_file) else None
+    entry_imports = set()
+    if entry_abs:
+        try:
+            tree = ast.parse(read_text(entry_abs), filename=entry_abs)
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Import):
+                    for a in node.names:
+                        entry_imports.update(a.name.split("."))
+                elif isinstance(node, ast.ImportFrom) and node.module:
+                    entry_imports.update(node.module.split("."))
+        except SyntaxError:
+            pass
+
+    all_py = collect_python_files(repo, max_files)[0]
+    # 优先扫描入口文件及其直接导入模块（权重 3x/1.5x），其余无关文件权重降为 0.5x 且限幅
+    ordered_files = []
+    if entry_abs and entry_abs in all_py:
+        ordered_files.append((entry_abs, 3.0))
+    for path in all_py:
+        if path == entry_abs:
+            continue
+        stem = os.path.splitext(os.path.basename(path))[0]
+        weight_mul = 1.5 if stem in entry_imports else 0.5
+        ordered_files.append((path, weight_mul))
+
+    bg_train = 0.0
+    bg_infer = 0.0
+    for path, weight_mul in ordered_files:
         text = read_text(path)
         for pattern, weight, label in TRAIN_PATTERNS:
             matches = list(pattern.finditer(text))
             if matches:
-                training_score += min(len(matches), 3) * weight
+                delta = min(len(matches), 3) * weight * weight_mul
+                if weight_mul < 1.0:
+                    bg_train += delta
+                else:
+                    training_score += delta
                 if len(evidence) < 6:
                     evidence.append(f"{rel(path, repo)}:{line_of(text, matches[0].start())} {label}")
         for pattern, weight, label in INFERENCE_PATTERNS:
             matches = list(pattern.finditer(text))
             if matches:
-                inference_score += min(len(matches), 3) * weight
+                delta = min(len(matches), 3) * weight * weight_mul
+                if weight_mul < 1.0:
+                    bg_infer += delta
+                else:
+                    inference_score += delta
                 if len(evidence) < 6:
                     evidence.append(f"{rel(path, repo)}:{line_of(text, matches[0].start())} {label}")
+
+    # 背景文件分数有上限，避免大型仓库的无关脚本压过入口脚本信号
+    if entry_abs:
+        training_score += min(bg_train, 6.0)
+        inference_score += min(bg_infer, 6.0)
+    else:
+        training_score += bg_train
+        inference_score += bg_infer
+
+    training_score = round(training_score, 2)
+    inference_score = round(inference_score, 2)
     difference = training_score - inference_score
     if difference >= 2:
         suggestion = "training"

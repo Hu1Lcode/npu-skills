@@ -81,9 +81,10 @@ def _detect_compound_coupling(item, report):
             parts.append(str(imp.get('name') or ''))
             parts.append(str(imp.get('detail') or ''))
     raw_text = ' '.join(parts)
-    # Strip negated healthy assertions (e.g. 'no OOM', '无新增 fallback') to avoid false coupling triggers
+    # Strip negated healthy assertions (e.g. 'no OOM', '无新增 fallback', 'no offload') to avoid false coupling triggers
     text = re.sub(
-        r'(?:no|without|zero|无新增|未出现|未触发|未见|无|非)\s*(?:oom|out of memory|fallback|transdata|cast|contiguous|host.?sync|synchronize|fragmentation|碎片|显存不足|同步|抵消)',
+        r'(?:no|without|zero|无新增|未出现|未触发|未见|无|非)[\s_-]*(?:[a-zA-Z0-9_]+\s+){0,1}'
+        r'(?:oom|out of memory|fallback|transdata|cast|contiguous|host.?sync|synchronize|fragmentation|offload|staging|boundary|hook|碎片|显存不足|同步|抵消|卸载)',
         ' ',
         raw_text,
         flags=re.I,
@@ -114,7 +115,34 @@ def _detect_compound_coupling(item, report):
     }
 
 
-def review_one(item, report, max_retries=2, min_accept_gain_pct=1.0):
+def _recompute_p6_passed(precision, p6_gate):
+    """基于 precision.passed 与 p6_gate.other_impacts 独立重算 P6 安全门，防止篡改 p6_gate.passed=true。"""
+    if not isinstance(p6_gate, dict) or not p6_gate:
+        return False
+    if not isinstance(precision, dict) or precision.get("passed") is not True:
+        return False
+    if p6_gate.get("passed") is not True:
+        return False
+    if p6_gate.get("precision_passed") is False:
+        return False
+    if "other_impacts" in p6_gate:
+        impacts = p6_gate.get("other_impacts")
+        if not isinstance(impacts, list) or not impacts:
+            return False
+        if not all(isinstance(imp, dict) and imp.get("passed") is True for imp in impacts):
+            return False
+    return True
+
+
+def review_one(
+    item,
+    report,
+    max_retries=2,
+    min_accept_gain_pct=1.0,
+    *,
+    is_deferred_lossy=False,
+    is_unassigned=False,
+):
     item_id = item.get("id")
     expected = item.get("expected_gain_pct")
     retry_count = (
@@ -125,7 +153,8 @@ def review_one(item, report, max_retries=2, min_accept_gain_pct=1.0):
         and report.get("retry_count") >= 0
         else 0
     )
-    tier = (report.get("tier") or "full") if isinstance(report, dict) else "full"
+    raw_tier = report.get("tier") if isinstance(report, dict) else None
+    tier = str(raw_tier if raw_tier is not None else "full").strip().lower()
     review = {
         "id": item_id,
         "name": item.get("name"),
@@ -143,6 +172,22 @@ def review_one(item, report, max_retries=2, min_accept_gain_pct=1.0):
         "reason": "",
         "next_action": "",
     }
+    if is_deferred_lossy:
+        if isinstance(report, dict):
+            review["report_status"] = report.get("status")
+            review["verdict"] = "rollback"
+            review["next_action"] = "rollback"
+            review["reason"] = "越权执行了 expert_plan.json 拦截的有损项（lossless_only=true），必须回滚"
+            return review
+        review["verdict"] = "deferred_lossy"
+        review["next_action"] = "deferred_lossy"
+        review["reason"] = "已由 expert_plan.json 默认无损门禁拦截，暂不执行"
+        return review
+    if is_unassigned and not isinstance(report, dict):
+        review["verdict"] = "inconclusive"
+        review["next_action"] = "skipped_pruned"
+        review["reason"] = "所属专家已由 expert_plan.json 裁剪，无需执行"
+        return review
     if not isinstance(report, dict):
         review["reason"] = "未找到该优化点的实验报告，需返回 P5 补实验"
         review["next_action"] = "retry"
@@ -171,7 +216,15 @@ def review_one(item, report, max_retries=2, min_accept_gain_pct=1.0):
         return review
     if status == "failed":
         coupling = _detect_compound_coupling(item, report)
-        if coupling and (retry_count >= max_retries or coupling["trigger"] == "oom_or_allocator_coupling"):
+        if coupling and (
+            retry_count >= max_retries
+            or coupling["trigger"] in (
+                "oom_or_allocator_coupling",
+                "boundary_or_offload_coupling",
+                "side_effect_offset_coupling",
+                "explicit_coupling",
+            )
+        ):
             review["verdict"] = "replan"
             review["compound_replan"] = coupling
             review["next_action"] = "compound_replan"
@@ -191,6 +244,11 @@ def review_one(item, report, max_retries=2, min_accept_gain_pct=1.0):
             review["reason"] = f"实验失败：{report.get('failure_reason') or '未说明原因'}；返回 P5 修正实现或换方案再测"
             review["next_action"] = "retry"
         return review
+    if status != "completed":
+        review["verdict"] = "replan" if retry_count >= max_retries else "retry"
+        review["next_action"] = review["verdict"]
+        review["reason"] = f"实验报告 status={status!r} 非法或未完成，不得放行"
+        return review
 
     performance = report.get("performance") if isinstance(report.get("performance"), dict) else {}
     precision = report.get("precision") if isinstance(report.get("precision"), dict) else {}
@@ -198,7 +256,8 @@ def review_one(item, report, max_retries=2, min_accept_gain_pct=1.0):
     actual = performance.get("gain_pct")
     review["actual_gain_pct"] = actual
     review["precision_passed"] = precision.get("passed") is True
-    review["p6_passed"] = p6_gate.get("passed") is True
+    p6_ok = _recompute_p6_passed(precision, p6_gate)
+    review["p6_passed"] = p6_ok
 
     jitter = performance.get("jitter_pct")
     jitter_threshold = performance.get("jitter_threshold_pct")
@@ -216,9 +275,9 @@ def review_one(item, report, max_retries=2, min_accept_gain_pct=1.0):
             review["next_action"] = "retry"
         return review
     if precision.get("checked") is not True:
-        review["verdict"] = "retry"
+        review["verdict"] = "replan" if retry_count >= max_retries else "retry"
+        review["next_action"] = review["verdict"]
         review["reason"] = "实验未执行精度验证，不能判定通过"
-        review["next_action"] = "retry"
         return review
     if precision.get("passed") is not True:
         review["verdict"] = "rollback"
@@ -226,13 +285,21 @@ def review_one(item, report, max_retries=2, min_accept_gain_pct=1.0):
         review["next_action"] = "rollback"
         return review
     if not p6_gate:
-        review["verdict"] = "retry"
+        review["verdict"] = "replan" if retry_count >= max_retries else "retry"
+        review["next_action"] = review["verdict"]
         review["reason"] = "缺少 P6 安全门结果，不能进入 P4 accept；需补做 P6 检查"
-        review["next_action"] = "retry"
         return review
-    if p6_gate.get("passed") is not True:
+    if not p6_ok:
         coupling = _detect_compound_coupling(item, report)
-        if coupling and (retry_count >= max_retries or coupling["trigger"] == "explicit_coupling"):
+        if coupling and (
+            retry_count >= max_retries
+            or coupling["trigger"] in (
+                "oom_or_allocator_coupling",
+                "boundary_or_offload_coupling",
+                "side_effect_offset_coupling",
+                "explicit_coupling",
+            )
+        ):
             review["verdict"] = "replan"
             review["compound_replan"] = coupling
             review["next_action"] = "compound_replan"
@@ -240,31 +307,45 @@ def review_one(item, report, max_retries=2, min_accept_gain_pct=1.0):
                 f"高潜项 P6 非精度项触发耦合（{coupling['trigger']}），"
                 f"晋升至下一轮配对组合实验：{coupling['suggested_pairing']}"
             )
+        elif retry_count >= max_retries:
+            review["verdict"] = "rollback"
+            review["next_action"] = "rollback"
+            review["reason"] = f"P6 安全红线未通过且已达重试上限 ({retry_count}/{max_retries})，回滚该改动"
         else:
             review["verdict"] = "retry"
-            review["reason"] = "P6 安全红线未通过（非精度项），修复影响后重测；无法修复则回滚"
+            review["reason"] = "P6 安全红线未通过（非精度项或 other_impacts 未全过），修复影响后重测；无法修复则回滚"
             review["next_action"] = "retry"
         return review
     if not number(actual):
-        review["verdict"] = "retry"
+        review["verdict"] = "replan" if retry_count >= max_retries else "retry"
+        review["next_action"] = review["verdict"]
         review["reason"] = "报告缺少有效实际收益数值，需补测"
-        review["next_action"] = "retry"
+        return review
+    if tier not in ("full", "screen"):
+        review["verdict"] = "replan" if retry_count >= max_retries else "retry"
+        review["next_action"] = review["verdict"]
+        review["reason"] = f"实验报告 tier={tier!r} 非法（仅允许 full/screen），不得放行"
         return review
     # P5a enabler pass-through: verified prerequisite item with positive compound E2E evidence
     if report.get("retention_role") == "enabler":
         raw_enables = report.get("enables_item_ids")
         enables_ids = (
-            [x.strip() for x in raw_enables if isinstance(x, str) and x.strip()]
+            [x.strip() for x in raw_enables if isinstance(x, str) and x.strip() and x.strip() != item_id]
             if isinstance(raw_enables, list)
             else []
         )
         comp_gain = report.get("compound_e2e_gain_pct")
-        if not enables_ids or not (number(comp_gain) and float(comp_gain) > 0):
-            review["verdict"] = "retry"
-            review["next_action"] = "retry"
+        if actual < -5.0:
+            review["verdict"] = "rollback"
+            review["next_action"] = "rollback"
+            review["reason"] = f"Enabler 单点退化过大 ({actual}% < -5.0%)，必须回滚或重新设计"
+            return review
+        if not enables_ids or not (number(comp_gain) and float(comp_gain) >= min_accept_gain_pct):
+            review["verdict"] = "replan" if retry_count >= max_retries else "retry"
+            review["next_action"] = review["verdict"]
             review["reason"] = (
-                "标注了 retention_role='enabler' 但缺少非空 enables_item_ids "
-                "或正向 compound_e2e_gain_pct 配对实测证据，补测后再复核"
+                f"标注了 retention_role='enabler' 但缺少有效非自指 enables_item_ids "
+                f"或 compound_e2e_gain_pct >= {min_accept_gain_pct}% 配对实测证据"
             )
             return review
         if tier == "screen":
@@ -371,7 +452,19 @@ def review_one(item, report, max_retries=2, min_accept_gain_pct=1.0):
             review["reason"] = f"实际收益 {actual}% 低于预期下限 {lower}%，但为正收益，可调整方案再测"
             review["next_action"] = "retry"
     else:
-        _apply_screen_gate(f"待测量项实测收益 {actual}% 为正、显著，且精度与 P6 安全门通过")
+        if actual >= min_accept_gain_pct:
+            _apply_screen_gate(f"待测量项实测收益 {actual}% >= {min_accept_gain_pct}%、显著，且精度与 P6 安全门通过")
+        elif retry_count >= max_retries:
+            review["verdict"] = "inconclusive"
+            review["next_action"] = "drop_no_e2e_gain"
+            review["reason"] = (
+                f"待测量项实测收益 {actual}% 低于最小采纳阈值 {min_accept_gain_pct}% 且已达重试上限 ({retry_count}/{max_retries})，"
+                "端到端无显著收益，默认回滚（不写死为全局反模式）"
+            )
+        else:
+            review["verdict"] = "retry"
+            review["next_action"] = "retry"
+            review["reason"] = f"待测量项实测收益 {actual}% 低于最小采纳阈值 {min_accept_gain_pct}%，请优化方案或补测"
     return review
 
 
@@ -394,35 +487,38 @@ def write_markdown(path, payload):
         "",
         "## 2. 逐项复核结论",
         "",
-        "| 优化点 | 实验状态 | P6 安全门 | 预期收益 | 实际收益 | 精度 | 复核结论 | 理由 |",
-        "|---|---|---|---:|---:|---|---|---|",
+        "| 优化点 | 档位 (`tier`) | 实验状态 | P6 安全门 | 预期收益 | 实际收益 | 精度 | 复核结论 | 下一步 (`next_action`) / 理由 |",
+        "|---|---|---|---|---|---:|---:|---|---|",
     ]
     for item in reviews:
         precision = "pass" if item["precision_passed"] else "fail/未验证"
         p6 = "pass" if item["p6_passed"] else "fail/未验证"
+        tier_str = item.get("tier") or "—"
+        action_reason = f"`{item.get('next_action') or '-'}`：{item['reason']}"
         lines.append(
-            "| `{id}` | {status} | {p6} | {expected} | {actual} | {precision} | {verdict} | {reason} |".format(
+            "| `{id}` | {tier} | {status} | {p6} | {expected} | {actual} | {precision} | {verdict} | {reason} |".format(
                 id=item["id"],
+                tier=tier_str,
                 status=item["report_status"] or "missing",
                 p6=p6,
                 expected=fmt_expected(item["expected_gain_pct"]),
                 actual=fmt_gain(item["actual_gain_pct"]),
                 precision=precision,
                 verdict=item["verdict"],
-                reason=item["reason"].replace("|", "\\|"),
+                reason=action_reason.replace("|", "\\|"),
             )
         )
     lines += [
         "",
         "## 3. 汇总",
         "",
-        f"- `accept`：{summary['accept']} 项",
+        f"- `accept`：{summary['accept']} 项（其中 `partial_accept`：{summary.get('partial_accept', 0)} 项，`enabler_accept`：{summary.get('enabler_accept', 0)} 项）",
         f"- `promote_to_full`：{summary.get('promote_to_full', 0)} 项",
         f"- `retry`：{summary['retry']} 项",
         f"- `rollback`：{summary['rollback']} 项",
-        f"- `replan`：{summary['replan']} 项",
+        f"- `replan`：{summary['replan']} 项（其中 `compound_replan`：{summary.get('compound_replan', 0)} 项）",
         f"- `inconclusive`：{summary.get('inconclusive', 0)} 项（其中 `drop_no_e2e_gain`：{summary.get('drop_no_e2e_gain', 0)} 项）",
-        f"- 其中部分收益采纳（`partial_accept`）：{summary.get('partial_accept', 0)} 项",
+        f"- `deferred_lossy`：{summary.get('deferred_lossy', 0)} 项",
         f"- P6 安全门未通过：{summary['p6_failed']} 项",
         f"- 未产出报告 / 报告状态非 completed：{summary['non_completed']} 项",
         "",
@@ -491,12 +587,34 @@ def main():
         if isinstance(report, dict) and isinstance(report.get("id"), str)
     }
 
+    deferred_lossy_ids = set()
+    unassigned_ids = set()
+    lossless_only = True
+    plan_path = os.path.join(args.out_dir, "artifacts", "expert_plan.json")
+    if os.path.exists(plan_path):
+        try:
+            plan_obj = load_json(plan_path)
+            if isinstance(plan_obj, dict):
+                lossless_only = bool(plan_obj.get("lossless_only", True))
+                deferred_lossy_ids = {
+                    it.get("id") for it in (plan_obj.get("deferred_lossy_items") or [])
+                    if isinstance(it, dict) and isinstance(it.get("id"), str)
+                }
+                unassigned_ids = {
+                    it.get("id") for it in (plan_obj.get("unassigned_items") or [])
+                    if isinstance(it, dict) and isinstance(it.get("id"), str)
+                }
+        except (OSError, json.JSONDecodeError):
+            pass
+
     reviews = [
         review_one(
             item,
             report_by_id.get(item.get("id")),
             max_retries=args.max_retries,
             min_accept_gain_pct=args.min_accept_gain_pct,
+            is_deferred_lossy=lossless_only and (item.get("id") in deferred_lossy_ids),
+            is_unassigned=(item.get("id") in unassigned_ids),
         )
         for item in items if isinstance(item, dict)
     ]
@@ -515,11 +633,13 @@ def main():
         "compound_replan": len(compound_candidates),
         "inconclusive": sum(1 for item in reviews if item["verdict"] == "inconclusive"),
         "drop_no_e2e_gain": sum(1 for item in reviews if item.get("next_action") == "drop_no_e2e_gain"),
+        "deferred_lossy": sum(1 for item in reviews if item["verdict"] == "deferred_lossy"),
         "p6_failed": sum(1 for item in reviews if item["report_status"] == "completed" and item["p6_passed"] is not True),
-        "non_completed": sum(1 for item in reviews if item["report_status"] != "completed"),
+        "non_completed": sum(1 for item in reviews if item["report_status"] != "completed" and item["verdict"] != "deferred_lossy"),
     }
     payload = {
         "schema_version": "1.0",
+        "round": analysis.get("round", 1) if isinstance(analysis, dict) else 1,
         "mode": analysis.get("mode"),
         "optimization_analysis_ref": "artifacts/optimization_analysis.json",
         "experiment_reports_ref": "artifacts/experiment_reports.json",

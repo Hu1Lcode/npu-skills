@@ -86,17 +86,18 @@ python <skills_root>/npu-model-tuning/scripts/check_task_inputs.py \
    `python <skills_root>/npu-model-tuning/scripts/route_task.py --task optimization_analysis --stage P4 --out-dir <out_dir> --world-size <N> --query "<模型/阶段/SLO/优化点>"`（仅召回 `optimization` 域的 `common` + 4 专家配额 + `anti_pattern`，并由 `plan_p4_scouts.py` 内联 `effective_experience_cards` 注入 `scout_plan.json`）。无命中写 `[]` 并标记 `no_match`，不得跳过。经验只作候选假设，必须与当前 profiling/阶段证据交叉验证。
 1. **校验上游产物**：读取 `<out_dir>/baseline.json`、`<out_dir>/prof/baseline/`、`<out_dir>/pipeline_breakdown.md` 与 `<out_dir>/profiling_analysis.md`。若 `baseline.valid != true`，停止并回到 P2 重测；若 `prof/baseline/` 缺失，停止并说明不能在 P4 重新采集替代 P2 快照（P4 默认只分析 P2 快照，补充采集必须经用户确认并记录原因）。
 2. **SLO 可行性分析（`analysis_scope` 包含 `slo` 时）**：
-   - 运行 `python scripts/compute_slo_bounds.py --baseline <out_dir>/baseline.json --profile-dir <out_dir>/prof/baseline --model-info <out_dir>/artifacts/model_info.json --hardware-spec <out_dir>/artifacts/hardware_spec.json --metric <metric> --target "<= <值>" --unit <ms|s> --out <out_dir>/artifacts/slo_feasibility.json`；
+   - 先运行 `python scripts/calibrate_hardware.py --chip auto --dtype bf16 --device <id> --out <out_dir>/artifacts/hardware_calibration.json`（或 `--measured-json <json>`）完成硬件微基准标定与规格异常检测（退出码 `3` 表示 `hardware_anomaly=true`，阻断 P5 优先排查频率/算力异常）；
+   - 运行 `python scripts/compute_slo_bounds.py --baseline <out_dir>/baseline.json --profile-dir <out_dir>/prof/baseline --model-info <out_dir>/artifacts/model_info.json --hardware-spec <out_dir>/artifacts/hardware_spec.json --calibration <out_dir>/artifacts/hardware_calibration.json --metric <metric> --target "<= <值>" --unit <ms|s> --out <out_dir>/artifacts/slo_feasibility.json`；
    - `T_emp` 缺失时脚本非零退出，P3 阻断，必须补齐 `step_trace_time.csv`（推理可回退 `kernel_details.csv`）；
    - 若 JSON 中出现 `bounds.T_emp.raw_value_ms` / `profiler_overhead_pct`，说明 profile 总耗时高于 baseline，已按 `baseline/profile_total` 归一；报告中必须同时写原始值、开销百分比与归一值，`speedup_ceiling` 以归一值为准；
    - `T_hw` 缺失时仍写 JSON，`status=undetermined`，并在报告中说明缺少的理论计算量/访存量或硬件峰值；
-   - 按 `assets/slo-feasibility-template.md` 写 `<out_dir>/slo_feasibility.md`，数字必须与 JSON 一致。
+   - 按 `assets/slo-feasibility-template.md` 写 `<out_dir>/slo_feasibility.md`（数字必须与 JSON 一致），并运行 `python scripts/check_slo_feasibility.py --out-dir <out_dir>` 校验 JSON 与 Markdown 一致性。
 3. **优化点分析（`analysis_scope` 包含 `optimization_points` 时）**：
    - **4-Expert 并发只读侦察 & 组件覆盖矩阵**：先运行 `python scripts/plan_p4_scouts.py plan --out-dir <out_dir> --world-size <N>` 生成 `artifacts/p4_scouts/scout_plan.{json,md}`，并行派发 4 个只读侦察专家（`cpu_host` / `npu_compute` / `comm_parallel` / `memory_graph`），逐一覆盖占比 `>=5%` 的全部组件（DiT/TextEncoder/VideoVAE/AudioVAE/Host）并输出 `artifacts/p4_scouts/scout_<role>.json`；再运行 `python scripts/plan_p4_scouts.py merge --out-dir <out_dir> --write-md` 校验覆盖矩阵（无候选须提供 `verified_clean` + `file:line` 证据）并合并成 `optimization_analysis.json`；
    - **Profiling 热点与算子族审查**：以 `profiling_analysis.md` 与 `profile_summary.py` 输出的 `op_families`（`layout_format`/`dtype_cast`/`host_sync`/`aicpu`）长尾聚合为证据，按 `baseline.json` 的 `stage_breakdown` 交叉验证；Round 2/3（最多 3 轮）自动消费 `prof/round_<k>/` 迁移新热点与 `compound_replan_candidates`；
    - **双轨立项阈值**：量化项满足 **全局上限 `>= max(2.0%, noise_floor_pct)`** **或** **占比 `>=5%` 组件内阶段收益 `>=10%`** 即可立项；代码-only 项标 `gain_basis=pending_measurement`、`expected_gain_pct=null`、必填 `measurement_plan` 且 `confidence>=medium`；无法定位 `file:line` 或低于双轨门槛的放入 `do_not_pursue[]`；
    - 每个优化点记录 `confidence`、`intrusion`、`effort`、`risk`、`dependencies`、`rollback` 与精度影响/验证方式；环境变量、融合算子、注意力后端等类别仍沿用原分类；
-   - 按 `assets/optimization-analysis-template.md` 写 `<out_dir>/optimization_analysis.md`，逐项分别展开“代码证据”与“Profiling 证据”；排序按收益上限与可行性，不按主观偏好。
+   - 按 `assets/optimization-analysis-template.md` 写 `<out_dir>/optimization_analysis.md`，逐项分别展开“代码证据”与“Profiling 证据”；排序按收益上限与可行性（`priority_rank=1` 为最高优先级），不按主观偏好；完成后运行 `python scripts/check_optimization_analysis.py --out-dir <out_dir> --require-component-coverage` 校验格式与组件覆盖矩阵。
 4. **SLO 决策门禁（P3 → P5 接口）**：
    - `feasible`：可直接进入 P5；
    - `best_effort`：无 SLO 压榨模式，不设目标门槛，直接放行进入 P4/P5（仍保留 `hardware_anomaly=true` 硬件异常阻断），多轮循环按 `T_hw_achievable < 10%` / 停滞 / 3 轮上限自然收敛；

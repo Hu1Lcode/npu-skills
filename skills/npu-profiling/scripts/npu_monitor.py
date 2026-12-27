@@ -123,6 +123,7 @@ def main():
     writer = None
     handle = None
     if args.output and not args.list:
+        os.makedirs(os.path.dirname(os.path.abspath(args.output)), exist_ok=True)
         handle = open(args.output, "w", encoding="utf-8")
         writer = handle
         writer.write("timestamp,index,memory_used_mib,memory_total_mib,utilization_pct,power_w,temperature_c\n")

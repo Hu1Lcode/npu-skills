@@ -57,51 +57,57 @@ EXPERT_SPECS: dict[str, dict[str, Any]] = {
 }
 
 EXPERT_ORDER = ("cpu_host", "npu_compute", "comm_parallel", "memory_graph")
+_DEFAULT_EXPERT_RULES_PATH = os.path.join(
+    os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
+    "npu-model-tuning",
+    "assets",
+    "expert_rules.json",
+)
 
-LOSSY_CATEGORIES = {
-    "quantization",
-    "quant",
-    "w8a8",
-    "fp8",
-    "int8",
-    "dit_cache",
-    "teacache",
-    "taylorseer",
-    "pab",
-    "rainfusion",
-    "sparse_lossy",
-    "pruning",
-    "token_merge",
+_FALLBACK_LOSSY_CATEGORIES = {
+    "quantization", "quant", "w8a8", "w8a16", "w4a8", "w4a16", "fp8", "mxfp8", "fp4", "mxfp4",
+    "int8", "int4", "dit_cache", "teacache", "taylorseer", "pab", "rainfusion",
+    "deepcache", "fastercache", "sparse_lossy", "sparse_attention", "pruning", "token_merge",
+    "distillation", "lossy",
 }
-
-LOSSY_PATTERNS = [
-    ("quantization", re.compile(r"\bquantiz(?:e|ed|ation)\b", re.I)),
-    ("quant", re.compile(r"\bquant\b", re.I)),
-    ("w8a8", re.compile(r"\bw8a8\b", re.I)),
-    ("w4a8", re.compile(r"\bw4a8\b", re.I)),
-    ("fp8", re.compile(r"\bfp8\b", re.I)),
-    ("int8", re.compile(r"\bint8\b", re.I)),
-    ("int4", re.compile(r"\bint4\b", re.I)),
-    ("dit_cache", re.compile(r"\bdit[_\s-]?cache\b", re.I)),
-    ("teacache", re.compile(r"\btea[_\s-]?cache\b", re.I)),
-    ("taylorseer", re.compile(r"\btaylor[_\s-]?seer\b", re.I)),
-    ("pab", re.compile(r"\bpab\b", re.I)),
-    ("rainfusion", re.compile(r"\brainfusion\b", re.I)),
-    ("attention_cache", re.compile(r"\battention[_\s-]?cache\b", re.I)),
-    ("sparse_lossy", re.compile(r"\bsparse[_\s-]?lossy\b|\blossy[_\s-]?sparse\b", re.I)),
-    ("pruning", re.compile(r"\bprun(?:e|ed|ing)\b", re.I)),
-    ("token_merge", re.compile(r"\btoken[_\s-]?merg(?:e|ing)\b", re.I)),
-    ("量化", re.compile(r"量化")),
-    ("剪枝", re.compile(r"剪枝")),
+_FALLBACK_LOSSY_PATTERNS = [
+    ("quantization", r"(?<![A-Za-z0-9])quantiz(?:e|ed|ation)(?![A-Za-z0-9])"),
+    ("quant", r"(?<![A-Za-z0-9])quant(?![A-Za-z0-9])"),
+    ("w8a8", r"(?<![A-Za-z0-9])w8a8(?![A-Za-z0-9])"),
+    ("fp8", r"(?<![A-Za-z0-9])(?:mx)?fp8(?![A-Za-z0-9])"),
+    ("int8", r"(?<![A-Za-z0-9])int8(?![A-Za-z0-9])"),
+    ("teacache", r"(?<![A-Za-z0-9])tea[_\s-]?cache(?![A-Za-z0-9])"),
+    ("rainfusion", r"(?<![A-Za-z0-9])rainfusion(?![A-Za-z0-9])"),
 ]
+
+
+def _load_shared_lossy_rules() -> tuple[set[str], list[tuple[str, re.Pattern[str]]]]:
+    if os.path.isfile(_DEFAULT_EXPERT_RULES_PATH):
+        try:
+            with open(_DEFAULT_EXPERT_RULES_PATH, "r", encoding="utf-8") as h:
+                cfg = json.load(h)
+            cats = {str(x).strip().lower() for x in (cfg.get("lossy_categories") or []) if str(x).strip()}
+            pats = [
+                (str(p["label"]), re.compile(str(p["pattern"]), re.I))
+                for p in (cfg.get("lossy_patterns") or [])
+                if isinstance(p, dict) and p.get("label") and p.get("pattern")
+            ]
+            if cats and pats:
+                return cats, pats
+        except (OSError, json.JSONDecodeError, re.error):
+            pass
+    return set(_FALLBACK_LOSSY_CATEGORIES), [(lbl, re.compile(pat, re.I)) for lbl, pat in _FALLBACK_LOSSY_PATTERNS]
+
+
+LOSSY_CATEGORIES, LOSSY_PATTERNS = _load_shared_lossy_rules()
 
 LOSSY_REASON = "当前策略仅执行无损/近无损精度优化，暂不启用量化/Cache 等有损方案"
 
 COMM_PATTERNS = re.compile(
-    r"\bhccl\b|\bhccs\b|\broce\b|\ball[_\s-]?reduce\b|\ball[_\s-]?gather\b|"
-    r"\breduce[_\s-]?scatter\b|\ball[_\s-]?to[_\s-]?all\b|\ball2all\b|"
-    r"\bulysses\b|\bring[_\s-]?attn\b|\bsequence[_\s-]?parallel\b|\bfsdp\b|"
-    r"\bcomm[_\s-]?overlap\b|\bcommunication\b|\b(?:tp|sp|cp|dp)\b|通信|重叠|序列并行",
+    r"(?<![A-Za-z0-9])(?:hccl(?:_\w+)?|hccs|roce|all[_\s-]?reduce|all[_\s-]?gather|"
+    r"reduce[_\s-]?scatter|all[_\s-]?to[_\s-]?all|all2all|"
+    r"ulysses|ring[_\s-]?attn|sequence[_\s-]?parallel|fsdp|"
+    r"comm[_\s-]?overlap|communication|tp|sp|cp|dp)(?![A-Za-z0-9])|通信|通算重叠|序列并行",
     re.I,
 )
 
@@ -148,6 +154,18 @@ def _parse_devices(raw: str) -> list[int]:
         s = token.strip()
         if not s:
             continue
+        if "-" in s:
+            left_s, right_s = s.split("-", 1)
+            try:
+                lo, hi = int(left_s.strip()), int(right_s.strip())
+            except ValueError as exc:
+                raise ValueError(f"--devices 包含非法卡号范围: {s!r}") from exc
+            if lo < 0 or hi < lo:
+                raise ValueError(f"--devices 卡号范围非法: {s!r}")
+            for val in range(lo, hi + 1):
+                if val not in devices:
+                    devices.append(val)
+            continue
         try:
             val = int(s)
         except ValueError as exc:
@@ -189,6 +207,10 @@ def _item_text(item: dict[str, Any]) -> str:
 
 def match_lossy(item: dict[str, Any]) -> list[str]:
     hits: list[str] = []
+    if str(item.get("precision_impact") or "").strip().lower() == "lossy":
+        hits.append("precision_impact=lossy")
+    if str(item.get("gate_tier") or "").strip().lower() == "algorithmic":
+        hits.append("gate_tier=algorithmic")
     category = str(item.get("category") or "").strip().lower()
     if category in LOSSY_CATEGORIES:
         hits.append(category)
@@ -204,7 +226,7 @@ def is_warmstart_item(item: dict[str, Any]) -> bool:
         return True
     cat = str(item.get("category") or "").strip().lower()
     text = f"{item.get('id', '')} {item.get('name', '')}".lower()
-    return cat == "env" and "warmstart" in text
+    return cat == "env" and bool(re.search(r"warm[\s_-]?start", text))
 
 
 def classify_expert(item: dict[str, Any]) -> str:
@@ -229,6 +251,9 @@ def classify_expert(item: dict[str, Any]) -> str:
         return "comm_parallel"
     if MEMORY_GRAPH_PATTERNS.search(text):
         return "memory_graph"
+    # DataLoader / Host prefetch must route to cpu_host before generic 'prefetch' matches npu_compute
+    if CPU_HOST_PATTERNS.search(text) and not re.search(r"\bnpu_prefetch\b|\bfusion\b|\bfused\b|\brms[_\s-]?norm\b|\bswiglu\b", text, re.I):
+        return "cpu_host"
     if NPU_COMPUTE_PATTERNS.search(text):
         return "npu_compute"
     if CPU_HOST_PATTERNS.search(text):
@@ -454,6 +479,15 @@ def build_plan(
         mode = slo["mode"]
     elif analysis and analysis.get("mode") in ("inference", "training"):
         mode = analysis["mode"]
+    else:
+        for fallback_rel in (os.path.join("agent", "input_check.json"), os.path.join("agent", "state.json"), "baseline.json"):
+            fb = _load_json(os.path.join(out_dir, fallback_rel))
+            if not isinstance(fb, dict):
+                continue
+            cand_m = fb.get("mode") or (fb.get("provided") or {}).get("mode") or (fb.get("goal") or {}).get("mode")
+            if cand_m in ("inference", "training"):
+                mode = cand_m
+                break
 
     signals = _extract_roofline_signals(slo)
     raw_items = analysis.get("items", []) if analysis and isinstance(analysis.get("items"), list) else []
@@ -502,7 +536,7 @@ def build_plan(
                     eid = entry.get("id")
                     if not isinstance(eid, str) or not eid:
                         continue
-                    scope = entry.get("expert_scope") or entry.get("expert_role")
+                    scope = entry.get("expert_scope") or entry.get("expert_role") or "common"
                     if scope in ("common", "warmstart"):
                         if eid not in common_ids:
                             common_ids.append(eid)
@@ -583,7 +617,7 @@ def build_plan(
             "scope": spec["scope"],
             "activation_reason": act_reason,
             "prune_reason": prune_reason,
-            "item_ids": [it["id"] for it in items_for_role],
+            "item_ids": [it["id"] for it in items_for_role] if active else [],
             "recalled_experience_ids": recalled_by_role.get(role, []),
             "recalled_experience_cards": recalled_cards_by_role.get(role, []),
             "common_experience_ids": list(common_ids),
@@ -624,14 +658,15 @@ def build_plan(
 
     waves = _build_waves(active_experts, experts_payload, devices, world_size)
 
-    # P5b 冲突组预检：同一文件（剥离 :line 后缀）出现 >=2 个待叠加项则标记
+    # P5b 冲突组预检：同一文件（归一化路径、剥离 :line 后缀，忽略 external:）出现 >=2 个待叠加项则标记
     file_buckets: dict[str, list[dict[str, Any]]] = {}
     for it in stack_candidates:
         raw_fl = str(it.get("file_line") or "").strip()
-        if not raw_fl or raw_fl.lower() == "unknown":
+        if not raw_fl or raw_fl.lower() == "unknown" or raw_fl.startswith("external:"):
             continue
         norm_file = raw_fl.rsplit(":", 1)[0].strip() if ":" in raw_fl else raw_fl
         if norm_file:
+            norm_file = os.path.normpath(norm_file).replace("\\", "/")
             file_buckets.setdefault(norm_file, []).append(it)
     conflict_groups = [
         {
@@ -756,6 +791,13 @@ def render_markdown(plan: dict[str, Any]) -> str:
             )
     else:
         lines.append("- 无被拦截的有损项。")
+
+    if plan.get("unassigned_items"):
+        lines.extend(["", "## 5.2 已裁剪专家未分配项（Unassigned Items）", ""])
+        lines.append("| Item ID | 名称 | 原路由专家 | 原因 |")
+        lines.append("|---|---|---|---|")
+        for u in plan["unassigned_items"]:
+            lines.append(f"| `{u['id']}` | {u['name']} | `{u['expert_role']}` | {u.get('reason', '')} |")
 
     common_cards = plan.get("common_experience_cards") or []
     lines.extend(["", "## 5.5 内联经验卡片（Common + 专家专属）", ""])

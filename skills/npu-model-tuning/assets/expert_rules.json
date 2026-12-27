@@ -1,0 +1,139 @@
+{
+  "schema_version": "1.0",
+  "description": "Shared 4-Expert routing & lossless-only guardrail rules consumed by plan_p4_scouts.py and plan_experts.py",
+  "expert_order": [
+    "cpu_host",
+    "npu_compute",
+    "comm_parallel",
+    "memory_graph"
+  ],
+  "lossy_categories": [
+    "quantization",
+    "quant",
+    "w8a8",
+    "w8a16",
+    "w4a8",
+    "w4a16",
+    "fp8",
+    "mxfp8",
+    "fp4",
+    "mxfp4",
+    "int8",
+    "int4",
+    "dit_cache",
+    "teacache",
+    "taylorseer",
+    "pab",
+    "rainfusion",
+    "deepcache",
+    "fastercache",
+    "sparse_lossy",
+    "sparse_attention",
+    "pruning",
+    "token_merge",
+    "distillation",
+    "lossy"
+  ],
+  "lossy_patterns": [
+    {
+      "label": "quantization",
+      "pattern": "(?<![A-Za-z0-9])quantiz(?:e|ed|ation)(?![A-Za-z0-9])"
+    },
+    {
+      "label": "quant",
+      "pattern": "(?<![A-Za-z0-9])quant(?![A-Za-z0-9])"
+    },
+    {
+      "label": "w8a8",
+      "pattern": "(?<![A-Za-z0-9])w8a8(?![A-Za-z0-9])"
+    },
+    {
+      "label": "w8a16",
+      "pattern": "(?<![A-Za-z0-9])w8a16(?![A-Za-z0-9])"
+    },
+    {
+      "label": "w4a8",
+      "pattern": "(?<![A-Za-z0-9])w4a8(?![A-Za-z0-9])"
+    },
+    {
+      "label": "w4a16",
+      "pattern": "(?<![A-Za-z0-9])w4a16(?![A-Za-z0-9])"
+    },
+    {
+      "label": "fp8",
+      "pattern": "(?<![A-Za-z0-9])(?:mx)?fp8(?![A-Za-z0-9])"
+    },
+    {
+      "label": "fp4",
+      "pattern": "(?<![A-Za-z0-9])(?:mx)?fp4(?![A-Za-z0-9])"
+    },
+    {
+      "label": "int8",
+      "pattern": "(?<![A-Za-z0-9])int8(?![A-Za-z0-9])"
+    },
+    {
+      "label": "int4",
+      "pattern": "(?<![A-Za-z0-9])int4(?![A-Za-z0-9])"
+    },
+    {
+      "label": "quant_tool",
+      "pattern": "(?<![A-Za-z0-9])(?:msmodelslim|smoothquant|awq|gptq)(?![A-Za-z0-9])"
+    },
+    {
+      "label": "dit_cache",
+      "pattern": "(?<![A-Za-z0-9])dit[_\\s-]?cache(?![A-Za-z0-9])"
+    },
+    {
+      "label": "teacache",
+      "pattern": "(?<![A-Za-z0-9])tea[_\\s-]?cache(?![A-Za-z0-9])"
+    },
+    {
+      "label": "deepcache",
+      "pattern": "(?<![A-Za-z0-9])(?:deep|faster)[_\\s-]?cache(?![A-Za-z0-9])"
+    },
+    {
+      "label": "taylorseer",
+      "pattern": "(?<![A-Za-z0-9])taylor[_\\s-]?seer(?![A-Za-z0-9])"
+    },
+    {
+      "label": "pab",
+      "pattern": "(?<![A-Za-z0-9])pab(?![A-Za-z0-9])"
+    },
+    {
+      "label": "rainfusion",
+      "pattern": "(?<![A-Za-z0-9])rainfusion(?![A-Za-z0-9])"
+    },
+    {
+      "label": "cache_agent",
+      "pattern": "(?<![A-Za-z0-9])(?:cacheagent|cacheconfig)(?![A-Za-z0-9])"
+    },
+    {
+      "label": "attention_cache",
+      "pattern": "(?<![A-Za-z0-9])attention[_\\s-]?cache(?![A-Za-z0-9])"
+    },
+    {
+      "label": "sparse_lossy",
+      "pattern": "(?<![A-Za-z0-9])(?:sparse[_\\s-]?lossy|lossy[_\\s-]?sparse|sparse[_\\s-]?att(?:ention|n))(?![A-Za-z0-9])"
+    },
+    {
+      "label": "pruning",
+      "pattern": "(?:模型|通道|结构化|非结构化|权重|(?<![A-Za-z0-9])(?:model|channel|weight|token|layer|head|structured|unstructured))[_\\s-]*prun(?:e|ed|ing)?|剪枝"
+    },
+    {
+      "label": "token_merge",
+      "pattern": "(?<![A-Za-z0-9])token[_\\s-]?merg(?:e|ing)(?![A-Za-z0-9])"
+    },
+    {
+      "label": "distillation",
+      "pattern": "(?<![A-Za-z0-9])distill(?:ation|ed)?(?![A-Za-z0-9])|蒸馏"
+    },
+    {
+      "label": "lossy",
+      "pattern": "(?<![A-Za-z0-9])lossy(?![A-Za-z0-9])|有损"
+    },
+    {
+      "label": "量化",
+      "pattern": "(?:权重|激活|低比特|模型|在线|离线|静态|动态|整网|线性层)量化|量化(?:模型|算子|推理|感知|压缩|方案|权重|激活)"
+    }
+  ]
+}

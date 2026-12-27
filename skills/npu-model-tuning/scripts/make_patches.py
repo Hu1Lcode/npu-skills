@@ -34,9 +34,9 @@ def slugify(subject):
 
 
 def _status_paths(line):
-    """从 `git status --porcelain` 一行提取路径（兼容 rename 的 `a -> b`）。"""
+    """从 `git status --porcelain` 一行提取路径（兼容 rename 的 `a -> b` 与引号包裹）。"""
     path = line[3:].strip()
-    return [item.strip() for item in path.split(" -> ")]
+    return [item.strip().strip('"') for item in path.split(" -> ")]
 
 
 def _inside(path, root):
@@ -47,7 +47,7 @@ def _inside(path, root):
 
 def dirty_worktree(repo, output):
     """返回不允许的未提交路径；输出目录和 perf_reports 生成物不计入脏工作区。"""
-    result = git(repo, "status", "--porcelain")
+    result = git(repo, "-c", "core.quotepath=false", "status", "--porcelain")
     dirty = []
     for line in result.splitlines():
         if not line.strip():
@@ -85,16 +85,50 @@ def main():
         return 2
 
     os.makedirs(args.output, exist_ok=True)
-    log = git(args.repo, "log", "--reverse", "--format=%H%x00%s", f"{args.base}..HEAD")
+    log = git(args.repo, "log", "--reverse", "--format=%H%x00%s%x00%b%x1e", f"{args.base}..HEAD")
     entries = []
-    for line in log.splitlines():
-        if not line.strip():
+    for record in log.split("\x1e"):
+        record = record.strip("\r\n")
+        if not record:
             continue
-        sha, subject = line.split("\x00", 1)
-        entries.append((sha, subject))
+        parts = record.split("\x00", 2)
+        if len(parts) < 2:
+            continue
+        sha = parts[0].strip()
+        subject = parts[1].strip()
+        body = parts[2] if len(parts) > 2 else ""
+        if sha:
+            entries.append((sha, subject, body))
+
+    # 追踪被后续 git revert 撤销的 commit（支持 SHA 精确匹配及 Revert "<subject>" 兜底）
+    active_state = {}
+    subject_stack = {}
+    reverted_shas = set()
+    for sha, subject, body in entries:
+        rev_shas = re.findall(r"This reverts commit\s+([0-9a-fA-F]{7,40})", body)
+        if rev_shas:
+            for rsha in rev_shas:
+                rlow = rsha.lower()
+                for known_sha in list(active_state):
+                    if known_sha.lower().startswith(rlow) or rlow.startswith(known_sha.lower()):
+                        active_state[known_sha] = not active_state[known_sha]
+            continue
+        m_rev_subj = re.fullmatch(r'Revert\s+"(.+)"', subject)
+        if m_rev_subj:
+            orig_subj = m_rev_subj.group(1)
+            stack = subject_stack.get(orig_subj) or []
+            for cand_sha in reversed(stack):
+                if active_state.get(cand_sha):
+                    active_state[cand_sha] = False
+                    break
+            continue
+        active_state[sha] = True
+        subject_stack.setdefault(subject, []).append(sha)
+
+    reverted_shas = {sha for sha, is_active in active_state.items() if not is_active}
 
     probe_like = [
-        subject for _sha, subject in entries
+        subject for _sha, subject, _body in entries
         if any(marker.lower() in subject.lower() for marker in ("probe", "打点", "instrument"))
     ]
     if probe_like:
@@ -106,12 +140,23 @@ def main():
         )
 
     matched = []
-    for sha, subject in entries:
+    skipped_reverted = []
+    for sha, subject, _body in entries:
         if not re.match(args.pattern, subject):
             continue
         if any(marker.lower() in subject.lower() for marker in ("probe", "打点", "instrument")):
             continue
+        if sha in reverted_shas:
+            skipped_reverted.append(f"{sha[:8]} {subject}")
+            continue
         matched.append((sha, subject))
+
+    if skipped_reverted:
+        print(
+            "[make_patches] 已排除被后续 revert 撤销的优化 commit：\n  "
+            + "\n  ".join(skipped_reverted),
+            file=sys.stderr,
+        )
 
     if not matched:
         print("[make_patches] 未找到以 opt(N): 开头的 commit，只生成 all.patch", file=sys.stderr)

@@ -43,6 +43,29 @@ def compute_global_batch_size(data: dict):
     return None
 
 
+_DTYPE_ALIASES = {
+    "bf16": "bfloat16",
+    "bfloat16": "bfloat16",
+    "torch.bfloat16": "bfloat16",
+    "fp16": "float16",
+    "float16": "float16",
+    "torch.float16": "float16",
+    "half": "float16",
+    "fp32": "float32",
+    "float32": "float32",
+    "torch.float32": "float32",
+    "float": "float32",
+    "fp64": "float64",
+    "float64": "float64",
+    "torch.float64": "float64",
+}
+
+
+def _norm_dtype(value) -> str:
+    raw = str(value or "").strip().lower()
+    return _DTYPE_ALIASES.get(raw, raw)
+
+
 def check_invariants(baseline: dict, candidate: dict, max_loss_rel_diff_pct: float = 5.0) -> dict:
     checks = []
     errors = []
@@ -54,16 +77,38 @@ def check_invariants(baseline: dict, candidate: dict, max_loss_rel_diff_pct: flo
 
     base_gbs = compute_global_batch_size(baseline)
     cand_gbs = compute_global_batch_size(candidate)
-    if base_gbs is not None and cand_gbs is not None:
-        record("global_batch_size", base_gbs == cand_gbs, f"baseline={base_gbs}, candidate={cand_gbs}")
+    if base_gbs is not None:
+        if cand_gbs is None:
+            record("global_batch_size", False, f"baseline={base_gbs}, candidate 缺少 global_batch_size/micro_batch_size")
+        else:
+            record("global_batch_size", base_gbs == cand_gbs, f"baseline={base_gbs}, candidate={cand_gbs}")
 
     for key in ("optimizer_steps", "effective_steps"):
-        if key in baseline and key in candidate:
-            record(key, baseline[key] == candidate[key], f"baseline={baseline[key]}, candidate={candidate[key]}")
+        if key in baseline:
+            if key not in candidate:
+                record(key, False, f"baseline={baseline[key]}, candidate 缺少 {key}")
+            else:
+                record(key, baseline[key] == candidate[key], f"baseline={baseline[key]}, candidate={candidate[key]}")
 
-    for key in ("dtype", "amp_enabled"):
-        if key in baseline and key in candidate:
-            record(key, baseline[key] == candidate[key], f"baseline={baseline[key]!r}, candidate={candidate[key]!r}")
+    if "dtype" in baseline:
+        if "dtype" not in candidate:
+            record("dtype", False, f"baseline={baseline['dtype']!r}, candidate 缺少 dtype")
+        else:
+            record(
+                "dtype",
+                _norm_dtype(baseline["dtype"]) == _norm_dtype(candidate["dtype"]),
+                f"baseline={baseline['dtype']!r}, candidate={candidate['dtype']!r}",
+            )
+
+    if "amp_enabled" in baseline:
+        if "amp_enabled" not in candidate:
+            record("amp_enabled", False, f"baseline={baseline['amp_enabled']!r}, candidate 缺少 amp_enabled")
+        else:
+            record(
+                "amp_enabled",
+                bool(baseline["amp_enabled"]) is bool(candidate["amp_enabled"]),
+                f"baseline={baseline['amp_enabled']!r}, candidate={candidate['amp_enabled']!r}",
+            )
 
     if "loss" in candidate:
         cand_loss = candidate["loss"]
@@ -89,6 +134,11 @@ def check_invariants(baseline: dict, candidate: dict, max_loss_rel_diff_pct: flo
             record("grad_norm_finite", False, f"candidate grad_norm 非有限值: {gn!r}")
         else:
             record("grad_norm_finite", True, f"candidate grad_norm={gn}")
+    elif "grad_norm" in baseline:
+        record("grad_norm_finite", False, "candidate 缺少 grad_norm 字段")
+
+    if not checks:
+        errors.append("未提供任何可校验的训练不变量字段（空输入不得默认通过）")
 
     return {"ok": not errors, "checks": checks, "errors": errors}
 

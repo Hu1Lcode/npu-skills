@@ -21,6 +21,12 @@ from datetime import datetime, timezone
 from typing import Any
 
 MAX_ALLOWED_ROUNDS = 3
+_DEFAULT_EXPERT_RULES_PATH = os.path.join(
+    os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
+    "npu-model-tuning",
+    "assets",
+    "expert_rules.json",
+)
 EXPERT_ORDER = ("cpu_host", "npu_compute", "comm_parallel", "memory_graph")
 
 EXPERT_SCOUT_SPECS: dict[str, dict[str, Any]] = {
@@ -50,42 +56,42 @@ EXPERT_SCOUT_SPECS: dict[str, dict[str, Any]] = {
     },
 }
 
-LOSSY_CATEGORIES = {
-    "quantization",
-    "quant",
-    "w8a8",
-    "fp8",
-    "int8",
-    "dit_cache",
-    "teacache",
-    "taylorseer",
-    "pab",
-    "rainfusion",
-    "sparse_lossy",
-    "pruning",
-    "token_merge",
+_FALLBACK_LOSSY_CATEGORIES = {
+    "quantization", "quant", "w8a8", "w8a16", "w4a8", "w4a16", "fp8", "mxfp8", "fp4", "mxfp4",
+    "int8", "int4", "dit_cache", "teacache", "taylorseer", "pab", "rainfusion",
+    "deepcache", "fastercache", "sparse_lossy", "sparse_attention", "pruning", "token_merge",
+    "distillation", "lossy",
 }
-
-LOSSY_PATTERNS = [
-    ("quantization", re.compile(r"\bquantiz(?:e|ed|ation)\b", re.I)),
-    ("quant", re.compile(r"\bquant\b", re.I)),
-    ("w8a8", re.compile(r"\bw8a8\b", re.I)),
-    ("w4a8", re.compile(r"\bw4a8\b", re.I)),
-    ("fp8", re.compile(r"\bfp8\b", re.I)),
-    ("int8", re.compile(r"\bint8\b", re.I)),
-    ("int4", re.compile(r"\bint4\b", re.I)),
-    ("dit_cache", re.compile(r"\bdit[_\s-]?cache\b", re.I)),
-    ("teacache", re.compile(r"\btea[_\s-]?cache\b", re.I)),
-    ("taylorseer", re.compile(r"\btaylor[_\s-]?seer\b", re.I)),
-    ("pab", re.compile(r"\bpab\b", re.I)),
-    ("rainfusion", re.compile(r"\brainfusion\b", re.I)),
-    ("attention_cache", re.compile(r"\battention[_\s-]?cache\b", re.I)),
-    ("sparse_lossy", re.compile(r"\bsparse[_\s-]?lossy\b|\blossy[_\s-]?sparse\b", re.I)),
-    ("pruning", re.compile(r"\bprun(?:e|ed|ing)\b", re.I)),
-    ("token_merge", re.compile(r"\btoken[_\s-]?merg(?:e|ing)\b", re.I)),
-    ("量化", re.compile(r"量化")),
-    ("剪枝", re.compile(r"剪枝")),
+_FALLBACK_LOSSY_PATTERNS = [
+    ("quantization", r"(?<![A-Za-z0-9])quantiz(?:e|ed|ation)(?![A-Za-z0-9])"),
+    ("quant", r"(?<![A-Za-z0-9])quant(?![A-Za-z0-9])"),
+    ("w8a8", r"(?<![A-Za-z0-9])w8a8(?![A-Za-z0-9])"),
+    ("fp8", r"(?<![A-Za-z0-9])(?:mx)?fp8(?![A-Za-z0-9])"),
+    ("int8", r"(?<![A-Za-z0-9])int8(?![A-Za-z0-9])"),
+    ("teacache", r"(?<![A-Za-z0-9])tea[_\s-]?cache(?![A-Za-z0-9])"),
+    ("rainfusion", r"(?<![A-Za-z0-9])rainfusion(?![A-Za-z0-9])"),
 ]
+
+
+def _load_shared_lossy_rules() -> tuple[set[str], list[tuple[str, re.Pattern[str]]]]:
+    if os.path.isfile(_DEFAULT_EXPERT_RULES_PATH):
+        try:
+            with open(_DEFAULT_EXPERT_RULES_PATH, "r", encoding="utf-8") as h:
+                cfg = json.load(h)
+            cats = {str(x).strip().lower() for x in (cfg.get("lossy_categories") or []) if str(x).strip()}
+            pats = [
+                (str(p["label"]), re.compile(str(p["pattern"]), re.I))
+                for p in (cfg.get("lossy_patterns") or [])
+                if isinstance(p, dict) and p.get("label") and p.get("pattern")
+            ]
+            if cats and pats:
+                return cats, pats
+        except (OSError, json.JSONDecodeError, re.error):
+            pass
+    return set(_FALLBACK_LOSSY_CATEGORIES), [(lbl, re.compile(pat, re.I)) for lbl, pat in _FALLBACK_LOSSY_PATTERNS]
+
+
+LOSSY_CATEGORIES, LOSSY_PATTERNS = _load_shared_lossy_rules()
 
 CONF_RANK = {"high": 3, "medium": 2, "low": 1}
 INTRUSION_RANK = {"none": 0, "low": 1, "medium": 2, "high": 3}
@@ -116,6 +122,10 @@ def _number(val: Any) -> bool:
 
 def _match_lossy(item: dict[str, Any]) -> list[str]:
     hits: list[str] = []
+    if str(item.get("precision_impact") or "").strip().lower() == "lossy":
+        hits.append("precision_impact=lossy")
+    if str(item.get("gate_tier") or "").strip().lower() == "algorithmic":
+        hits.append("gate_tier=algorithmic")
     category = str(item.get("category") or "").strip().lower()
     if category in LOSSY_CATEGORIES:
         hits.append(category)
@@ -167,10 +177,17 @@ def _extract_required_components(
         else None
     )
     if isinstance(stages, list) and stages:
-        total_ms = sum(float(s["mean_ms"]) for s in stages if isinstance(s, dict) and _number(s.get("mean_ms")) and float(s["mean_ms"]) > 0)
-        for s in stages:
-            if not isinstance(s, dict):
-                continue
+        child_parents = {
+            str(s.get("name")).split(".", 1)[0]
+            for s in stages
+            if isinstance(s, dict) and isinstance(s.get("name"), str) and "." in s.get("name")
+        }
+        filtered_stages = [
+            s for s in stages
+            if isinstance(s, dict) and str(s.get("name") or "").strip() not in child_parents
+        ] or [s for s in stages if isinstance(s, dict)]
+        total_ms = sum(float(s["mean_ms"]) for s in filtered_stages if _number(s.get("mean_ms")) and float(s["mean_ms"]) > 0)
+        for s in filtered_stages:
             stage_name = str(s.get("name") or s.get("stage") or "").strip()
             comp_name = str(s.get("component") or stage_name).strip()
             if not stage_name:
@@ -334,19 +351,19 @@ def _render_analysis_md(payload: dict[str, Any]) -> str:
         "",
         "## 2. 优化点总表",
         "",
-        "| 优先级 | ID | 专家 | 分析轨道 | 类别 | 阶段/组件 | 预期收益 | 收益依据 | 置信度 | 侵入程度 | 工作量 |",
-        "|---:|---|---|---|---|---|---:|---|---|---|---|",
+        "| 优先级 | ID | 专家 | 分析轨道 | 来源 | 类别 | 阶段/组件 | 预期收益 | 收益依据 | 置信度 | 侵入程度 | 工作量 |",
+        "|---:|---|---|---|---|---|---|---:|---|---|---|---|",
     ]
     for it in payload["items"]:
         eg = it.get("expected_gain_pct")
         gain_str = f"{eg[0]}% ~ {eg[1]}%" if isinstance(eg, list) and len(eg) == 2 else "待测量"
         lines.append(
             f"| {it['priority_rank']} | `{it['id']}` | `{it.get('expert_role', '-')}` | `{it['analysis_track']}` | "
-            f"`{it['category']}` | `{it['stage']}` / `{it['component']}` | {gain_str} | `{it['gain_basis']}` | "
+            f"`{it.get('file_line', '-')}` | `{it['category']}` | `{it['stage']}` / `{it['component']}` | {gain_str} | `{it['gain_basis']}` | "
             f"`{it['confidence']}` | `{it['intrusion']}` | `{it['effort']}` |"
         )
     if not payload["items"]:
-        lines.append("| - | - | - | - | - | - | - | - | - | - | - |")
+        lines.append("| - | - | - | - | - | - | - | - | - | - | - | - |")
 
     lines.extend([
         "",
@@ -479,7 +496,7 @@ def cmd_plan(args: argparse.Namespace) -> int:
             eid = entry.get("id")
             if not isinstance(eid, str) or not eid:
                 continue
-            scope = entry.get("expert_scope") or entry.get("expert_role")
+            scope = entry.get("expert_scope") or entry.get("expert_role") or "common"
             if scope in ("common", "warmstart"):
                 if eid not in common_ids:
                     common_ids.append(eid)
@@ -523,25 +540,41 @@ def cmd_plan(args: argparse.Namespace) -> int:
     p5b_dropped_ids: list[str] = []
 
     if round_num >= 2:
-        prev_analysis = _load_json(os.path.join(args.out_dir, "artifacts", "optimization_analysis.json"))
-        prev_review = _load_json(os.path.join(args.out_dir, "artifacts", "experiment_review.json"))
-        prev_items_by_id = {}
-        if isinstance(prev_analysis, dict) and isinstance(prev_analysis.get("items"), list):
-            for it in prev_analysis["items"]:
-                if isinstance(it, dict) and isinstance(it.get("id"), str):
-                    prev_items_by_id[it["id"]] = it
+        # 合并当前轮与已归档历史轮次 (artifacts/rounds/round_<k>/) 的去重集合，防止 Round 3 重试 Round 1 已评估项
+        prior_sources = []
+        rounds_root = os.path.join(args.out_dir, "artifacts", "rounds")
+        if os.path.isdir(rounds_root):
+            for rdir in sorted(os.listdir(rounds_root)):
+                full_r = os.path.join(rounds_root, rdir)
+                if os.path.isdir(full_r):
+                    prior_sources.append((
+                        _load_json(os.path.join(full_r, "optimization_analysis.json")),
+                        _load_json(os.path.join(full_r, "experiment_review.json")),
+                    ))
+        prior_sources.append((
+            _load_json(os.path.join(args.out_dir, "artifacts", "optimization_analysis.json")),
+            _load_json(os.path.join(args.out_dir, "artifacts", "experiment_review.json")),
+        ))
 
-        if isinstance(prev_review, dict):
-            if isinstance(prev_review.get("compound_replan_candidates"), list):
+        prev_items_by_id: dict[str, dict[str, Any]] = {}
+        for p_ana, _p_rev in prior_sources:
+            if isinstance(p_ana, dict) and isinstance(p_ana.get("items"), list):
+                for it in p_ana["items"]:
+                    if isinstance(it, dict) and isinstance(it.get("id"), str):
+                        prev_items_by_id[it["id"]] = it
+
+        latest_review = prior_sources[-1][1]
+        if isinstance(latest_review, dict):
+            if isinstance(latest_review.get("compound_replan_candidates"), list):
                 compound_replan_seeds.extend(
-                    c for c in prev_review["compound_replan_candidates"] if isinstance(c, dict)
+                    c for c in latest_review["compound_replan_candidates"] if isinstance(c, dict)
                 )
             seed_source_ids = {
                 str(c.get("source_item_id"))
                 for c in compound_replan_seeds
                 if c.get("source_item_id")
             }
-            for rev in prev_review.get("reviews") or []:
+            for rev in latest_review.get("reviews") or []:
                 if not isinstance(rev, dict):
                     continue
                 rid = rev.get("id")
@@ -557,16 +590,29 @@ def cmd_plan(args: argparse.Namespace) -> int:
                             "suggested_pairing": rev.get("reason") or "",
                         })
                         seed_source_ids.add(rid)
-                elif verdict in ("accept", "inconclusive", "rollback") and isinstance(rid, str):
+
+        seen_fl_cat: set[tuple[str, str]] = set()
+        for _p_ana, p_rev in prior_sources:
+            if not isinstance(p_rev, dict):
+                continue
+            for rev in p_rev.get("reviews") or []:
+                if not isinstance(rev, dict):
+                    continue
+                rid = rev.get("id")
+                verdict = rev.get("verdict")
+                if verdict in ("accept", "inconclusive", "rollback") and isinstance(rid, str):
                     if rid not in excluded_item_ids:
                         excluded_item_ids.append(rid)
                     prev_it = prev_items_by_id.get(rid)
                     if prev_it and prev_it.get("file_line") and prev_it.get("category"):
-                        excluded_file_lines.append({
-                            "file_line": str(prev_it["file_line"]),
-                            "category": str(prev_it["category"]),
-                            "source_id": rid,
-                        })
+                        key_pair = (str(prev_it["file_line"]), str(prev_it["category"]))
+                        if key_pair not in seen_fl_cat:
+                            seen_fl_cat.add(key_pair)
+                            excluded_file_lines.append({
+                                "file_line": key_pair[0],
+                                "category": key_pair[1],
+                                "source_id": rid,
+                            })
 
         p5b_stack = _load_json(os.path.join(args.out_dir, "artifacts", "p5b_stack.json"))
         if isinstance(p5b_stack, dict):
@@ -630,6 +676,22 @@ def cmd_plan(args: argparse.Namespace) -> int:
 
     scout_dir = os.path.join(args.out_dir, "artifacts", "p4_scouts")
     os.makedirs(scout_dir, exist_ok=True)
+    # Round >= 2 规划时归档并清空上一轮 scout_*.json，防止旧轮侦察报告被误并入新轮
+    if round_num >= 2:
+        import shutil
+        stale_scouts = [
+            f for f in os.listdir(scout_dir)
+            if f.startswith("scout_") and f.endswith(".json") and f != "scout_plan.json"
+        ]
+        if stale_scouts:
+            arch_scouts = os.path.join(args.out_dir, "artifacts", "rounds", f"round_{round_num - 1}", "p4_scouts")
+            os.makedirs(arch_scouts, exist_ok=True)
+            for fname in stale_scouts:
+                src_s = os.path.join(scout_dir, fname)
+                dst_s = os.path.join(arch_scouts, fname)
+                if not os.path.exists(dst_s):
+                    shutil.copy2(src_s, dst_s)
+                os.unlink(src_s)
     json_path = os.path.join(scout_dir, "scout_plan.json")
     md_path = os.path.join(scout_dir, "scout_plan.md")
     with open(json_path, "w", encoding="utf-8") as handle:
@@ -655,14 +717,35 @@ def _norm_key(text: str) -> str:
     return re.sub(r"[^a-z0-9]+", "", text.lower())
 
 
+def _token_set(text: str) -> set[str]:
+    return {t for t in re.split(r"[^a-z0-9]+", text.lower()) if t}
+
+
 def _matches_component(target_comp: str, target_stage: str, cand_comp: str, cand_stage: str) -> bool:
+    """精确优先 + 避免泛指前缀误覆盖（如 forward 不匹配全部 forward.*，video_vae 与 audio_vae 互斥）。"""
     tc = _norm_key(target_comp)
     ts = _norm_key(target_stage)
     cc = _norm_key(cand_comp)
     cs = _norm_key(cand_stage)
-    if tc and cc and (tc == cc or tc in cc or cc in tc):
+    if tc and cc and tc == cc:
         return True
-    if ts and cs and (ts == cs or ts in cs or cs in ts):
+    if ts and cs and ts == cs:
+        return True
+    if (target_stage.strip().lower() == "forward" and "." in cand_stage) or (
+        cand_stage.strip().lower() == "forward" and "." in target_stage
+    ):
+        return False
+    t_comp_toks = _token_set(target_comp)
+    c_comp_toks = _token_set(cand_comp)
+    if t_comp_toks and c_comp_toks:
+        for pair in ({"video", "audio"}, {"text", "image"}, {"encoder", "decoder"}):
+            if len((t_comp_toks | c_comp_toks) & pair) == 2 and (t_comp_toks & pair) != (c_comp_toks & pair):
+                return False
+        if t_comp_toks <= c_comp_toks or c_comp_toks <= t_comp_toks:
+            return True
+    if tc and cc and (tc in cc or cc in tc):
+        return True
+    if ts and cs and (ts in cs or cs in ts):
         return True
     return False
 
@@ -709,7 +792,9 @@ def cmd_merge(args: argparse.Namespace) -> int:
     do_not_pursue: list[dict[str, Any]] = []
     audited_records: list[dict[str, Any]] = []
     missing_scout_files: list[str] = []
-    seen_ids: set[str] = set()
+    id_collisions: list[dict[str, str]] = []
+    seen_ids: dict[str, str] = {}
+    plan_round = int(plan.get("round", 1))
 
     for role in plan.get("active_scouts") or []:
         s_path = os.path.join(scout_dir, f"scout_{role}.json")
@@ -717,6 +802,18 @@ def cmd_merge(args: argparse.Namespace) -> int:
         if not isinstance(data, dict):
             missing_scout_files.append(f"artifacts/p4_scouts/scout_{role}.json")
             continue
+        if isinstance(data.get("round"), int) and not isinstance(data.get("round"), bool) and data["round"] != plan_round:
+            print(
+                json.dumps(
+                    {
+                        "ok": False,
+                        "error": f"scout_{role}.json 的 round={data['round']} 与 scout_plan.json round={plan_round} 不一致，疑似残留旧轮产物",
+                    },
+                    ensure_ascii=False,
+                ),
+                file=sys.stderr,
+            )
+            return 1
         for ac in data.get("audited_components") or []:
             if isinstance(ac, dict):
                 audited_records.append({"expert_role": role, **ac})
@@ -760,7 +857,12 @@ def cmd_merge(args: argparse.Namespace) -> int:
                 continue
 
             if item_id in seen_ids:
-                continue
+                orig_id = item_id
+                item_id = f"{orig_id}__{role}"
+                item["id"] = item_id
+                id_collisions.append({"original_id": orig_id, "first_role": seen_ids[orig_id], "renamed_id": item_id, "role": role})
+                if item_id in seen_ids:
+                    continue
 
             # 3. Validate concrete file:line
             fl = str(item.get("file_line") or "").strip()
@@ -839,8 +941,23 @@ def cmd_merge(args: argparse.Namespace) -> int:
             if is_compound_retry:
                 item["high_potential"] = True
 
-            seen_ids.add(item_id)
+            seen_ids[item_id] = role
             admitted_items.append(item)
+
+    if getattr(args, "require_all_scouts", False) and missing_scout_files:
+        print(
+            json.dumps(
+                {
+                    "ok": False,
+                    "error": "缺少以下活跃侦察专家产出，merge 失败（如确需跳过请去掉 --require-all-scouts）",
+                    "missing_scout_files": missing_scout_files,
+                },
+                ensure_ascii=False,
+                indent=2,
+            ),
+            file=sys.stderr,
+        )
+        return 1
 
     # 6. Component Coverage Matrix check
     component_coverage: list[dict[str, Any]] = []
@@ -929,7 +1046,10 @@ def cmd_merge(args: argparse.Namespace) -> int:
 
     if quantified:
         low_sum = round(min(100.0, max(float(it["expected_gain_pct"][0]) for it in quantified)), 2)
-        high_sum = round(min(100.0, sum(float(it["expected_gain_pct"][1]) for it in quantified)), 2)
+        rem = 1.0
+        for it in quantified:
+            rem *= max(0.0, 1.0 - float(it["expected_gain_pct"][1]) / 100.0)
+        high_sum = round(min(100.0, (1.0 - rem) * 100.0), 2)
         total_gain: list[float] | None = [low_sum, high_sum]
     else:
         total_gain = None
@@ -957,8 +1077,13 @@ def cmd_merge(args: argparse.Namespace) -> int:
         "assumptions": [
             "默认开启 lossless_only 无损门禁；所有有损项已拦截至 do_not_pursue",
             "双轨立项阈值同时覆盖全局长尾与次级组件 (>=5%) 内部高潜优化",
+            "summary.expected_total_gain_pct 上限采用复利合成 1 - prod(1 - u_i/100)",
         ],
-        "unresolved": [],
+        "unresolved": (
+            [f"缺少部分活跃侦察报告: {missing_scout_files}"] if missing_scout_files else []
+        ) + (
+            [f"检测到跨专家 ID 撞车已自动加角色后缀: {id_collisions}"] if id_collisions else []
+        ),
     }
 
     out_json = os.path.join(args.out_dir, "artifacts", "optimization_analysis.json")
@@ -1011,6 +1136,7 @@ def main() -> int:
     p_merge.add_argument("--out-dir", required=True)
     p_merge.add_argument("--allow-lossy", action="store_true")
     p_merge.add_argument("--write-md", action="store_true", help="同步生成 optimization_analysis.md")
+    p_merge.add_argument("--require-all-scouts", action="store_true", help="强制要求全部 active_scouts 产出对应 scout_<role>.json")
 
     args = parser.parse_args()
     if args.command == "plan":

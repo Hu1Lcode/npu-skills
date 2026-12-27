@@ -68,13 +68,11 @@ def test_no_cross_skill_local_imports():
     assert not violations, "\n".join(violations)
 
 
-def test_check_cards_copies_are_identical():
-    copies = [
-        SKILLS_ROOT / "npu-model-tuning/scripts/check_cards.py",
-        SKILLS_ROOT / "npu-baseline-benchmark/scripts/check_cards.py",
-    ]
-    contents = [path.read_text(encoding="utf-8") for path in copies]
-    assert contents[0] == contents[1], "check_cards.py copies have drifted; keep them in sync"
+def test_check_cards_single_source_of_truth():
+    primary = SKILLS_ROOT / "npu-model-tuning/scripts/check_cards.py"
+    duplicate = SKILLS_ROOT / "npu-baseline-benchmark/scripts/check_cards.py"
+    assert primary.is_file(), "authoritative npu-model-tuning/scripts/check_cards.py is missing"
+    assert not duplicate.exists(), "duplicate npu-baseline-benchmark/scripts/check_cards.py should not exist"
 
 
 def test_skill_frontmatter_name_matches_directory():

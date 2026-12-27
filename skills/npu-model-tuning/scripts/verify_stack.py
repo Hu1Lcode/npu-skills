@@ -19,12 +19,22 @@ import argparse
 import glob
 import json
 import os
+import re
 import shlex
 import shutil
 import subprocess
 import sys
 import tempfile
 import time
+
+
+_SHELL_META_RE = re.compile(r"(&&|\|\||[;|><`$]|\n)")
+_SHELL_PREFIX_RE = re.compile(r"^\s*(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+|(?:source|\.|export|cd|eval|unset)\s+)")
+
+
+def _needs_shell(command):
+    """检测命令是否包含环境变量赋值、管道、逻辑连接、重定向或 shell 内建语法。"""
+    return bool(_SHELL_META_RE.search(command) or _SHELL_PREFIX_RE.match(command))
 
 
 def run_git(repo, *args, check=True):
@@ -58,14 +68,35 @@ def run_validation_command(worktree, name, command, timeout):
     }
     started = time.monotonic()
     try:
-        completed = subprocess.run(
-            shlex.split(command),
-            cwd=worktree,
-            shell=False,
-            text=True,
-            timeout=timeout,
-            check=False,
-        )
+        if _needs_shell(command):
+            bash_path = shutil.which("bash")
+            if bash_path:
+                completed = subprocess.run(
+                    [bash_path, "-lc", command],
+                    cwd=worktree,
+                    shell=False,
+                    text=True,
+                    timeout=timeout,
+                    check=False,
+                )
+            else:
+                completed = subprocess.run(
+                    command,
+                    cwd=worktree,
+                    shell=True,
+                    text=True,
+                    timeout=timeout,
+                    check=False,
+                )
+        else:
+            completed = subprocess.run(
+                shlex.split(command),
+                cwd=worktree,
+                shell=False,
+                text=True,
+                timeout=timeout,
+                check=False,
+            )
         entry["returncode"] = completed.returncode
         entry["ok"] = completed.returncode == 0
         if not entry["ok"]:

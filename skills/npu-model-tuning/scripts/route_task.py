@@ -83,6 +83,73 @@ def atomic_write_json(path, payload):
     os.replace(temp_path, path)
 
 
+def _count_devices(raw):
+    """解析 devices 规格（如 '0,1,2,3' / '0-3' / '0,2-3' / [0, 1]）为卡数。"""
+    if raw is None:
+        return 0
+    if isinstance(raw, (list, tuple, set)):
+        ids = []
+        for item in raw:
+            ids.extend(_expand_device_tokens(str(item)))
+        return len(set(ids))
+    return len(set(_expand_device_tokens(str(raw))))
+
+
+def _expand_device_tokens(raw):
+    tokens = []
+    for chunk in str(raw or "").split(","):
+        chunk = chunk.strip()
+        if not chunk:
+            continue
+        if "-" in chunk:
+            left, _, right = chunk.partition("-")
+            if left.strip().isdigit() and right.strip().isdigit():
+                lo, hi = int(left.strip()), int(right.strip())
+                if lo <= hi:
+                    tokens.extend(str(i) for i in range(lo, hi + 1))
+                    continue
+        tokens.append(chunk)
+    return tokens
+
+
+def _extract_env_versions(env_info):
+    """兼容扁平字段与 env_check.py 嵌套结构，提取 soc_version/cann_version/torch_npu_version。"""
+    if not isinstance(env_info, dict):
+        return None, None, None
+    soc = env_info.get("soc_version") or env_info.get("chip") or None
+    if not soc and isinstance(env_info.get("devices"), list):
+        for dev in env_info["devices"]:
+            if isinstance(dev, dict):
+                cand = dev.get("soc_version") or dev.get("name")
+                if isinstance(cand, str) and cand.strip() and not cand.startswith("<"):
+                    soc = cand.strip()
+                    break
+
+    cann = env_info.get("cann_version") or None
+    if not cann:
+        cann_raw = env_info.get("cann")
+        if isinstance(cann_raw, dict):
+            for key in ("version", "Version", "toolkit_running_version", "package_version"):
+                val = cann_raw.get(key)
+                if isinstance(val, str) and val.strip():
+                    cann = val.strip()
+                    break
+        elif isinstance(cann_raw, str) and cann_raw.strip() and not cann_raw.startswith("<"):
+            cann = cann_raw.strip()
+
+    torch_npu = env_info.get("torch_npu_version") or None
+    if not torch_npu:
+        tn_raw = env_info.get("torch_npu")
+        if isinstance(tn_raw, str) and tn_raw.strip() and not tn_raw.startswith("<") and tn_raw.strip().lower() != "unknown":
+            torch_npu = tn_raw.strip()
+        elif isinstance(env_info.get("packages"), dict):
+            pkg_tn = env_info["packages"].get("torch_npu")
+            if isinstance(pkg_tn, str) and pkg_tn.strip() and not pkg_tn.startswith("<"):
+                torch_npu = pkg_tn.strip()
+
+    return soc, cann, torch_npu
+
+
 def default_query(task, provided):
     parts = [task]
     repo = str(provided.get("repo") or "").rstrip("/")
@@ -312,7 +379,8 @@ def main():
                         help="执行范围记录，如 `end_to_end`、`subtask`、`P1+P2`")
     parser.add_argument("--stage", choices=("R2", "P0", "P3", "P4", "P5"), default=None,
                         help="递进/隔离召回阶段：R2 冷启动 / P0 环境硬作用域 / P3 仅 Roofline / P4-P5 仅优化(common+4专家)")
-    parser.add_argument("--world-size", type=int, default=1, help="多卡规模（>1 时启用 comm_parallel 配额）")
+    parser.add_argument("--world-size", type=int, default=None,
+                        help="多卡规模（>1 时启用 comm_parallel 配额；缺省自动从 input_check.provided.devices 推断）")
     parser.add_argument("--per-expert-limit", type=int, default=5, help="P4/P5 每位专家独立召回配额")
     parser.add_argument("--allow-lossy", action="store_true", help="允许召回 precision_impact=lossy 条目")
     parser.add_argument("--force-recall", action="store_true",
@@ -371,12 +439,14 @@ def main():
     if os.path.exists(env_info_path) and not (soc_version and cann_version and torch_npu_version):
         try:
             env_info = load_json(env_info_path)
-            if isinstance(env_info, dict):
-                soc_version = soc_version or env_info.get("soc_version") or env_info.get("chip") or None
-                cann_version = cann_version or env_info.get("cann_version") or None
-                torch_npu_version = torch_npu_version or env_info.get("torch_npu_version") or None
+            e_soc, e_cann, e_tn = _extract_env_versions(env_info)
+            soc_version = soc_version or e_soc
+            cann_version = cann_version or e_cann
+            torch_npu_version = torch_npu_version or e_tn
         except (OSError, json.JSONDecodeError):
             pass
+    inferred_world_size = _count_devices(provided.get("devices"))
+    world_size = max(1, int(args.world_size)) if args.world_size is not None else max(1, inferred_world_size)
     model_info_path = os.path.join(out_dir, "artifacts", "model_info.json")
     if os.path.exists(model_info_path) and not (model_type and framework):
         try:
@@ -444,7 +514,7 @@ def main():
             store, query=sym_query, model_type=model_type, framework=framework,
             soc_version=soc_version, cann_version=cann_version,
             torch_npu_version=torch_npu_version, mode=mode_val,
-            world_size=args.world_size, per_expert_limit=args.per_expert_limit,
+            world_size=world_size, per_expert_limit=args.per_expert_limit,
             lossless_only=lossless_only,
             include_roofline=False, include_env=False, anti_limit=4,
         )
@@ -464,7 +534,7 @@ def main():
             # P0 env intake + hard scope refresh (keeps scoped optimization entries for legacy/end-to-end continuity)
             p0_comm = []
             q_low = (query or "").lower()
-            if args.world_size > 1 or any(k in q_low for k in ("hccl", "dist", "torchrun", "多卡", "rank")):
+            if world_size > 1 or any(k in q_low for k in ("hccl", "dist", "torchrun", "多卡", "rank")):
                 p0_comm = exp.search_entries(
                     store, categories=["optimization"], query=query, model_type=model_type,
                     framework=framework, limit=4, include_all=True,
@@ -476,7 +546,7 @@ def main():
                 store, query=query, model_type=model_type, framework=framework,
                 soc_version=soc_version, cann_version=cann_version,
                 torch_npu_version=torch_npu_version, mode=mode_val,
-                world_size=args.world_size, per_expert_limit=min(args.per_expert_limit, 4),
+                world_size=world_size, per_expert_limit=min(args.per_expert_limit, 4),
                 lossless_only=lossless_only,
                 include_roofline=True, roofline_limit=6,
                 include_env=True, env_limit=6, env_include_all=True,
@@ -504,7 +574,7 @@ def main():
             store, query=query, model_type=model_type, framework=framework,
             soc_version=soc_version, cann_version=cann_version,
             torch_npu_version=torch_npu_version, mode=mode_val,
-            world_size=args.world_size, per_expert_limit=3,
+            world_size=world_size, per_expert_limit=3,
             lossless_only=lossless_only,
             include_roofline=True, roofline_limit=5,
             include_env=True, env_limit=3, env_include_all=False,
@@ -524,6 +594,7 @@ def main():
             cann_version=cann_version,
             torch_npu_version=torch_npu_version,
             mode=mode_val,
+            lossless_only=lossless_only,
         )
         recall_status = "matched" if matched else "no_match"
         atomic_write_json(recall_path, matched)
@@ -557,7 +628,7 @@ def main():
             "status": recall_status,
             "count": len(matched),
             "recall_stage": stage or "R2",
-            "lossless_only": lossless_only if (stage in ("P0", "P4", "P5") or args.task == "end_to_end") else False,
+            "lossless_only": lossless_only if stage != "P3" else False,
             "by_domain_counts": by_domain_counts,
             "by_expert_counts": by_expert_counts,
             "symptoms_extracted": symptom_list,
@@ -569,6 +640,7 @@ def main():
                 "cann_version": cann_version or "",
                 "torch_npu_version": torch_npu_version or "",
                 "mode": provided.get("mode") or "",
+                "world_size": world_size,
             },
             "path": recall_path,
             "history_path": history_path,

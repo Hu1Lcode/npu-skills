@@ -66,7 +66,7 @@
 
 - 并行策略属于**有侵入**，只列 `invasive_candidates.md`，按预期收益从高到低交用户决策；用户批准后再按单变量流程实施。
 - 先用小规模 smoke 验证并行正确性，再测性能；并行改造后重新建立 baseline，不能拿旧单卡数字对比。
-- 多卡测试前用 `scripts/check_cards.py` 确认卡空闲；慢卡/通信异常需要全 rank profiling 时**先向用户申请**。
+- 多卡测试前用 `<skills_root>/npu-model-tuning/scripts/check_cards.py` 确认卡空闲；慢卡/通信异常需要全 rank profiling 时**先向用户申请**。
 
 ## 5. 显存与重计算
 

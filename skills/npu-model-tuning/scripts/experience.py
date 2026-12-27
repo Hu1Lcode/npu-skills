@@ -325,9 +325,11 @@ def load_entries(store, category=None, expert_scope=None):
 def rewrite_bucket(store, category, entries, expert_scope=None):
     path = store_path(store, category, expert_scope=expert_scope)
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    with open(path, "w", encoding="utf-8") as handle:
-        json.dump(entries, handle, ensure_ascii=False, indent=2)
+    tmp_path = f"{path}.tmp.{os.getpid()}"
+    with open(tmp_path, "w", encoding="utf-8") as handle:
+        json.dump(entries, handle, ensure_ascii=False, indent=2, allow_nan=False)
         handle.write("\n")
+    os.replace(tmp_path, path)
 
 
 def rewrite_category(store, category, entries):
@@ -578,6 +580,18 @@ def verified_errors(entry):
     return errors
 
 
+def _prefix_boundary_match(full, prefix):
+    """前缀匹配但禁止数字边界误命中（如 8.1 不匹配 8.10，2.1 不匹配 2.10；Ascend910B 可匹配 Ascend910B2）。"""
+    if full == prefix:
+        return True
+    if not prefix or not full.startswith(prefix):
+        return False
+    nxt = full[len(prefix):len(prefix) + 1]
+    if not nxt:
+        return True
+    return not (prefix[-1].isdigit() and nxt.isdigit())
+
+
 def _scope_matches(allowed_list, target):
     if not target or not allowed_list:
         return True
@@ -585,7 +599,10 @@ def _scope_matches(allowed_list, target):
     if not normalized or "any" in normalized:
         return True
     needle = str(target).strip().lower()
-    return any(needle == item or needle.startswith(item) or item.startswith(needle) for item in normalized)
+    return any(
+        _prefix_boundary_match(needle, item) or _prefix_boundary_match(item, needle)
+        for item in normalized
+    )
 
 
 def _passes_hard_scope(entry, soc_version=None, cann_version=None, torch_npu_version=None, mode=None):
@@ -805,7 +822,10 @@ def search_entries(store, categories=None, query=None, model_type=None, framewor
         if terms and text_score <= 0 and not include_all:
             continue
         scored.append((text_score + prior_score, entry))
-    scored.sort(key=lambda item: (-item[0], str(item[1].get("last_verified", "")), str(item[1].get("title", ""))))
+    # 同分按 last_verified 降序（最新验证优先），再按 title 升序稳定排序
+    scored.sort(key=lambda item: str(item[1].get("title", "")))
+    scored.sort(key=lambda item: str(item[1].get("last_verified", "")), reverse=True)
+    scored.sort(key=lambda item: item[0], reverse=True)
     return [entry for _score, entry in scored[:limit]]
 
 
@@ -909,6 +929,8 @@ def cmd_add(args):
     if args.json_file:
         with open(args.json_file, "r", encoding="utf-8") as handle:
             entry = json.load(handle)
+        if entry.get("source_run"):
+            entry["source_run"] = sanitize_source_run(entry["source_run"])
         entry["category"] = canonical_category(entry.get("category", args.category), fallback=args.category, entry=entry)
         entry.setdefault("created_at", date.today().isoformat())
         entry.setdefault("last_verified", date.today().isoformat())
@@ -924,6 +946,19 @@ def cmd_add(args):
         if not entry.get(field):
             print(f"[experience] add 失败：缺少 {field}", file=sys.stderr)
             return 1
+    if entry.get("polarity", "positive") not in ("positive", "anti_pattern"):
+        print(f"[experience] add 失败：非法 polarity={entry.get('polarity')!r}", file=sys.stderr)
+        return 1
+    if entry.get("polarity") == "anti_pattern" and not str(entry.get("failure_boundary") or "").strip():
+        print("[experience] add 失败：anti_pattern 必须填写 failure_boundary", file=sys.stderr)
+        return 1
+    serialized = json.dumps(entry, ensure_ascii=False)
+    if has_secret_pattern(serialized):
+        print("[experience] add 失败：包含疑似密钥/token 模式，已拒绝入库", file=sys.stderr)
+        return 1
+    if has_private_path(serialized):
+        print("[experience] add 失败：包含私有绝对路径（/mnt/、/home/、/root/、C:\\Users\\），请脱敏后重试", file=sys.stderr)
+        return 1
     errors = verified_errors(entry)
     if errors:
         for error in errors:
@@ -1005,21 +1040,12 @@ def cmd_promote(args):
         eid = entry.get("id") or ""
         if entry.get("source_run"):
             entry["source_run"] = sanitize_source_run(entry["source_run"])
-        blob_check = " ".join([
-            str(entry.get("title", "")), str(entry.get("symptom", "")),
-            str(entry.get("action", "")), str(entry.get("source_run", "")),
-            json.dumps(entry.get("notes", []), ensure_ascii=False),
-            json.dumps(entry.get("evidence", {}), ensure_ascii=False),
-        ])
-        if has_secret_pattern(blob_check):
+        serialized_entry = json.dumps(entry, ensure_ascii=False)
+        if has_secret_pattern(serialized_entry):
             rejected.append({"id": eid, "title": entry.get("title"), "reason": "包含疑似密钥/token 模式"})
             continue
-        body_check = " ".join([
-            str(entry.get("title", "")), str(entry.get("symptom", "")),
-            str(entry.get("action", "")), str(entry.get("source_run", "")),
-        ])
-        if has_private_path(body_check):
-            rejected.append({"id": eid, "title": entry.get("title"), "reason": "包含私有绝对路径（/mnt/、/home/、C:\\Users\\）"})
+        if has_private_path(serialized_entry):
+            rejected.append({"id": eid, "title": entry.get("title"), "reason": "包含私有绝对路径（/mnt/、/home/、/root/、C:\\Users\\）"})
             continue
         v_errs = verified_errors(entry)
         if v_errs:
