@@ -604,11 +604,16 @@ def test_e2e_full_pipeline_real_piping(tmp_path: Path):
     assert isinstance(idx_data, list) and len(indiv_patches) == 1  # opt(02) excluded because reverted!
     assert "opt(01)" in indiv_patches[0]["subject"]
 
+    smoke_cmd = (
+        f'set "OPT_FLAG=1" && "{sys.executable}" infer.py && echo SHELL_OK'
+        if sys.platform == "win32"
+        else f"OPT_FLAG=1 {sys.executable} infer.py && echo SHELL_OK"
+    )
     vs_res = _run(
         VERIFY_STACK,
         "--repo", str(repo), "--base", base_sha,
         "--patches", str(out / "patches"),
-        "--smoke-command", f"OPT_FLAG=1 {sys.executable} infer.py && echo SHELL_OK",
+        "--smoke-command", smoke_cmd,
     )
     assert vs_res.returncode == 0, vs_res.stdout + vs_res.stderr
     assert "SHELL_OK" in vs_res.stdout

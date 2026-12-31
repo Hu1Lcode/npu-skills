@@ -2,13 +2,13 @@
 
 面向 **Huawei Ascend NPU**（PyTorch / `torch_npu`）的模块化 Agent Skills 套件，覆盖 **DiT 生成模型**与 **cosmos 类 World Model（推理与训练）** 的端到端性能调优、静态调用链拆解、Roofline v2.0 建模、Profiling 瓶颈诊断、4-Expert 无损多 Agent 优化与分级精度对齐。
 
-项目采用 **「1 个 SOP 总控 + 6 个独立子 Skill」**（共 **35 个可执行脚本**、**78 条分片经验**）架构：
+项目采用 **「L0 薄总控（1 个 SOP 总控）+ 6 个独立子 Skill + L1 独立队列管家」**（共 **36 个可执行脚本**、**78 条分片经验**）架构：
 
-- **统一入口 R0 → R5**：无论是端到端调优还是单个子任务，均从总控 `npu-model-tuning` 进入——先完成任务路由与 L1–L4 输入门禁，**强制分阶段隔离经验召回**后再执行 Skill，最后汇总交付并强制执行 R5 经验沉淀。
+- **统一入口 R0 → R5 与 L0 薄总控**：无论端到端还是单子任务均从 `npu-model-tuning` 进入——L0 主 Agent 仅负责用户拍板、轻量脚本、`sop_state.py dispatch-pack` 派发一次性纯净阶段 Worker、`validate_artifacts.py`/`verify-frozen` 亲手硬验收与维护 `agent/running_notes.md`（≤50 行暗坑接力）；把大仓库读码与长日志全部隔离在一次性子 Agent 中。
 - **Roofline v2.0 与无 SLO 模式**：P3 强制执行硬件上板微基准校准（`calibrate_hardware.py`，硬件异常返回码 `3` 阻断 P5）与分段可加三层下界建模（`T_hw` / `T_hw_achievable` / `T_emp`）；同时支持**绝对时间 SLO** 与 **`--target best_effort` / `--no-slo` 无 SLO 压榨模式**。
-- **4-Expert 无损多 Agent 并行闭环**：P4 并发只读侦察覆盖全部 `≥ 5%` 组件，P5a 由 4 位无损专家（`cpu_host` / `npu_compute` / `comm_parallel` / `memory_graph`）在隔离 worktree 与独占 NPU 卡上并行单点筛选；默认开启 `lossless_only=true`，由共享规则库 [`assets/expert_rules.json`](./skills/npu-model-tuning/assets/expert_rules.json) 自动拦截量化（W8A8/FP8/INT8）、DiT Cache（TeaCache/TaylorSeer/PAB/RainFusion）与有损稀疏/剪枝至 `deferred_lossy_items[]`（仅用户显式 `--allow-lossy` 放行）。
-- **提案与裁判解耦 + P5b 状态机 + 最多 3 轮重采**：P4 独立裁判输出 8 类结构化裁决（含 `tier=screen → promote_to_full` 强制补跑完整 E2E 与高潜 `compound_replan` 派生）；P5b 由 `manage_stack_p5b.py` 按 Layer 0→4 与同层实测降序串行叠加，冲突时触发 Tier 1（同专家）/ Tier 2（跨专家）分诊与实测胜者置换（`S\{X}+B > S`），并支持最多 3 轮瓶颈迁移重采（`prof/round_<k>/`）。
-- **终局自包含交付与回归保障**：P7/P7.5 完成补丁纯净回放、分级精度/训练不变量/多 Shape 泛化校验与 `prof/baseline` vs `prof/final` 同口径复核；P8 `finalize_deliverables.py --prune` 一键生成离线自包含 `final_report.html`（含 Roofline v2.0 理论上限与达成率），保留 14 份阶段 MD 报告、`final_report.md`、`prof/final/` 与 `patches/` 并安全清理临时产物。全部 **261 项 pytest**（含零 Mock 端到端集成测试）通过，全部 7 个 Skill 通过 [NVIDIA/SkillEvaluator](https://github.com/NVIDIA/SkillEvaluator) Tier 1 检查（**Quality 96.5–100/100 Grade A**，基线见 [docs/quality-baseline.md](./docs/quality-baseline.md)）。
+- **L1 独立队列管家托管的异步 FIFO 流水线（四权分离）**：阶段五/六/七由主 Agent 仅派发 **1 次** 给独立队列管家（`Queue Coordinator Sub-Orchestrator`，主控零轮询污染）——阶段五 **4× Scout 并发只读**边分析边 `opt_queue.py enqueue`（入队即拦截量化/DiT Cache/RainFusion/稀疏剪枝）→ 阶段六 **严格单并发、每项新建即毁 Executor Worker** 按 FIFO 实测+P6 → 每项交卷新建一次性 **独立 Hard-Gate Verifier Worker** 执行 `opt_queue.py gate-check`（锁死禁绕过、`tier=screen` 自动重入队补跑 `full`）→ 阶段七 **原提出专家多并发** `review-commit`（`accept`/`discard`/`revise`，带 `max_revisions=2`、`delta_from_prev` 去重与全局 `max_experiments` 三重熔断）。
+- **阶段八 P5b 串行叠加 + 最多 3 轮重采**：`manage_stack_p5b.py` 双源兼容 `opt_queue.json` 与传统 `experiment_review.json`，按 Layer 0→4 与同层实测降序叠加（冲突走 Tier 1/2 分诊与实测胜者置换 `S\{X}+B > S`），支持最多 3 轮瓶颈迁移重采（`prof/round_<k>/`）。
+- **终局自包含交付与回归保障**：P7/P7.5 完成补丁纯净回放、分级精度/训练不变量/多 Shape 泛化校验与 `prof/baseline` vs `prof/final` 同口径复核；P8 **先完成 R4/R5 经验沉淀校验**，再跑 `finalize_deliverables.py --prune` 一键生成离线自包含 `final_report.html`（含 Roofline v2.0 理论上限与达成率），保留 14 份阶段 MD 报告、`prof/final/` 与 `patches/`。全部 **273 项 pytest**（含 23 个测试模块、零 Mock 端到端集成测试）通过，全部 7 个 Skill 通过 [NVIDIA/SkillEvaluator](https://github.com/NVIDIA/SkillEvaluator) Tier 1 历史检查（**Quality 96.5–100/100 Grade A**，基线见 [docs/quality-baseline.md](./docs/quality-baseline.md)）。
 
 ---
 
@@ -16,20 +16,18 @@
 
 ```mermaid
 flowchart LR
-    U["用户调用 npu-model-tuning"] --> R0["R0-R2 统一入口<br/>路由 / L1-L4 门禁 / 经验召回"]
+    U["用户调用 npu-model-tuning"] --> R0["L0 主 Agent: R0-R2<br/>路由 / L1-L4 门禁 / 经验召回"]
     R0 --> R3{"R3 Skill 分派"}
-    R3 -->|task=end_to_end| P0["P0 接入建档<br/>SHA-256 锚点冻结 + env_check"]
-    P0 --> P1["npu-pipeline-analysis<br/>P1 调用链 / probe_model_info"]
-    P1 --> P2["npu-baseline-benchmark<br/>P2 无打点基线(抖动<=5%) + prof/baseline"]
-    P2 --> P3["npu-optimization-analysis<br/>P3 硬件校准 + Roofline v2.0 三层下界<br/>(绝对 SLO 或 best_effort)"]
-    P3 --> P4["npu-profiling + plan_p4_scouts.py<br/>P4 4-Expert 并发只读深扫 + 双轨阈值"]
-    P4 --> PLAN["npu-op-optimize<br/>plan_experts.py + Layer 0 Warm-start"]
-    PLAN --> P5A["P5a 4-Expert 无损并行单点<br/>Wave 1 单卡并行 / Wave 2 多卡独占"]
-    P5A --> P4R["P4 独立裁判 Agent<br/>accept / partial_accept / promote_to_full /<br/>retry / rollback / replan / compound_replan / inconclusive"]
-    P4R -->|仅 accept 项| P5B["P5b manage_stack_p5b.py 串行叠加<br/>Layer 0->4, 同层降序 + Tier1/2 冲突分诊与置换"]
-    P5B -->|"next-round (<=3轮)<br/>prof/round_<k>"| P4
-    P5B -->|收敛/达标| P7["P7 + P7.5 集成与验收<br/>make_patches -> verify_stack -> 分级精度 -> prof/final 复核"]
-    P7 --> P8["P8 终局收口 + R5 经验回收<br/>final_report.html + 阶段 MD + 安全 prune"]
+    R3 -->|task=end_to_end| P0["L2 Worker-P0<br/>环境摸排 -> 主控 freeze"]
+    P0 --> P1["L2 Worker-P1<br/>npu-pipeline-analysis"]
+    P1 --> P2["L2 Worker-P2<br/>无打点基线(<=5%) + prof/baseline"]
+    P2 --> P3["L2 Worker-P3<br/>硬件校准 + Roofline v2.0<br/>(绝对 SLO 或 best_effort)"]
+    P3 --> P4P["L2 Worker-P4-Prof<br/>profiling_analysis + profile_summary.json"]
+    P4P --> QC["L1 独立队列管家 (主控零轮询)<br/>阶段五 4x Scout 并发 enqueue<br/>-> FIFO 队列 (入队拦有损)<br/>-> 阶段六单并发一次性 Executor<br/>-> 独立 Hard-Gate Verifier<br/>-> 阶段七原专家多并发复核/回流"]
+    QC -->|"audit + verify-frozen<br/>+ export-p5b"| P5B["L2 Worker-P5b 阶段八<br/>Layer 0->4 串行叠加 + Tier1/2 分诊"]
+    P5B -->|"next-round (<=3轮)<br/>prof/round_<k>"| P4P
+    P5B -->|收敛/达标| P7["L2 Worker-P7 / P7.5<br/>make_patches -> verify_stack -> 精度 -> prof/final"]
+    P7 --> P8["L2 Worker-P8 -> L0 收口<br/>final_report -> R4/R5 沉淀 -> finalize --prune"]
     R3 -->|单个子任务| SUB["对应子 Skill"]
     P8 --> END["终局交付"]
     SUB --> END
@@ -169,7 +167,7 @@ npu-skills/
 │   ├── artifact-contracts.md              # 阶段产物契约、JSON Schema 与 P8 保留白名单
 │   ├── quality-baseline.md                # SkillEvaluator 历史快照与 pytest 回归基线
 │   └── task-input-contract.md             # L1–L4 统一任务输入契约（含 best_effort 模式）
-├── tests/                                 # 21 个测试模块 / 261 项自动化测试（含零 Mock 端到端集成测试）
+├── tests/                                 # 23 个测试模块 / 273 项自动化测试（含零 Mock 端到端集成测试）
 └── skills/
     ├── npu-model-tuning/                  # [SOP 总控] 13 个脚本
     │   ├── SKILL.md
@@ -194,11 +192,11 @@ npu-skills/
     │   ├── assets/                        # hardware_specs.json 及报告模板
     │   ├── references/
     │   └── scripts/                       # calibrate_hardware.py, compute_slo_bounds.py, check_slo_feasibility.py, plan_p4_scouts.py, check_optimization_analysis.py, review_experiment_reports.py
-    ├── npu-op-optimize/                   # [P5 4-Expert 无损执行与 P5b 叠加] 5 个脚本
+    ├── npu-op-optimize/                   # [P5/阶段五-八 异步 FIFO 队列与 P5b 叠加] 6 个脚本
     │   ├── SKILL.md
     │   ├── assets/
     │   ├── references/                    # expert-agents.md, optimization-loop.md, playbooks, fusion-op-catalog.md, warmstart-defaults.md
-    │   └── scripts/                       # plan_experts.py, manage_worktree_lease.py, manage_stack_p5b.py, scan_fusion_ops.py, check_experiment_reports.py
+    │   └── scripts/                       # opt_queue.py, plan_experts.py, manage_worktree_lease.py, manage_stack_p5b.py, scan_fusion_ops.py, check_experiment_reports.py
     └── npu-precision-compare/             # [P7 精度门禁 / 独立比对] 3 个脚本
         ├── SKILL.md
         ├── references/
@@ -212,7 +210,7 @@ npu-skills/
 安装开发测试依赖（见 [`requirements-dev.txt`](./requirements-dev.txt)）后运行全量回归测试与 SkillEvaluator 质量检查：
 
 ```bash
-# 全量单元测试、跨 Skill 契约校验、架构守卫与零 Mock 端到端集成测试（当前 261 passed）
+# 全量单元测试、跨 Skill 契约校验、架构守卫与零 Mock 端到端集成测试（当前 273 passed）
 python3 -m pytest -q
 
 # SkillEvaluator Tier 1 静态质量检查（全部 7 个 Skill < 19,950 字符预算，Grade A）

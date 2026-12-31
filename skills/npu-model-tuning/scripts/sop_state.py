@@ -68,6 +68,219 @@ def now():
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
+SKILLS_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+DEFAULT_MAX_NOTE_LINES = 50
+ORCHESTRATION_MODES = ("thin_orchestrator", "single_agent")
+DISPATCH_STAGES = (
+    "P0", "P1", "P2", "P3", "P4_prof", "P4_P5a_queue",
+    "P4_scout", "P5a", "P4_review", "P5b", "P7", "P7.5", "P8",
+)
+
+
+def _stage_spec(stage, out_dir, round_num, required_prof_dir):
+    prof_dir = required_prof_dir if (stage == "P4_prof" and round_num >= 2 and required_prof_dir) else "prof/baseline"
+    specs = {
+        "P0": {
+            "role": "Worker-P0（环境建档）",
+            "skill": "npu-model-tuning",
+            "upstream": ["agent/input_check.json", "agent/route.json", "agent/experience_recall.json"],
+            "outputs": ["artifacts/env_info.json", "artifacts/model_info.json", "env_intake_report.md"],
+            "tasks": [
+                "运行 env_check.py、check_cards.py 采集环境与空闲卡证据；",
+                "建立隔离分支（或非 git 备份 backup_src/），跑通 smoke/full 基线命令并记录 model_info.json；",
+                "写 env_intake_report.md 并交回 handoff（主 Agent 亲手跑 freeze + validate_artifacts --stage P0）。",
+            ],
+            "verify_cmd": f"validate_artifacts.py --out-dir {out_dir} --stage P0 && sop_state.py freeze --out-dir {out_dir} --file <eval/ref>",
+        },
+        "P1": {
+            "role": "Worker-P1（静态调用链）",
+            "skill": "npu-pipeline-analysis",
+            "upstream": ["artifacts/env_info.json", "artifacts/model_info.json", "agent/experience_recall.json"],
+            "outputs": ["pipeline_breakdown.md", "artifacts/pipeline_scan.json"],
+            "tasks": [
+                "运行 scan_pipeline.py 追查启动命令→Pipeline→模型组件 file:line（最小粒度至组件级）；",
+                "可执行 1-step Forward Hook 时运行 probe_model_info.py 更新 model_info.json；",
+                "完成 5 节纯文本 pipeline_breakdown.md（禁用 Mermaid）并自检 check_pipeline_breakdown.py。",
+            ],
+            "verify_cmd": f"validate_artifacts.py --out-dir {out_dir} --stage P1",
+        },
+        "P2": {
+            "role": "Worker-P2（无打点基线与 Profiling）",
+            "skill": "npu-baseline-benchmark",
+            "upstream": ["pipeline_breakdown.md", "artifacts/env_info.json", "agent/experience_recall.json"],
+            "outputs": ["baseline.json", "baseline_report.md", "artifacts/baseline_stats.json", "artifacts/probes.patch", "prof/baseline/manifest.json"],
+            "tasks": [
+                "先在 NPU_TUNE_PROBE=0 无打点下测权威基线（推理 1+3 抖动 <=5%；训练 20 step 后 10 步）；",
+                "按 Tn 注入可开关打点产出 stage_breakdown 与 probes.patch，测完立即还原源码；",
+                "同口径采集 prof/baseline/ 与 manifest.json（供 P3/P4/P7.5 复用）。",
+            ],
+            "verify_cmd": f"validate_artifacts.py --out-dir {out_dir} --stage P2",
+        },
+        "P3": {
+            "role": "Worker-P3（硬件标定与 Roofline v2.0）",
+            "skill": "npu-optimization-analysis",
+            "upstream": ["baseline.json", "prof/baseline/manifest.json", "artifacts/model_info.json", "agent/experience_recall.json"],
+            "outputs": ["artifacts/hardware_calibration.json", "artifacts/slo_feasibility.json", "slo_feasibility.md"],
+            "tasks": [
+                "运行 calibrate_hardware.py（异常 exit 3 立即落盘阻断并上报主 Agent 转问用户）；",
+                "运行 compute_slo_bounds.py 计算三层下界（T_hw / T_hw_achievable / T_emp，兼容 best_effort 无 SLO）；",
+                "输出 slo_feasibility.md 并跑 check_slo_feasibility.py（marginal/infeasible 交主 Agent 请用户拍板）。",
+            ],
+            "verify_cmd": f"validate_artifacts.py --out-dir {out_dir} --stage P3",
+        },
+        "P4_prof": {
+            "role": "Worker-P4-Prof（Profiling 瓶颈诊断）",
+            "skill": "npu-profiling",
+            "upstream": [f"{prof_dir}/manifest.json", "baseline.json", "pipeline_breakdown.md"],
+            "outputs": ["profiling_analysis.md", "artifacts/profile_summary.json"],
+            "tasks": [
+                f"运行 profile_summary.py {os.path.join(out_dir, prof_dir)} --top 20 --rank 0 --json {os.path.join(out_dir, 'artifacts', 'profile_summary.json')}；",
+                "Round 2/3 额外跑 profile_compare.py 对比 prof/baseline 暴露瓶颈迁移热点；",
+                "输出 profiling_analysis.md（仅诊断不排优先级）。",
+            ],
+            "verify_cmd": f"validate_artifacts.py --out-dir {out_dir} --stage P4",
+        },
+        "P4_P5a_queue": {
+            "role": "Queue Coordinator Sub-Orchestrator（L1 独立队列管家）",
+            "skill": "npu-op-optimize",
+            "upstream": ["profiling_analysis.md", "artifacts/profile_summary.json", "artifacts/slo_feasibility.json", "artifacts/p4_scouts/scout_plan.json", "artifacts/expert_plan.json", "artifacts/opt_queue.json"],
+            "outputs": ["artifacts/opt_queue.json", "artifacts/opt_queue_p5b_export.json", "artifacts/optimization_analysis.json", "artifacts/experiment_reports.json"],
+            "tasks": [
+                "全权托管阶段五/六/七异步 FIFO 流水线（主 Agent 期间零轮询，不接触单点实验日志）；",
+                "阶段五：并发拉起 4× 只读 Scout Workers，边分析边调用 opt_queue.py enqueue（入队即拦截有损），完结后 mark-scout-done；",
+                "阶段六：严格单并发按 FIFO claim 队头，每项新建 1 个一次性纯净 Executor Worker 执行实验+P6 并 complete-exec 释放槽位；",
+                "独立硬门禁：每项交卷后立刻新建 1 个一次性 Hard-Gate Verifier Worker 跑 verify-frozen + opt_queue.py gate-check 落盘 hard_gate（同时可拉起下一项阶段六 Executor）；",
+                "阶段七：门禁落盘后并发拉起原提出专家 Review Worker 调 opt_queue.py review-commit（accept / discard / revise）；",
+                "排空合闸（opt_queue.py next-action 显示 drain_ready=true）后导出 opt_queue_p5b_export.json 并一次性回传 handoff。",
+            ],
+            "verify_cmd": f"opt_queue.py audit --out-dir {out_dir} && sop_state.py verify-frozen --out-dir {out_dir} && opt_queue.py export-p5b --out-dir {out_dir}",
+        },
+        "P4_scout": {
+            "role": "Scout Worker（阶段五单专家只读侦察）",
+            "skill": "npu-optimization-analysis",
+            "upstream": ["profiling_analysis.md", "artifacts/profile_summary.json", "artifacts/p4_scouts/scout_plan.json", "agent/experience_recall.json"],
+            "outputs": ["artifacts/p4_scouts/scout_<role>.json", "artifacts/opt_queue.json"],
+            "tasks": [
+                "仅只读代码与 Profile，覆盖分配的全部 >=5% 组件（无候选须写 verified_clean + file:line）；",
+                "每发现 1 个无损优化点立即调用 opt_queue.py enqueue 入 FIFO 队列，无需等其他专家；",
+                "全部扫完调用 opt_queue.py mark-scout-done 并交简短 handoff。",
+            ],
+            "verify_cmd": f"opt_queue.py status --out-dir {out_dir}",
+        },
+        "P5a": {
+            "role": "Executor Worker（阶段六单并发一次性实测）",
+            "skill": "npu-op-optimize",
+            "upstream": ["artifacts/opt_queue.json", "artifacts/expert_plan.json", "baseline.json"],
+            "outputs": ["experiment_reports/<item_id>.md", "artifacts/experiment_reports.json"],
+            "tasks": [
+                "基于已冻结 Layer 0 基线在独立 worktree + 独占空闲卡上只做当前认领的 1 个单变量改动；",
+                "跑 AB/BA 配对测速（抖动 <=5%）与 P6 安全红线（精度 >=0.999、OOM、AICPU fallback、报错、回退）；",
+                "调用 opt_queue.py complete-exec 释放单并发槽位并立即退出销毁上下文。",
+            ],
+            "verify_cmd": f"opt_queue.py status --out-dir {out_dir}",
+        },
+        "P4_review": {
+            "role": "Review Worker（阶段七原专家复核 / 传统独立裁判）",
+            "skill": "npu-optimization-analysis",
+            "upstream": ["artifacts/opt_queue.json", "artifacts/experiment_reports.json", "artifacts/optimization_analysis.json"],
+            "outputs": ["artifacts/opt_queue.json", "artifacts/experiment_review.json", "experiment_review.md"],
+            "tasks": [
+                "严格尊重独立 Hard-Gate Verifier 落盘的 hard_gate（allow_accept=false 时严禁 accept）；",
+                "结合实测收益与预期差距提交 accept / discard / revise（revise 须带非空 delta_from_prev 且 <= max_revisions=2）。",
+            ],
+            "verify_cmd": f"opt_queue.py status --out-dir {out_dir}",
+        },
+        "P5b": {
+            "role": "Worker-P5b（阶段八串行叠加与两级冲突分诊）",
+            "skill": "npu-op-optimize",
+            "upstream": ["artifacts/opt_queue_p5b_export.json", "artifacts/experiment_review.json", "artifacts/expert_plan.json", "baseline.json"],
+            "outputs": ["artifacts/p5b_stack.json", "optimization_ledger.md", "invasive_candidates.md"],
+            "tasks": [
+                "运行 manage_stack_p5b.py init（Round 2/3 用 extend 或 init --append-round 保留前轮 active_stack）；",
+                "按 Layer 0->4、同层实测降序逐 patch 串行叠加（tier=full，禁 screen）并重跑 P6；",
+                "无收益/劣化/P6 失败走快速剪枝或 Tier 1->Tier 2 冲突分诊，swap/adapt 须实测净胜通过 resolve 硬门禁。",
+            ],
+            "verify_cmd": f"validate_artifacts.py --out-dir {out_dir} --stage P5",
+        },
+        "P7": {
+            "role": "Worker-P7（补丁纯净回放与分级精度验收）",
+            "skill": "npu-precision-compare",
+            "upstream": ["artifacts/p5b_stack.json", "baseline.json", "artifacts/frozen_files.json"],
+            "outputs": ["patches/all.patch", "patches/index.json", "patches/stack_verify.json", "precision_report.md", "artifacts/precision/precision_report.json", "stack_verification.md"],
+            "tasks": [
+                "先 verify-frozen，再运行 make_patches.py（拒绝脏工作区与打点标记，自动剔除已 revert commit）与 verify_stack.py；",
+                "运行 compare_outputs.py 分级精度校验、check_training_invariants.py（训练）与 check_shape_generalization.py（静态图/动态分辨率）。",
+            ],
+            "verify_cmd": f"validate_artifacts.py --out-dir {out_dir} --stage P7 && sop_state.py verify-frozen --out-dir {out_dir}",
+        },
+        "P7.5": {
+            "role": "Worker-P7.5（最终全栈 Profiling 独立审计）",
+            "skill": "npu-profiling",
+            "upstream": ["prof/baseline/manifest.json", "patches/stack_verify.json", "optimization_ledger.md"],
+            "outputs": ["prof/final/manifest.json", "artifacts/profile_compare.json", "final_profiling_analysis.md", "optimization_verification.md"],
+            "tasks": [
+                "在干净集成分支确认 NPU_TUNE_PROBE=0，严格按 prof/baseline/manifest.json 同口径采集 prof/final/；",
+                "运行 profile_compare.py 并填写 optimization_verification.md（verified/mechanism_verified/time_only/failed，failed 必须回查回滚）。",
+            ],
+            "verify_cmd": f"validate_artifacts.py --out-dir {out_dir} --stage P7.5 && sop_state.py verify-frozen --out-dir {out_dir}",
+        },
+        "P8": {
+            "role": "Worker-P8（终局报告与 R4/R5 经验沉淀）",
+            "skill": "npu-model-tuning",
+            "upstream": ["baseline.json", "artifacts/slo_feasibility.json", "artifacts/profile_compare.json", "artifacts/cost_ledger.json", "agent/experience_recall_history.json"],
+            "outputs": ["final_report.md", "final_summary.json", "agent/result_summary.md", "agent/experience_candidates.json", "agent/experience_harvest.json"],
+            "tasks": [
+                "汇总 cost_ledger.py summary，按 8 节模板生成 final_report.md 与 final_summary.json（含 Roofline 理论极限与达成率）；",
+                "先完成 R4 agent/result_summary.md 与 R5 harvest_experience.py（--draft -> 回写 recall_feedback -> 写入本地库 -> promote）；",
+                "注意：不要提前执行 finalize_deliverables.py --prune，交由主 Agent 在 validate P8 & R5 通过后执行。",
+            ],
+            "verify_cmd": f"validate_artifacts.py --out-dir {out_dir} --stage P8 && validate_artifacts.py --out-dir {out_dir} --stage R5 && finalize_deliverables.py --out-dir {out_dir} --prune",
+        },
+    }
+    return specs[stage]
+
+
+def running_notes_path(out_dir):
+    return os.path.join(out_dir, "agent", "running_notes.md")
+
+
+def context_packs_dir(out_dir):
+    return os.path.join(out_dir, "agent", "context_packs")
+
+
+def handoffs_dir(out_dir):
+    return os.path.join(out_dir, "agent", "handoffs")
+
+
+def _ensure_orchestrator_dirs(out_dir, force_notes=False):
+    os.makedirs(context_packs_dir(out_dir), exist_ok=True)
+    os.makedirs(handoffs_dir(out_dir), exist_ok=True)
+    npath = running_notes_path(out_dir)
+    if force_notes or not os.path.exists(npath):
+        with open(npath, "w", encoding="utf-8") as handle:
+            handle.write("# Running Notes（跨阶段硬坑接力，硬限 ≤ 50 行）\n\n")
+
+
+def _load_running_note_items(out_dir):
+    npath = running_notes_path(out_dir)
+    if not os.path.isfile(npath):
+        return []
+    items = []
+    with open(npath, "r", encoding="utf-8") as handle:
+        for line in handle:
+            s = line.strip()
+            if s.startswith("- "):
+                items.append(s)
+    return items
+
+
+def _save_running_note_items(out_dir, items):
+    os.makedirs(os.path.dirname(running_notes_path(out_dir)), exist_ok=True)
+    lines = ["# Running Notes（跨阶段硬坑接力，硬限 ≤ 50 行）", ""] + items
+    with open(running_notes_path(out_dir), "w", encoding="utf-8") as handle:
+        handle.write("\n".join(lines) + "\n")
+
+
 def state_path(out_dir):
     return os.path.join(out_dir, "agent", "state.json")
 
@@ -222,6 +435,7 @@ def cmd_init(args):
     os.makedirs(os.path.join(args.out_dir, "artifacts"), exist_ok=True)
     os.makedirs(os.path.join(args.out_dir, "patches"), exist_ok=True)
     os.makedirs(os.path.join(args.out_dir, "prof"), exist_ok=True)
+    _ensure_orchestrator_dirs(args.out_dir, force_notes=bool(args.force))
     created = now()
     repo = os.path.abspath(args.repo)
     out_dir = os.path.abspath(args.out_dir)
@@ -278,6 +492,7 @@ def cmd_init(args):
         "baseline_commit": args.baseline_commit or "",
         "out_dir": out_dir,
         "execution_profile": args.profile,
+        "orchestration_mode": args.orchestration_mode,
         "phase": "P0",
         "status": "in_progress",
         "created_at": created,
@@ -419,6 +634,145 @@ def cmd_verify_frozen(args):
     result["out_dir"] = os.path.abspath(args.out_dir)
     print(json.dumps(result, ensure_ascii=False, indent=2))
     return 0 if result["ok"] else 1
+
+
+def cmd_note(args):
+    """追加去重跨阶段暗坑至 agent/running_notes.md（硬限 <= max_lines 行，超限按 FIFO 淘汰）。"""
+    out_dir = os.path.abspath(args.out_dir)
+    _ensure_orchestrator_dirs(out_dir)
+    clean_text = " ".join(str(args.text or "").split())
+    if not clean_text:
+        print(json.dumps({"ok": False, "error": "--text 不能为空"}, ensure_ascii=False), file=sys.stderr)
+        return 1
+    suffix = f" ({args.file.strip()})" if getattr(args, "file", None) and args.file.strip() else ""
+    entry = f"- [{args.stage}] {clean_text}{suffix}"
+    items = _load_running_note_items(out_dir)
+    duplicate = entry in items
+    added = False
+    if not duplicate:
+        items.append(entry)
+        added = True
+    max_lines = max(1, int(args.max_lines))
+    pruned_count = 0
+    if len(items) > max_lines:
+        pruned_count = len(items) - max_lines
+        items = items[-max_lines:]
+    _save_running_note_items(out_dir, items)
+    print(json.dumps({
+        "ok": True,
+        "added": added,
+        "duplicate": duplicate,
+        "entry": entry,
+        "total_lines": len(items),
+        "max_lines": max_lines,
+        "pruned_count": pruned_count,
+        "path": running_notes_path(out_dir),
+    }, ensure_ascii=False, indent=2))
+    return 0
+
+
+def cmd_dispatch_pack(args):
+    """为 Thin Orchestrator 生成指定阶段一次性纯净 Worker 的最小充分 Context Pack。"""
+    out_dir = os.path.abspath(args.out_dir)
+    state = load_state(out_dir)
+    errors = validate_state(state)
+    if errors:
+        for error in errors:
+            print(f"[sop_state] state 校验失败：{error}", file=sys.stderr)
+        return 1
+    _ensure_orchestrator_dirs(out_dir)
+    it = state.get("iteration") if isinstance(state.get("iteration"), dict) else {}
+    round_num = int(args.round) if args.round is not None else int(it.get("round", 1) or 1)
+    req_prof = it.get("required_profile_dir") or ""
+    stage = args.stage
+    spec = _stage_spec(stage, out_dir, round_num, req_prof)
+    skill_path = os.path.join(SKILLS_ROOT, spec["skill"], "SKILL.md")
+    handoff_path = os.path.join(handoffs_dir(out_dir), f"{stage}_r{round_num}_handoff.md")
+    pack_path = os.path.join(context_packs_dir(out_dir), f"{stage}_r{round_num}.md")
+    exp_recall = os.path.join(out_dir, "agent", "experience_recall.json")
+    notes = _load_running_note_items(out_dir)
+
+    upstream_status = []
+    for rel in spec["upstream"]:
+        full = os.path.join(out_dir, rel)
+        upstream_status.append({"rel": rel, "path": full, "exists": os.path.exists(full)})
+
+    lines = [
+        f"# 任务：{spec['role']} · {stage} · Round {round_num}",
+        "",
+        "> 由 `sop_state.py dispatch-pack` 生成的一次性纯净上下文包。严禁粘贴完整历史 transcript。",
+        "",
+        "## 目标与目标 Skill",
+        "",
+        f"- 目标子 Skill：`{skill_path}`",
+        f"- 仓库：`{state.get('repo', '')}`（分支：`{state.get('branch', '')}`，基线 commit：`{state.get('baseline_commit', '')}`）",
+        f"- 输出目录：`{out_dir}`",
+        f"- 运行模式：`{state.get('goal', {}).get('mode', '')}` | 指标：`{state.get('goal', {}).get('metric', '')}` | SLO/目标：`{state.get('goal', {}).get('target', '')}` | 精度红线：`{state.get('goal', {}).get('precision', '')}`",
+        f"- 隔离经验文件：`{exp_recall}`（exists=`{os.path.exists(exp_recall)}`）",
+        "",
+        "## 滚动暗坑接力（`agent/running_notes.md`，≤ 50 行）",
+        "",
+    ]
+    if notes:
+        lines.extend(notes)
+    else:
+        lines.append("- 暂无已知暗坑")
+
+    lines += ["", "## 上游必读文件", ""]
+    for u in upstream_status:
+        mark = "x" if u["exists"] else " "
+        lines.append(f"- [{mark}] `{u['path']}`")
+
+    lines += ["", "## 你的任务", ""]
+    for idx, t in enumerate(spec["tasks"], 1):
+        lines.append(f"{idx}. {t}")
+
+    if stage == "P4_P5a_queue":
+        lines += [
+            "",
+            "## L1 队列管家内部 4 类底层子派单模板（L2 一次性 Worker）",
+            "",
+            "- **`scout`（阶段五，4 并发只读）**：只读分配的 `>=5%` 组件与 `scout_plan.json` 专属经验卡片；每发现 1 项无损优化立即跑 `opt_queue.py enqueue`，完结跑 `opt_queue.py mark-scout-done`。",
+            "- **`exec_item`（阶段六，严格单并发、每项新建即毁）**：先 `opt_queue.py claim` 认领队头 1 项 → 在冻结 Layer 0 基线 worktree + 独占空闲卡上做单变量实验 + P6 → 跑 `opt_queue.py complete-exec` 释放单并发槽位并退出。",
+            "- **`hard_gate_item`（独立 Hard-Gate Verifier Worker，每项新建即毁）**：专职执行 `sop_state.py verify-frozen` + `check_experiment_reports.py` + `opt_queue.py gate-check --item-id <id> --frozen-ok <bool>` 写入不可绕过的 `hard_gate`（**绝不由 Root 主 Agent 执行，也不污染队列管家上下文**）。",
+            "- **`review_item`（阶段七，原提出专家多并发）**：读取客观 `hard_gate`（`allow_accept=false` 时硬锁死禁 `accept`），跑 `opt_queue.py review-commit --item-id <id> --expert <role> --decision accept|discard|revise`。",
+            "- **宿主不支持嵌套派发时优雅降级**：由主 Agent 仅调用 `opt_queue.py next-action --out-dir <out_dir>` 读取极简 5 行调度指令派发，**严禁主 Agent 读取任何单点实验长日志或代码 diff**。",
+        ]
+
+    lines += [
+        "",
+        "## 产出与交接要求",
+        "",
+        "- 必填业务产物：" + "、".join(f"`{o}`" for o in spec["outputs"]),
+        f"- **必填交接文件**：`{handoff_path}`（≤ 30 行，含 `pitfalls[]` 新暗坑列表）",
+        "",
+        "## 硬边界（严禁越权）",
+        "",
+        "- **严禁**修改 `agent/state.json`、`artifacts/frozen_files.json`、验收阈值或其他阶段 handoff；",
+        "- **严禁**自行宣告阶段通过（验收失败主 Agent 仅退回精简 `errors[]` 返工，**上限 2 次**，第 3 次阻断上报用户）；",
+        f"- 主 Agent 收卷验收命令：`{spec['verify_cmd']}`",
+        "",
+    ]
+
+    with open(pack_path, "w", encoding="utf-8") as handle:
+        handle.write("\n".join(lines))
+
+    payload = {
+        "ok": True,
+        "stage": stage,
+        "round": round_num,
+        "role": spec["role"],
+        "skill": spec["skill"],
+        "skill_path": skill_path,
+        "context_pack_path": pack_path,
+        "handoff_path": handoff_path,
+        "running_notes_count": len(notes),
+        "upstream": upstream_status,
+        "outputs": spec["outputs"],
+        "verify_cmd": spec["verify_cmd"],
+    }
+    print(json.dumps(payload, ensure_ascii=False, indent=2))
+    return 0
 
 
 def cmd_next_round(args):
@@ -633,6 +987,7 @@ def main():
     init.add_argument("--max-rounds", type=int, default=3, help="多轮瓶颈迁移最大轮数，默认 3")
     init.add_argument("--max-stagnation-rounds", type=int, default=2, help="连续停滞停止阈值，默认 2")
     init.add_argument("--profile", choices=("full", "lite"), default="full", help="执行档位：full（完整文档）或 lite（核心 JSON/门禁）")
+    init.add_argument("--orchestration-mode", choices=ORCHESTRATION_MODES, default="thin_orchestrator", help="编排模式：thin_orchestrator（默认薄总控）或 single_agent")
     init.add_argument("--force", action="store_true")
 
     advance = subparsers.add_parser("advance", help="推进阶段")
@@ -655,6 +1010,19 @@ def main():
     verify_frozen = subparsers.add_parser("verify-frozen", help="校验只读锚点文件 SHA-256")
     verify_frozen.add_argument("--out-dir", required=True)
 
+    note = subparsers.add_parser("note", help="追加去重跨阶段暗坑至 agent/running_notes.md（硬限 <=50 行）")
+    note.add_argument("--out-dir", required=True)
+    note.add_argument("--stage", required=True)
+    note.add_argument("--text", required=True)
+    note.add_argument("--file", default=None)
+    note.add_argument("--max-lines", type=int, default=DEFAULT_MAX_NOTE_LINES)
+
+    dispatch_pack = subparsers.add_parser("dispatch-pack", help="生成一次性纯净阶段 Worker 的最小充分 Context Pack")
+    dispatch_pack.add_argument("--out-dir", required=True)
+    dispatch_pack.add_argument("--stage", choices=DISPATCH_STAGES, required=True)
+    dispatch_pack.add_argument("--round", type=int, default=None)
+    dispatch_pack.add_argument("--json", action="store_true")
+
     next_round = subparsers.add_parser("next-round", help="记录本轮净收益并决定进入下一轮 P4 或停滞停止")
     next_round.add_argument("--out-dir", required=True)
     next_round.add_argument("--gain-pct", type=float, required=True, help="本轮相对上轮端到端净收益%%")
@@ -673,6 +1041,8 @@ def main():
         "resume": cmd_resume,
         "freeze": cmd_freeze,
         "verify-frozen": cmd_verify_frozen,
+        "note": cmd_note,
+        "dispatch-pack": cmd_dispatch_pack,
         "next-round": cmd_next_round,
     }
     return handlers[args.command](args)

@@ -741,6 +741,10 @@ def check_stage(out_dir, stage, errors, warnings, repo=None):
                 errors.append("缺少文件: artifacts/experiment_review.json")
         else:
             require_file(out_dir, "profiling_analysis.md", errors)
+            if not os.path.exists(os.path.join(out_dir, "artifacts", "profile_summary.json")):
+                warnings.append(
+                    "缺少 artifacts/profile_summary.json（建议运行 profile_summary.py --json <out_dir>/artifacts/profile_summary.json 供 route_task.py 自动提取长尾症状）"
+                )
             state_obj = None
             st_file = os.path.join(out_dir, "agent", "state.json")
             if os.path.exists(st_file):

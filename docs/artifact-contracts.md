@@ -14,8 +14,11 @@
 │   ├── hardware_calibration.json    # [npu-optimization-analysis P3] 上板微基准实测校准与异常检测结果
 │   ├── slo_feasibility.json         # [npu-optimization-analysis P3] Roofline v2.0 三层下界与 SLO 判定
 │   ├── p4_scouts/                   # [npu-optimization-analysis P4] 4-Expert 并发只读侦察计划与分域结果
+│   ├── profile_summary.json         # [npu-profiling P4] profile_summary.py --json 结构化指标与长尾算子族
 │   ├── optimization_analysis.json   # [npu-optimization-analysis P4] 优化点清单（证据/收益区间/置信度）
-│   ├── expert_plan.json             # [npu-op-optimize P5] 4-Expert 无损动态路由、冲突组与 Wave 1/2 租约
+│   ├── expert_plan.json             # [npu-op-optimize P5] 4-Expert 无损动态路由、layer0_warmstart 与冲突组
+│   ├── opt_queue.json               # [npu-op-optimize 阶段五-七] 异步 FIFO 队列、hard_gate 与原专家复核账本
+│   ├── opt_queue_p5b_export.json    # [npu-op-optimize] 队列排空导出的 accepted 项（供 P5b 双源兼容）
 │   ├── experiment_reports.json      # [npu-op-optimize P5] 逐项实验报告汇总（执行/性能/精度/P6 安全门/预期符合性）
 │   ├── experiment_review.json       # [npu-optimization-analysis P4] 对 P5 实验报告的复核结论（含 p6_passed）
 │   ├── p5b_stack.json               # [npu-op-optimize P5b] 串行叠加状态机、Tier1/2 分诊与高价值冲突对
@@ -56,7 +59,7 @@
 ├── precision_report.md              # [npu-precision-compare] 精度对比结论与逐层定位可读报告
 ├── stack_verification.md            # [SOP P7] Patch 栈集成验证与全栈复测可读报告
 ├── patches/                         # [SOP P7/P8] 001-*.patch、all.patch、index.json、stack_verify.json
-├── agent/                           # [SOP] plan.md、state.json；[所有任务] route.json、experience_recall.json、input_check.json、input_request.md、result_summary.md、experience_candidates.json、experience_harvest.json；[SLO marginal] slo_decision.json
+├── agent/                           # [SOP] plan.md、state.json、running_notes.md(<=50行)、context_packs/、handoffs/；[所有任务] route.json、experience_recall.json、experience_recall_history.json、input_check.json、input_request.md、result_summary.md、experience_candidates.json、experience_harvest.json；[SLO marginal] slo_decision.json
 ├── final_summary.json               # [SOP P8] 机器可读汇总（与 final_report.md 数字一致）
 ├── final_report.md                  # [SOP P8] 固定 8 节交付报告（prune 前源稿）
 └── final_report.html                # [SOP P8] 离线自包含 HTML 总报告（finalize_deliverables.py 生成）
@@ -207,7 +210,8 @@
 ### `agent/state.json`
 - 由 `sop_state.py init` 初始化；必备字段：`schema_version`、`goal`、`protocol`、`repo`、`out_dir`、`phase`、`status`、`created_at`、`updated_at`、`history`。
 - 新版本同时写入 `input` 块（完整 L1–L4，见 [task-input-contract.md](./task-input-contract.md)）；`goal` 保留兼容。
-- 可选字段：`frozen_files`（只读锚点文件 SHA-256 字典，同步落盘 `artifacts/frozen_files.json`，P5/P7/P7.5/P8 硬校验防篡改）与 `iteration`（多轮瓶颈迁移状态：`round` 1..3、`max_rounds` 硬上限 `3`、`stagnation_rounds`、`max_stagnation_rounds`、`rounds_history`、`converged`、`stop_reason`、`required_profile_dir` 如 `prof/round_2`）。
+- 可选字段：`frozen_files`（只读锚点文件 SHA-256 字典，同步落盘 `artifacts/frozen_files.json`，P5/P7/P7.5/P8 硬校验防篡改）、`orchestration_mode`（`thin_orchestrator` / `single_agent`）与 `iteration`（多轮瓶颈迁移状态：`round` 1..3、`max_rounds` 硬上限 `3`、`stagnation_rounds`、`max_stagnation_rounds`、`rounds_history`、`converged`、`stop_reason`、`required_profile_dir` 如 `prof/round_2`）。
+- 薄总控派单与接力产物：`agent/running_notes.md`（硬限 ≤50 行去重暗坑接力，由 `sop_state.py note` 维护）、`agent/context_packs/<stage>_r<round>.md`（由 `sop_state.py dispatch-pack` 生成）、`agent/handoffs/<stage>_r<round>_handoff.md`（一次性 Worker 交卷摘要，含 `pitfalls[]`）。
 - 阶段只允许 `P0`–`P8`；schema 见 `skills/npu-model-tuning/assets/state.schema.json`。
 
 ### `agent/route.json`

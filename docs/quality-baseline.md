@@ -1,10 +1,13 @@
 # 质量基线
 
-最近更新：2026-12-26。本文件记录 `npu-skills` 当前架构的回归基线：任何改动后，七个 Skill 的 `SKILL.md` 字符数必须严格 `< 19,950`，pytest 必须全部通过。
+最近更新：2026-12-31。本文件记录 `npu-skills` 当前架构的回归基线：任何改动后，七个 Skill 的 `SKILL.md` 字符数必须严格 `< 19,950`（`npu-model-tuning/SKILL.md` 目标 `< 18,800`），pytest 必须全部通过。
 
-## 当前架构摘要（2026-12-26）
+## 当前架构摘要（2026-12-31）
 
-- **Roofline v2.0（P3）**：`calibrate_hardware.py` 上板微基准标定与规格异常检测（`exit 3`）+ 四维硬件规格 + 分段可加三层下界（`T_emp` / `T_hw_achievable` / `T_hw`）+ 6 桶 kernel 诊断（剔除 `AI_CPU`/`TransData`/`Cast`/`Transpose` 可消除开销）；
+- **L0 薄总控（Thin Orchestrator）+ 一次性纯净阶段 Worker**：`sop_state.py` 新增 `dispatch-pack`（覆盖 P0–P8 与 `P4_P5a_queue` 四类子模板）与 `note`（`agent/running_notes.md` 去重且硬限 ≤50 行），`state.schema.json` 增加可选 `orchestration_mode`；
+- **L1 独立队列管家托管的异步 FIFO 流水线（四权分离）**：`opt_queue.py`（36 脚本之一）实现入队有损拦截（共享 `expert_rules.json`）、阶段五 4× Scout 并发入队、阶段六严格单并发一次性 Executor、每项新建一次性独立 Hard-Gate Verifier Worker（`gate-check` 锁死禁绕过与 `screen → full` 自动重入队）、阶段七原专家多并发 `review-commit`（`max_revisions=2`、`delta_from_prev` 去重、全局 `max_experiments` 封顶）；`manage_stack_p5b.py` 双源兼容 `opt_queue.json` 与 `experiment_review.json`；
+- **A1–A4 契约闭环**：P8 先完成 R4/R5 经验沉淀校验再 `--prune`；`plan_experts.py` 顶层剥离 `layer0_warmstart[]` 并自动派生符合 `check_candidates()` 的 `artifacts/optimization_candidates.json`；`npu-profiling` 默认落盘 `artifacts/profile_summary.json` 供 `route_task.py` 提取长尾症状；
+- **Roofline v2.0（P3）**：`calibrate_hardware.py` 上板微基准标定与规格异常检测（`exit 3`）+ 四维硬件规格 + 分段可加三层下界（`T_emp` / `T_hw_achievable` / `T_hw`）+ 6 桶 kernel 诊断 + `best_effort` 无 SLO 压榨模式；
 - **P4 4-Expert 并发只读侦察**：`plan_p4_scouts.py` 分配组件覆盖矩阵（全部 `>=5%` 组件），双轨立项阈值（全局 `>= max(2.0%, noise_floor_pct)` 或阶段 `>=10%`），支持最多 3 轮瓶颈迁移重采（`prof/round_<k>/`）；
 - **P5a 4-Expert 无损并行筛选**：`plan_experts.py` + `manage_worktree_lease.py` 动态 `+Add/-Prune` 四个无损专家（Layer 1–4），默认拦截量化/DiT Cache/稀疏剪枝至 `deferred_lossy_items[]`；
 - **P4 独立裁判与单测/E2E 防误收**：`review_experiment_reports.py` 输出 `accept`（含 `partial_accept`）/ `promote_to_full`（`tier=screen` 强制补跑 `tier=full`）/ `retry` / `rollback` / `replan`（含 `compound_replan`）/ `inconclusive`（`drop_no_e2e_gain` 默认回滚且不写死为全局 `anti_pattern`）；
@@ -32,13 +35,18 @@
 | `npu-op-optimize` | passed | 0 | 100/100 · Grade A |
 | `npu-precision-compare` | passed | 0 | 100/100 · Grade A |
 
-## pytest 基线（2026-12-26）
+## pytest 基线（2026-12-31）
 
 ```bash
 python3 -m pytest -q
 ```
 
-结果：`246 passed`（共 18 个测试模块）：
+结果：`273 passed`（共 23 个测试模块，新增 `test_thin_orchestrator.py`、`test_opt_queue.py`、`test_e2e_pipeline_integration.py`、`test_logic_fixes.py`、`test_best_effort_mode.py`）：
+
+- `tests/test_thin_orchestrator.py`：`sop_state.py init/note/dispatch-pack`、50 行 FIFO 淘汰、`plan_experts.py` 自动派生 `optimization_candidates.json` 与 Layer 0 剥离、`profile_summary.json` P4 告警；
+- `tests/test_opt_queue.py`：`opt_queue.py` FIFO、有损拦截、阶段六单并发、独立 `gate-check` 锁死、`screen → promote_to_full`、三重熔断、排空审计与 P5b 双源对接；
+- `tests/test_e2e_pipeline_integration.py`：零 Mock 端到端全链路集成测试（P0–P8 & R5）；
+- `tests/test_logic_fixes.py` / `tests/test_best_effort_mode.py`：10 项逻辑漏洞修复与无 SLO `best_effort` 模式回归；
 
 - `tests/test_scripts_smoke.py`：全脚本语法、`--help`、跨 Skill 依赖、SKILL.md 引用与 frontmatter 一致性；
 - `tests/test_artifact_schemas.py`：`docs/artifact-contracts.md` 核心契约与历史 JSONL 回退兼容；

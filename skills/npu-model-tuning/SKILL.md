@@ -46,7 +46,7 @@ metadata:
 所有产物写入 `<repo>/perf_reports/<YYYYMMDD>/`（`<out_dir>`，绝不写进技能目录）；完整目录与 JSON Schema 见 [docs/artifact-contracts.md](../../docs/artifact-contracts.md)。核心交付：
 - 终局交付与补丁：`final_report.html`（离线自包含 HTML 总报告）、`final_report.md`、`final_summary.json`、`prof/final/`（最优性能 Profiling）、`patches/`（`finalize_deliverables.py --prune` 可清理中间临时产物）；
 - 统一入口与经验闭环：`agent/route.json`、`agent/input_check.json`、`agent/experience_recall.json`、`agent/result_summary.md`、`agent/experience_candidates.json`、`agent/experience_harvest.json`、`agent/state.json`、`artifacts/frozen_files.json`；
-- 阶段产物：`env_intake_report.md`（P0）、`pipeline_breakdown.md`（P1）、`baseline.json` 与 `baseline_report.md`（P2）、`slo_feasibility.md`（P3）、`profiling_analysis.md` 与 `optimization_analysis.md`（P4）、`experiment_reports/<id>.md` / `optimization_ledger.md` / `invasive_candidates.md`（P5）、`experiment_review.md`（独立复核）、`precision_report.md` 与 `stack_verification.md`（P7）、`final_profiling_analysis.md` 与 `optimization_verification.md`（P7.5）。
+- **端到端产物与门禁**：`agent/state.json`、`agent/running_notes.md`、`agent/context_packs/`、`agent/handoffs/`、`artifacts/frozen_files.json`、`artifacts/opt_queue.json`、`env_intake_report.md`（P0）、`pipeline_breakdown.md`（P1）、`baseline.json` / `baseline_report.md`（P2）、`slo_feasibility.md`（P3）、`profiling_analysis.md` / `artifacts/profile_summary.json` / `optimization_analysis.md`（P4）、`experiment_reports/<id>.md` / `optimization_ledger.md` / `invasive_candidates.md`（P5）、`precision_report.md` / `stack_verification.md`（P7）、`final_profiling_analysis.md` / `optimization_verification.md`（P7.5）。
 
 ## 统一调用流程（R0 → R5，所有任务的唯一入口）
 
@@ -83,7 +83,7 @@ metadata:
 
 ## Instructions
 
-默认启用**多 Agent 模式**（主控串行 + P4 4-Expert 并发只读侦察 + P5a 4-Expert 无损并行 + P4 独立裁判 + 最多 3 轮闭环，见 `references/multi-agent-workflow.md`）；不支持时降级为单 Agent 并在 `plan.md` 记录原因。
+默认启用 **Thin Orchestrator（L0 薄总控）+ 一次性纯净阶段 Worker + L1 独立队列管家（四权分离异步 FIFO 流水线）**，见 `references/multi-agent-workflow.md`。主 Agent 仅负责用户拍板、跑轻量脚本、`dispatch-pack` 发作业、`validate_artifacts`/`verify-frozen` 收作业与维护 `agent/running_notes.md`（≤50 行）；单子任务或不支持子代理时降级为 `single_agent` 并在 `plan.md` 记录原因。
 
 ### 子任务分派（`task != end_to_end`）
 
@@ -108,48 +108,30 @@ metadata:
 - **仅瓶颈诊断**：调用 `npu-profiling`，产出 `<out_dir>/profiling_analysis.md`；
 - **仅精度对齐**：调用 `npu-precision-compare`，产出 `<out_dir>/precision_report.md` 与逐层定位。
 
-### 端到端 SOP 流程（P0 → P8）
+### 端到端 SOP 流程（P0 → P8，薄总控 Dispatch → Verify → Advance 闭环）
 
-仅在 `task=end_to_end` 且 R0–R2 通过后执行；P0 阶段读取 R2 已生成的 `agent/experience_recall.json`，不重复召回。
+仅在 `task=end_to_end` 且 R0–R2 通过后执行；主 Agent 每阶段先跑 `sop_state.py dispatch-pack --out-dir <out_dir> --stage <Px>` 派发一次性纯净 Worker，收卷后亲手跑硬验收命令并用 `sop_state.py note` 摘录暗坑（失败仅退回精简 `errors[]`，上限 2 次）。
 
-1. **P0 接入 · 环境 · 口径（本 SOP 直接执行；经验已在 R2 召回）**
-   - 先运行 `scripts/check_task_inputs.py --task end_to_end --mode <mode> --repo <repo> --entry <entry> --devices <devices> --out-dir <out_dir> --metric <指标> --target <目标>`；`status=blocked` 时按 `<out_dir>/agent/input_request.md` 向用户询问准确值，禁止猜测；`mode` 未提供时先让 `npu-pipeline-analysis/scripts/scan_pipeline.py --suggest-only` 给出建议并等待用户确认；
-   - 运行 `scripts/sop_state.py init --out-dir <out_dir> --repo <repo> --task end_to_end --mode <inference/training> --entry <entry> --devices <devices> --metric <指标> --target <目标> --precision <精度红线>` 初始化 `<out_dir>/agent/plan.md` 与 `<out_dir>/agent/state.json`（支持 `--profile lite` 省略非核心长文档；`state.json` 同时写入 L1–L4 `input` 块、`frozen_files` 与多轮 `iteration` 状态）；随后运行 `scripts/sop_state.py freeze --out-dir <out_dir> --file <eval/loss/reference>` 锁死只读锚点 SHA-256（写入 `artifacts/frozen_files.json`，P5/P7/P7.5/P8 硬校验防篡改）；断点恢复用 `scripts/sop_state.py resume --out-dir <out_dir>`；
-   - 运行 `scripts/env_check.py --repo <repo> --json` 写入 `<out_dir>/artifacts/env_info.json`；CANN/驱动路径异常时用 `--ascend-home` / `--driver-info` 覆盖；运行 `scripts/check_cards.py` 确认目标卡空闲；
-   - 按 `assets/model-info-template.json` 记录 `<out_dir>/artifacts/model_info.json`（未知字段填 `"unknown"`，禁止编造）；
-   - 读取 R2 已生成的 `<out_dir>/agent/experience_recall.json`，把命中经验写入 `env_intake_report.md` 并转成可验证假设（仅作假设，须实测验证）；P0 若通过 `model_info.json` 发现新的模型类型/框架关键词，可补充召回并合并写回，但不得丢弃已有命中；
-   - 建立安全工作区：git 仓库新建 `npu-tuning/<YYYYMMDD>` 分支；非 git 仓库将源码完整备份至 `<out_dir>/backup_src/`（排除 `perf_reports/`）；
-   - 确认并跑通 `smoke` 与 `full` 命令，固化步数、warmup 与精度口径；
-   - 运行 `scripts/validate_artifacts.py --out-dir <out_dir> --stage P0` 校验 P0 产物；汇总输出可读文档 `<out_dir>/env_intake_report.md` 供用户审阅。
-2. **P1 调用链拆解** → 委派 `npu-pipeline-analysis`，产出 `<out_dir>/pipeline_breakdown.md`（含 Markdown 模型结构图 + 模型结构与算子 `file:line` 映射 + Markdown 调用流程图）；运行 `scripts/validate_artifacts.py --out-dir <out_dir> --stage P1` 时会把结构校验委托给 `npu-pipeline-analysis/scripts/check_pipeline_breakdown.py`，未通过不得进入 P2。
-3. **P2 无打点基线 + 分段拆解** → 委派 `npu-baseline-benchmark`：先在不打点条件下测权威基线（推理 1 warmup + 3 次，抖动 `<= 5%`；训练 20-step，后 10 步均值）写 `<out_dir>/baseline.json`；再按 `pipeline_breakdown.md` 的 `Tn` 注入可开关打点产出 `stage_breakdown`（最小粒度到模型组件维度，不拆组件内部）与 `artifacts/probes.patch`（测完还原源码）；并在 Warm-start 前同口径采集 `<out_dir>/prof/baseline/` 与 `manifest.json`（`NPU_TUNE_PROBE=0`，同时供 P3/P4/P7.5 使用）。
-4. **P3 SLO 可行性与 P4 Profiling / 优化点分析**
-   - **P3**：委派 `npu-optimization-analysis` 先跑 `calibrate_hardware.py` 校准硬件，再计算 Roofline v2.0 三层下界（`T_emp` / `T_hw_achievable` / `T_hw`），产出 `<out_dir>/slo_feasibility.md` 与 `<out_dir>/artifacts/slo_feasibility.json`；`infeasible` / `undetermined` 阻断 P5，`marginal` 必须写 `<out_dir>/agent/slo_decision.json` 并经用户批准；
-   - **P4 profiling**：委派 `npu-profiling` 分析 `<out_dir>/prof/baseline/`（Round 1 不覆盖；Round 2/3 采 `prof/round_<k>/` 并对比迁移热点），产出 `<out_dir>/profiling_analysis.md`；
-   - **P4 优化点**：委派 `npu-optimization-analysis` 用 `plan_p4_scouts.py` 并发派发 4 个只读专家全组件（`>=5%`）深扫，按双轨阈值（全局 `>=max(2%,noise)` 或阶段 `>=10%`）合并输出 `optimization_analysis.{md,json}`；Round 2/3 先采 `prof/round_<k>/` 对比迁移热点。
-5. **P5 两阶段优化执行（P4 确定点，P5 做实验，P4 复核）** → 委派 `npu-op-optimize`：
-   - **P5a 并行筛选**：先跑 `plan_experts.py` 与 Layer 0 Warm-start，再按 Wave 1/2 由 `manage_worktree_lease.py` 托管 4-Expert 隔离单变量实验（同卡 AB/BA、冻结基线、`check_cards.py`），并以 `scripts/cost_ledger.py record` 记录每次实验（含失败/回滚）的 NPU 卡时与 Token；
-   - 每项按 P2 同口径测性能、按 `npu-precision-compare` 做精度门禁（`cosine >= 0.999`）并立即检查 **P6 安全红线**（精度、显存/OOM、AICPU fallback、编译、运行时错误、依赖与回退），写入 `<out_dir>/experiment_reports/<id>.md` 与 `<out_dir>/artifacts/experiment_reports.json`（含 `p6_gate`）；完成后跑 `npu-op-optimize/scripts/check_experiment_reports.py` 校验完整性与 `p6_gate` 一致性，并跑 `scripts/sop_state.py verify-frozen --out-dir <out_dir>` 校验只读锚点；
-   - 由独立裁判调用 `npu-optimization-analysis`（`analysis_scope=experiment_review`）输出 `<out_dir>/experiment_review.{md,json}`（`accept`/`promote_to_full`/`partial_accept`/`retry`/`rollback`/`replan`/`compound_replan`/`inconclusive`）；
-   - **P5b 串行叠加**：`manage_stack_p5b.py` 按 Layer 0→4、同层实测降序叠加并复测 P2+P6（冲突走 Tier1/2 分诊与实测置换）；每轮结束调 `sop_state.py next-round`（硬上限 `max_rounds=3`），未达 SLO 且距 `T_hw_achievable >=10%` 则重采 `prof/round_<k>/` 增量深扫，否则收敛进 P7；
-   - 有损/改拓扑/自定义 C++ 算子写入 `invasive_candidates.md` 交用户决策。
-6. **P6 安全实施红线（贯穿 P5a/P5b 全程）**
-   - 每个单点 P5a 实验完成后、进入 P4 复核前必须通过 P6：精度 `cosine >= 0.999`、显存峰值/OOM、AICPU fallback、编译/重编译、运行时错误/日志、依赖与回退可用性；结果写入实验报告 `p6_gate`；
-   - P5b 每步重跑 P6；无收益/劣化/P6 失败交 `manage_stack_p5b.py` 做两级专家分诊与实测置换，全程记入 `optimization_ledger.md`；
-   - git 仓库每个最终固化点单次 commit（前缀 `opt(N):`），失败使用 `git revert` 或在隔离分支恢复，不污染主分支；
-   - 非 git 仓库每点动手前备份至 `<out_dir>/artifacts/backups/<opt_id>/` 并追加 `<out_dir>/artifacts/changes.log`；
-   - 最终交付代码与 patch 严禁残留打点代码（`StageTimer` / `NPU_TUNE_PROBE`）。
-7. **P7 全栈集成复测、精度验收与 P7.5 最终 Profiling 复核**
-   - 先运行 `scripts/sop_state.py verify-frozen --out-dir <out_dir>` 核验只读锚点未漂移，再运行 `scripts/make_patches.py --repo <repo> --base <commit> --output <out_dir>/patches` 导出 `<out_dir>/patches/001-*.patch`、`all.patch` 与 `index.json`（拒绝脏工作区与打点标记，并自动剔除已被 `git revert` 的 commit）；
-   - 随后运行 `scripts/verify_stack.py --repo <repo> --base <commit> --patches <out_dir>/patches --smoke-command "<smoke>" --full-command "<full>"` 在临时 worktree 按序叠加所有 patch 并验证可应用性与 smoke/full；
-   - 叠加全部固化优化后，关闭打点按 P2 同口径复测最终权威性能，调用 `npu-precision-compare` 完成最终输出精度验收（含分级门禁、多 Shape 泛化/训练不变量与开关关闭回归检查），并用 `scripts/cost_ledger.py record` 补记 P7 成本；
-   - **P7.5 最终全栈 Profiling 复核（P8 前硬门禁）**：在干净集成分支加载 `<out_dir>/artifacts/env.applied.sh`（若有），确认 `NPU_TUNE_PROBE=0` 且无未提交改动；按 `prof/baseline/manifest.json` 同口径采集 `<out_dir>/prof/final/` 与 `manifest.json`，调用 `<skills_root>/npu-profiling/scripts/profile_compare.py` 生成 `<out_dir>/final_profiling_analysis.md` 与 `<out_dir>/artifacts/profile_compare.json`，按 `assets/optimization-verification-template.md` 写 `<out_dir>/optimization_verification.md`（`failed` 项须回查/回滚，`time_only` 须附同卡成对性能证据）；
-   - 运行 `scripts/validate_artifacts.py --out-dir <out_dir> --stage P7.5` 硬校验 manifest 同口径、对比产物与生效矩阵，输出 `<out_dir>/stack_verification.md` 并同步 P7.5 结论到 `optimization_ledger.md`。
-8. **P8 报告 · 终局收口与 R5 经验沉淀**
-   - 若 P7.5 回滚了任意项，须重跑 `scripts/make_patches.py` 与 `scripts/verify_stack.py` 刷新 `patches/` 与 `index.json`；运行 `scripts/sop_state.py verify-frozen --out-dir <out_dir>` 与 `scripts/cost_ledger.py summary --out-dir <out_dir> --json <out_dir>/artifacts/cost_summary.json`；
-   - 按 `references/report-template.md` 固定 8 节编写 `<out_dir>/final_report.md`，按 `assets/final-summary-template.json` 生成 `<out_dir>/final_summary.json`，运行 `scripts/validate_artifacts.py --out-dir <out_dir> --stage P8` 校验；
-   - 运行 `scripts/finalize_deliverables.py --out-dir <out_dir> --prune` 生成离线自包含 `final_report.html` 并按白名单清理中间临时产物（可用 `--archive-dir` 归档清理项）；
-   - 进入 R4 → R5：运行 `scripts/harvest_experience.py --out-dir <out_dir> --draft` 与 `harvest_experience.py --out-dir <out_dir>` 沉淀到本地 Skill 经验库，必要时用 `scripts/experience.py promote --from <local> --to <repo>` 脱敏分片回合 Git 仓（跨任务评估经验库净收益可用 `scripts/skill_eval.py`），最后跑 `scripts/validate_artifacts.py --out-dir <out_dir> --stage R5`。
+1. **P0 接入 · 环境 · 口径** → `sop_state.py init` + `route_task --stage P0` + 派发 `Worker-P0` 完成 `env_check.py`、`check_cards.py`、`model_info.json`、分支/备份与 `smoke`/`full` 跑通；主控收卷后**亲手执行 `sop_state.py freeze`** 锁死只读锚点 SHA-256 并跑 `validate_artifacts.py --stage P0`（产出 `env_intake_report.md`）。
+2. **P1 调用链拆解** → 派发 `Worker-P1`（`npu-pipeline-analysis`）产出 `pipeline_breakdown.md`（组件级 `file:line` + 纯文本结构/流程图）与可选 `probe_model_info.py`；主控跑 `validate_artifacts.py --stage P1`。
+3. **P2 无打点基线 + 分段拆解 + `prof/baseline/`** → 派发 `Worker-P2`（`npu-baseline-benchmark`）测权威基线（推理 1+3 抖动 `<= 5%`；训练 20 step 后 10 步）、打点拆解还原并同口径采集 `prof/baseline/`；主控跑 `validate_artifacts.py --stage P2`。
+4. **P3 Roofline v2.0 与 P4 Profiling**
+   - **P3**：`route_task --stage P3` + 派发 `Worker-P3`（`npu-optimization-analysis`）跑 `calibrate_hardware.py` 与 `compute_slo_bounds.py`（兼容 `best_effort` 无 SLO）；主控跑 `validate_artifacts.py --stage P3`，硬件异常/`marginal`/`infeasible` 由主控问用户拍板；
+   - **P4 profiling**：派发 `Worker-P4-Prof`（`npu-profiling`）分析 `prof/baseline/`（Round 2/3 采 `prof/round_<k>/` 并对比迁移热点），落盘 `profiling_analysis.md` 与 `artifacts/profile_summary.json`。
+5. **阶段五/六/七（独立队列管家托管：异步 FIFO + 四权分离）**
+   - 主控跑 `route_task --stage P4`、`plan_p4_scouts.py plan`、`plan_experts.py`（剥离 `layer0_warmstart[]` 并自动生成 `artifacts/optimization_candidates.json`）、冻结 Layer 0、`opt_queue.py init`，随后**仅派发 1 次** `Queue Coordinator Sub-Orchestrator`（`dispatch-pack --stage P4_P5a_queue`，主控期间零轮询）；
+   - 管家内部闭环：阶段五 4× Scout 并发只读边分析边 `enqueue`（入队即拦截有损）→ 阶段六**严格单并发**逐项新建一次性 Executor（隔离 worktree + 独占卡 + `cost_ledger.py` + P6 红线）→ 每项新建一次性**独立 Hard-Gate Verifier Worker**（`verify-frozen` + `check_experiment_reports.py` + `opt_queue.py gate-check`）→ 阶段七原提出专家多并发 `review-commit`（`accept`/`discard`/`revise`，带 `max_revisions=2` 与去重熔断）→ 排空合闸；
+   - 主控仅收 1 次排空答卷，亲手跑 `opt_queue.py audit`、`sop_state.py verify-frozen` 与 `opt_queue.py export-p5b`（不支持嵌套派发时降级为仅调 `opt_queue.py next-action`）。
+6. **阶段八 P5b 串行叠加 + P6 安全红线 + 最多 3 轮闭环**
+   - 派发 `Worker-P5b`（`npu-op-optimize`）跑 `manage_stack_p5b.py init`（Round 2/3 用 `extend`/`init --append-round`），按 Layer 0→4、同层实测降序逐 patch 串行叠加（禁 `tier=screen`）并每步重跑 P2+P6；冲突走 Tier 1/2 专家分诊与实测胜者置换；git 仓每固化点单次 `opt(N):` commit，非 git 仓走 `backups/<opt_id>/`，严禁残留打点；
+   - 主控跑 `validate_artifacts.py --stage P5` 与 `sop_state.py next-round`（硬上限 `max_rounds=3`），需下一轮则回 P4 重采 `prof/round_<k>/`，否则收敛进 P7。
+7. **P7 全栈集成复测与 P7.5 最终 Profiling 复核**
+   - 派发 `Worker-P7`（`npu-precision-compare`）：先 `verify-frozen`，再 `make_patches.py`（拒绝脏工作区/打点，自动剔除 revert commit）→ `verify_stack.py` → 同口径复测 + 分级精度/训练不变量/多 Shape 泛化；
+   - 派发独立 `Worker-P7.5` 按 `prof/baseline/manifest.json` 同口径采 `prof/final/`，跑 `profile_compare.py` 填 `optimization_verification.md`（`failed` 必回查回滚，`time_only` 须成对证据）；主控跑 `validate_artifacts.py --stage P7` & `P7.5` + `verify-frozen`。
+8. **P8 报告 → R4/R5 经验沉淀 → 终局清理收口（严禁提前 `--prune`）**
+   - 若 P7.5 回滚了项，重跑 `make_patches.py` 与 `verify_stack.py`；派发 `Worker-P8` 汇总 `cost_ledger.py summary`，编写 8 节 `final_report.md` 与 `final_summary.json`（含 Roofline 理论极限与达成率）；
+   - **先完成 R4 → R5**：写 `agent/result_summary.md`，跑 `harvest_experience.py --draft` 与 `harvest_experience.py` 写入本地 Skill 经验库并可经 `experience.py promote` 回合 Git 仓；
+   - **最后收口**：主控亲手跑 `validate_artifacts.py --stage P8`、`validate_artifacts.py --stage R5` 与 `verify-frozen`，全部通过后再跑 `scripts/finalize_deliverables.py --out-dir <out_dir> --prune` 生成离线 `final_report.html` 并按白名单清理临时产物（`--archive-dir` 可归档清理项）。
 
 ## Available Scripts
 
@@ -163,7 +145,8 @@ metadata:
 | `scripts/harvest_experience.py` | R5：读取经验候选，校验/去重后新增或更新经验，生成 `experience_harvest.json` | `--out-dir <dir>`, `--candidates <json>`, `--store <dir>` |
 | `scripts/verify_stack.py` | 在临时 worktree 按序应用 patch 并跑 smoke/full 验证 | `--repo <dir>`, `--base <sha>`, `--patches <dir>`, `--smoke-command <cmd>`, `--full-command <cmd>`, `--command <cmd>`（兼容） |
 | `scripts/make_patches.py` | 按 `opt(N):` commit 生成独立 patch 与 `<out_dir>/all.patch`；拒绝脏工作区与打点标记 | `--repo <dir>`, `--base <sha>`, `--output <dir>` |
-| `scripts/sop_state.py` | 初始化/推进/恢复状态、只读锚点 SHA-256 冻结校验与多轮迭代控制 | `init` / `advance` / `status` / `resume` / `freeze` / `verify-frozen` / `next-round` |
+| `scripts/sop_state.py` | 状态机、SHA-256 锚点冻结、多轮控制、`dispatch-pack` 自动派单与 `note` 暗坑接力 | `init` / `advance` / `status` / `resume` / `freeze` / `verify-frozen` / `note` / `dispatch-pack` / `next-round` |
+| `<skills_root>/npu-op-optimize/scripts/opt_queue.py` | L1 独立队列管家托管的异步 FIFO 优化点队列（四权分离与三重熔断） | `init`/`enqueue`/`mark-scout-done`/`claim`/`complete-exec`/`gate-check`/`review-commit`/`next-action`/`audit`/`export-p5b`/`status` |
 | `scripts/validate_artifacts.py` | 按阶段校验产物齐全性、manifest 同口径、生效矩阵与 R5 经验回收 | `--out-dir <dir>`, `--stage <P0..P8/R5/all>`, `--json <out>`, `--strict` |
 | `<skills_root>/npu-profiling/scripts/profile_compare.py` | P7.5 baseline vs final profile 对比（step_trace 占比、Task Type、Top-N 新增/消失 kernel 与算子） | `--baseline <dir>`, `--final <dir>`, `--json <out>`, `--top 20`, `--rank 0` |
 | `scripts/cost_ledger.py` | 全口径 NPU 卡时与 LLM Token 成本账本（含失败/回滚） | `record` / `summary` |

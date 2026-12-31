@@ -72,7 +72,7 @@ P5 采用**两阶段验证**：
    `python <skills_root>/npu-model-tuning/scripts/route_task.py --task op_optimize --out-dir <out_dir> --query "<算子/模型/框架>"`。
    该脚本读取 `agent/input_check.json`，按 `optimization` 域召回 `common` + 4 专家历史优化/避坑经验（不含 `env_setup`/`roofline_profiling` 噪音），写入 `<out_dir>/agent/experience_recall.json` 与 `agent/route.json`；`plan_experts.py` 会将每位专家的 `effective_experience_cards` 直接内联到 `expert_plan.json`（上游已有召回结果时复用，`--force-recall` 可刷新）。无命中时写入空数组 `[]` 并标记 `no_match`，**不得跳过**。采用经验时在台账标注 `experience_id`，并须以实测证据为准。
 1. **执行前门禁（P3/P4 → P5 接口）**：读取 `<out_dir>/artifacts/slo_feasibility.json` 与 `<out_dir>/artifacts/optimization_analysis.json`；`verdict.state=infeasible` / `undetermined` 时停止并回告用户；`marginal` 时读取 `<out_dir>/agent/slo_decision.json`，仅 `status=approved` 才继续；`optimization_analysis.json` 的 `items[]` 作为实验队列与收益预期来源。`do_not_pursue[]` 一律不执行；`analysis_track=code_logic` 且 `gain_basis=pending_measurement` 的项同样进入 P5 实验队列（很多冗余操作仅靠代码审查即可发现），按 `measurement_plan` 验证，未验证前不得计入固化收益；有损方案、改变分布式启动拓扑/`world_size` 与自定义 C++/AscendC 编译算子只写入 `invasive_candidates.md` 决策清单，不自动实施。
-2. **生成 4-Expert 无损专家计划 & 扫描融合算子**：先运行 `scripts/plan_experts.py --out-dir <out_dir> --devices <卡列表> --world-size <N>`，按 Roofline v2 信号动态 `+Add/-Prune` 四个无损专家（`cpu_host` L1 / `npu_compute` L2 / `comm_parallel` L3 / `memory_graph` L4），默认拦截量化/DiT Cache/剪枝等有损项至 `deferred_lossy_items[]`（仅用户显式批准时加 `--allow-lossy`），并生成 Wave 1 单卡并行 / Wave 2 多卡独占租约与 Layer 0→4 叠加顺序（角色卡见 `references/expert-agents.md`）；再运行 `scripts/scan_fusion_ops.py --detail --json <out_dir>/artifacts/fusion_ops.json` 校验本机接口。
+2. **生成 4-Expert 计划 & 初始化 FIFO 队列**：先运行 `scripts/plan_experts.py --out-dir <out_dir> --devices <卡列表> --world-size <N>`（顶层剥离 `layer0_warmstart[]`，并自动生成 `artifacts/optimization_candidates.json`）；在默认异步 FIFO 模式下配合 `scripts/opt_queue.py init` 由 L1 独立队列管家托管：阶段五 4 专家边侦察边 `enqueue`（入队即拦截有损），阶段六严格单并发每项新建一次性 Executor（`claim` → 实测+P6 → `complete-exec`），每项交卷新建独立 **Hard-Gate Verifier Worker** 执行 `opt_queue.py gate-check` 落盘客观 `hard_gate`（禁 `tier=screen` 直进 P5b），再由原提出专家多并发 `review-commit`（`accept`/`discard`/`revise`，带 `max_revisions=2`、`delta_from_prev` 去重与全局 `max_experiments` 熔断）；同时跑 `scripts/scan_fusion_ops.py --detail --json <out_dir>/artifacts/fusion_ops.json` 校验本机接口。
 3. **建立 P5a 并行单点实验队列（一项实验 = 一个 Agent = 一个变量 = 一张独占空闲卡）**：
    - 按 `optimization_analysis.json` 的 `priority_rank` 为每个 `items[]` 建立独立实验；`warmstart=true` 的环境变量组作为 P5 前置基础项先成组实验，不参与后续 `priority_rank` 排队，融合算子逐个替换；
    - 每个实验 Agent 通过 `scripts/manage_worktree_lease.py acquire --out-dir <out_dir> --item-id <id> --devices <卡号> --repo <repo>` 申请独占卡锁、隔离 worktree、独立日志目录与独立 `ASCEND_OPP_CACHE`，并用 `manage_worktree_lease.py run --timeout <sec> -- <cmd>` 执行（结束后 `release` 释放）；禁止多个优化点混在同一轮，P5a 所有实验均从 **Warm-start 后的同一冻结基线** 出发；
@@ -86,8 +86,8 @@ P5 采用**两阶段验证**：
    - 每项输出 `<out_dir>/experiment_reports/<item_id>.md`（模板见 `assets/experiment-report-template.md`），并把结构化结果追加到 `<out_dir>/artifacts/experiment_reports.json`；报告必须写清：独占卡与卡空闲证据、改了什么、`standalone_gain`、是否达到 `expected_gain_pct`/`measurement_plan` 的预期、P6 安全门结果、是否可复现、建议（继续复核/回退/换方案）；
    - 实验失败或冲突也要写报告（`status=failed` / `blocked`），不得静默跳过；全部 P5a 报告写完后运行 `python scripts/check_experiment_reports.py --out-dir <out_dir>` 校验结构完整性、`expert_plan.json` 角色一致性与 `p6_gate` 逻辑一致性（`phase=screening` 允许精度/抖动未通过的报告流转至 P4 裁判判 `rollback`/`retry`；`phase=stacking` 严格拦截 `tier=screen`、精度/P6 失败与抖动超限）。
 5. **P4 实验复核（P5a → P5b 接口，提案与裁判解耦）**：把每项 `experiment_reports/<item_id>.md` 与 `artifacts/experiment_reports.json` 交给独立于实施方的架构师/裁判运行 `npu-optimization-analysis`（`analysis_scope=experiment_review`），对照 `expected_gain_pct` / `confidence` / `measurement_plan` 与 `p6_gate` 判定 `accept`（含 `partial_accept`）/ `promote_to_full` / `retry` / `rollback` / `replan`（含 `compound_replan`）/ `inconclusive`（`drop_no_e2e_gain` 不写死为全局 `anti_pattern`）；只有 `accept` 项进入 P5b 串行叠加。
-6. **P5b 串行叠加（只叠加 P4 `accept` 项，`manage_stack_p5b.py` 托管）**：
-   - 运行 `scripts/manage_stack_p5b.py init --out-dir <out_dir>` 初始化 `artifacts/p5b_stack.json`（跨层 Layer 0→4，**同层按 P5a 实测 `standalone_gain_pct` 降序**）；
+6. **P5b 串行叠加（只叠加 `accept` 项，`manage_stack_p5b.py` 双源兼容托管）**：
+   - 运行 `scripts/manage_stack_p5b.py init --out-dir <out_dir>` 初始化 `artifacts/p5b_stack.json`（自动兼容 `artifacts/opt_queue.json` 中的 `accepted` 项与传统 `experiment_review.json`；跨层 Layer 0→4，**同层按实测 `standalone_gain_pct` 降序**）；
    - 每叠加一个点先 `git apply --check`，按 P2 完整端到端（`tier=full`，禁 `tier=screen`）复测并重跑 P6，随后 `manage_stack_p5b.py record`；
    - 无显著收益/劣化/P6 失败时触发两级专家冲突分诊：先 **Tier 1 同专家** 排查本层前序项，无关则 `escalate` 至 **Tier 2 跨专家**（HBM/断图/Layout/CPU核/同文件）；`swap`/`adapt` 须实测 `S\{X}+B > S` 通过 `resolve` 硬门禁，高价值冲突对（均 `>=5%`）自动进入下轮 `compound_replan`；
    - 台账同时记录 `standalone_gain`、`stacked_gain`、`swap`/淘汰决策与累计值；
@@ -103,7 +103,8 @@ P5 采用**两阶段验证**：
 
 | Script | Purpose | Arguments |
 |---|---|---|
-| `scripts/plan_experts.py` | 生成 4-Expert 无损路由、有损拦截、冲突组预检与 Wave 1/2 租约计划 | `--out-dir <dir>`, `--devices <0,1,...>`, `--world-size <N>`, `--slo-json`, `--analysis-json`, `--hbm-peak-pct`, `--oom-detected`, `--allow-lossy` |
+| `scripts/opt_queue.py` | 异步 FIFO 优化队列（入队有损拦截、阶段六单并发、独立 `gate-check`、阶段七原专家复核与三重熔断） | `init`/`enqueue`/`mark-scout-done`/`claim`/`complete-exec`/`gate-check`/`review-commit`/`next-action`/`audit`/`export-p5b`/`status` |
+| `scripts/plan_experts.py` | 生成 4-Expert 无损路由、Layer 0 剥离、自动派生 `optimization_candidates.json` 与冲突组预检 | `--out-dir <dir>`, `--devices <0,1,...>`, `--world-size <N>`, `--slo-json`, `--analysis-json`, `--hbm-peak-pct`, `--oom-detected`, `--allow-lossy` |
 | `scripts/manage_worktree_lease.py` | P5a 卡锁、隔离 worktree/`ASCEND_OPP_CACHE` 与超时进程组强杀托管 | `acquire/run/release/status --out-dir <dir> --item-id <id>` |
 | `scripts/manage_stack_p5b.py` | P5b 串行叠加状态机：同层实测降序、Tier1/Tier2 专家冲突分诊与实测胜者置换 | `init/record/escalate/resolve/status --out-dir <dir>` |
 | `scripts/scan_fusion_ops.py` | 扫描当前 `torch_npu` 实际导出的 `npu_*` 融合算子并按族分组 | `--grep <kw>`, `--detail`, `--json <out>` |

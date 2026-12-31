@@ -254,12 +254,52 @@ def _load_state_or_fail(out_dir: str) -> dict[str, Any]:
 def _build_accept_queue_items(out_dir: str) -> tuple[list[dict[str, Any]], str | None, dict[str, Any]]:
     review_path = os.path.join(out_dir, "artifacts", "experiment_review.json")
     reports_path = os.path.join(out_dir, "artifacts", "experiment_reports.json")
-    if not os.path.isfile(review_path) or not os.path.isfile(reports_path):
-        raise FileNotFoundError("缺少 artifacts/experiment_review.json 或 artifacts/experiment_reports.json")
+    opt_queue_path = os.path.join(out_dir, "artifacts", "opt_queue.json")
+    plan_obj = _load_json_optional(os.path.join(out_dir, "artifacts", "expert_plan.json")) or {}
+
+    # 双源兼容：优先兼容既有 experiment_review.json + experiment_reports.json；
+    # 若不存在传统 review 文件但存在异步 FIFO 队列 opt_queue.json，则直接提取 accepted 项。
+    if not (os.path.isfile(review_path) and os.path.isfile(reports_path)):
+        if os.path.isfile(opt_queue_path):
+            q_obj = _load_json(opt_queue_path)
+            queue: list[dict[str, Any]] = []
+            metric_name: str | None = None
+            for it in (q_obj.get("items") or []):
+                if not isinstance(it, dict) or it.get("status") != "accepted":
+                    continue
+                hg = it.get("hard_gate") or {}
+                er = it.get("exec_result") or {}
+                if hg.get("allow_accept") is not True:
+                    continue
+                if str(er.get("tier") or "").strip().lower() == "screen":
+                    continue
+                if metric_name is None and er.get("metric"):
+                    metric_name = str(er["metric"])
+                role = str(it.get("expert_role") or "npu_compute")
+                layer = int(it.get("edit_layer", ROLE_DEFAULT_LAYER.get(role, 2)))
+                item_entry: dict[str, Any] = {
+                    "id": str(it["item_id"]),
+                    "name": str(it.get("title") or it["item_id"]),
+                    "expert_role": role,
+                    "edit_layer": layer,
+                    "priority_rank": int(it.get("seq", 9999)),
+                    "standalone_gain_pct": float(er.get("gain_pct", 0.0) or 0.0),
+                    "change_scope": list(it.get("change_scope") or ([it["file_line"]] if it.get("file_line") else [])),
+                    "status": "pending",
+                }
+                if hg.get("retention_role") == "enabler":
+                    item_entry["retention_role"] = "enabler"
+                    if isinstance(hg.get("enables_item_ids"), list):
+                        item_entry["enables_item_ids"] = [str(x) for x in hg["enables_item_ids"] if str(x).strip()]
+                    if hg.get("compound_e2e_gain_pct") is not None:
+                        item_entry["compound_e2e_gain_pct"] = float(hg["compound_e2e_gain_pct"])
+                queue.append(item_entry)
+            queue.sort(key=_sort_key)
+            return queue, metric_name, plan_obj
+        raise FileNotFoundError("缺少 artifacts/experiment_review.json + experiment_reports.json 或 artifacts/opt_queue.json")
 
     review_obj = _load_json(review_path)
     reports_obj = _load_json(reports_path)
-    plan_obj = _load_json_optional(os.path.join(out_dir, "artifacts", "expert_plan.json")) or {}
     analysis_obj = _load_json_optional(os.path.join(out_dir, "artifacts", "optimization_analysis.json")) or {}
 
     reports_by_id = {

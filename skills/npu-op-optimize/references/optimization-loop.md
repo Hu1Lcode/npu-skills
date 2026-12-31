@@ -21,7 +21,17 @@ P5 分为两个阶段：
 | **P4 实验复核** | 可按完成顺序流式复核 | P5a 逐项报告 | `experiment_review.json`（`accept` / `promote_to_full` / `retry` / `rollback` / `replan` / `compound_replan` / `inconclusive`） | 只放行 `accept` 项进入叠加 |
 | **P5b 串行叠加** | 严格串行，一次只加一个 patch | 当前已集成栈（第一次为冻结基线） | `stacked_gain`、累计收益、逐步 P6 结果 | 发现交互影响，形成最终固化栈 |
 
-### 4-Expert 无损路由与波次租约（P5a 前置）
+### 异步 FIFO 优化队列与四权分离（`opt_queue.py`，推荐默认）
+
+在端到端 Thin Orchestrator 模式下，由 **L1 独立队列管家（Queue Coordinator Sub-Orchestrator）** 托管阶段五/六/七（主 Agent 仅发 1 次、收 1 次排空答卷，零轮询污染）：
+
+1. **阶段五（4× Scout Workers 并发只读）**：边分析边跑 `scripts/opt_queue.py enqueue` 按 FIFO 入队；入队瞬间自动调用 `assets/expert_rules.json` 拦截量化/DiT Cache/稀疏剪枝至 `deferred_lossy_items[]`；完结后跑 `mark-scout-done`。
+2. **阶段六（严格单并发，每项新建即毁 Executor Worker）**：先冻结 Layer 0（`plan_experts.py` 顶层 `layer0_warmstart[]`），每次 `opt_queue.py claim` 认领队头 1 项，在隔离 worktree + 独占空闲卡上完成单变量实测与 P6 红线后调 `complete-exec` **立即释放槽位并销毁上下文**。
+3. **独立硬门禁（每项新建即毁 Hard-Gate Verifier Worker）**：与阶段六取下一项异步并行，专职跑 `sop_state.py verify-frozen` + `check_experiment_reports.py` + `opt_queue.py gate-check` 落盘客观 `hard_gate`（**绝不由 Root 主 Agent 或队列管家代跑**）；`tier=screen` 强制自动追加 `tier_required=full` 跟进项（不消耗 `revision`）。
+4. **阶段七（原提出专家多并发 Review Workers）**：基于客观 `hard_gate` 跑 `opt_queue.py review-commit` 提交 `accept` / `discard` / `revise`（`allow_accept=false` 时硬锁死禁止 `accept`；`revise` 必填且去重 `delta_from_prev`、受 `max_revisions=2` 与全局 `max_experiments` 封顶）。
+5. **排空合闸 → 阶段八 P5b**：`opt_queue.py next-action` 显示 `drain_ready=true` 后交回主 Agent 亲手 `audit` + `verify-frozen` + `export-p5b`；`manage_stack_p5b.py init` 已双源兼容 `artifacts/opt_queue.json` 与传统 `experiment_review.json`。
+
+### 4-Expert 无损路由与波次租约（兼容/批量前置）
 
 调用 `scripts/plan_experts.py --out-dir <out_dir> --devices <0,1,...> --world-size <N>` 生成 `artifacts/expert_plan.json` 与 `expert_plan.md`：
 

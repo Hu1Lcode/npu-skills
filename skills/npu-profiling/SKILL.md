@@ -39,6 +39,7 @@ metadata:
 ### Standardized Outputs
 - `<out_dir>/prof/` 与 `<out_dir>/prof/manifest.json`（采集模式下持久化原始产物及配置元数据）；
 - `<out_dir>/artifacts/npu_smi.csv`（采集期间的 HBM / AICore% / 功耗 / 温度遥测）；
+- `<out_dir>/artifacts/profile_summary.json`（`profile_summary.py --json` 默认结构化输出，供 `route_task.py` 提取长尾算子族症状与 P4 侦察复用）；
 - `<out_dir>/profiling_analysis.md`：包含瓶颈分型、Task Type 占比、Top-N 热点、根因分析以及「候选方向（诊断参考，未排序、未定量）」；正式排序与收益区间不在本报告；
 - P7.5 模式额外产出：`<out_dir>/final_profiling_analysis.md` 与 `<out_dir>/artifacts/profile_compare.json`（baseline vs final 的 step_trace、Task Type、Top-N kernel/算子对比）；
 - `<out_dir>/agent/result_summary.md`：R4 统一结果摘要（模板见 `<skills_root>/npu-model-tuning/assets/result-summary-template.md`）；
@@ -57,7 +58,7 @@ metadata:
    - **独立分析模式**：直接使用用户提供的已有 `<out_dir>/prof/`（或 `--profile-dir`），不要求上卡；
    - **独立采集模式或补充采集**：使用 `torch_npu.profiler` 包住目标流水线，推理默认仅采主 rank 且 denoise steps 降为 **5 步**；训练采 **3–5 个 step**（避免产生 GB 级 trace）；开启 `ProfilerActivity.CPU + NPU` 与 `_ExperimentalConfig(profiler_level=Level1, aic_metrics=PipeUtilization)`；同步运行 `scripts/npu_monitor.py` 记录 `npu-smi`，并在 `<out_dir>/prof/manifest.json` 记录命令、步数与版本；
    - **补充采集门禁**：仅当 `step_trace_time.csv` / `kernel_details.csv` 缺失、数据明显不完整，或单卡 profile 显示 `Communication(Not Overlapped) > 10%`、step 抖动 > 5% 且无法解释、多卡扩展明显非线性/疑似慢卡时启用；默认单 rank，全 rank 采集必须经用户确认，并在 `profiling_analysis.md` 记录 `profile_scope` 与 `supplement_reason`。
-2. **Analyze key metrics（汇总核心指标）**：运行 `scripts/profile_summary.py` 解析 step_trace_time / kernel_details / op_statistic(s) CSV 文件（缺失回退 op_summary CSV；kernel_details 无 Task Type 时按 Accelerator Core 聚合），多 rank 场景用 `--rank N` 指定目标 rank。
+2. **Analyze key metrics（汇总核心指标）**：运行 `python scripts/profile_summary.py <prof_dir> --top 20 --rank 0 --json <out_dir>/artifacts/profile_summary.json` 解析 step_trace_time / kernel_details / op_statistic(s) CSV 文件（缺失回退 op_summary CSV；kernel_details 无 Task Type 时按 Accelerator Core 聚合），多 rank 场景用 `--rank N` 指定目标 rank；结构化 JSON 落盘供 `route_task.py` 自动提取 `AICPU`/`TransData`/`Cast`/`aclrtFreePhysical` 等症状。
 3. **Classify bottlenecks（瓶颈分型与下钻）**：
    - 依据 Computing / Communication / Free 占比判定计算受限、通信受限或调度/Hostbound；
    - 检查 AICPU 回退、小算子下发瓶颈（即使 Free ≤ 20%，也要做 launch 次数/累计时间与 `Duration < 10 us` kernel 占比的快速检查）、内存搬运（memcpy/format_cast）、快慢卡不均与 Roofline/MFU。
@@ -78,8 +79,8 @@ metadata:
 
 调用示例（`run_script` 或终端执行）：
 ```bash
-# run_script("scripts/profile_summary.py", "<out_dir>/prof --top 20 --rank 0")
-python scripts/profile_summary.py <out_dir>/prof --top 20 --rank 0
+# run_script("scripts/profile_summary.py", "<out_dir>/prof --top 20 --rank 0 --json <out_dir>/artifacts/profile_summary.json")
+python scripts/profile_summary.py <out_dir>/prof --top 20 --rank 0 --json <out_dir>/artifacts/profile_summary.json
 
 # run_script("scripts/npu_monitor.py", "--interval-ms 1000 --duration 300 --output <out_dir>/artifacts/npu_smi.csv")
 python scripts/npu_monitor.py --interval-ms 1000 --duration 300 --output <out_dir>/artifacts/npu_smi.csv
@@ -89,7 +90,7 @@ python scripts/npu_monitor.py --interval-ms 1000 --duration 300 --output <out_di
 
 ### Example 1：仅分析已有 Profiling 目录
 ```bash
-python scripts/profile_summary.py /path/to/prof_dir --top 20 --json /tmp/summary.json
+python scripts/profile_summary.py /path/to/prof_dir --top 20 --json <out_dir>/artifacts/profile_summary.json
 # 结合 references/profiling-analysis.md 与 diagnosis-playbook.md 输出 profiling_analysis.md
 ```
 
@@ -97,7 +98,7 @@ python scripts/profile_summary.py /path/to/prof_dir --top 20 --json /tmp/summary
 ```bash
 python scripts/npu_monitor.py --interval-ms 1000 --duration 180 --output /path/to/repo/perf_reports/20261130/artifacts/npu_smi.csv &
 bash /path/to/repo/run_with_profiler.sh
-python scripts/profile_summary.py /path/to/repo/perf_reports/20261130/prof --top 20
+python scripts/profile_summary.py /path/to/repo/perf_reports/20261130/prof --top 20 --json /path/to/repo/perf_reports/20261130/artifacts/profile_summary.json
 ```
 
 ## Prerequisites

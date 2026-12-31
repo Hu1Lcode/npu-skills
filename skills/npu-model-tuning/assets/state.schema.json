@@ -66,6 +66,7 @@
     "baseline_commit": {"type": "string"},
     "out_dir": {"type": "string"},
     "execution_profile": {"enum": ["full", "lite"]},
+    "orchestration_mode": {"enum": ["thin_orchestrator", "single_agent"]},
     "phase": {
       "enum": ["P0", "P1", "P2", "P3", "P4", "P5", "P6", "P7", "P7.5", "P8"]
     },

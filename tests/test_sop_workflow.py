@@ -716,10 +716,12 @@ def test_verify_stack_reports_smoke_full(tmp_path: Path):
     repo = make_git_repo(tmp_path)
     base = git(repo, "rev-parse", "HEAD").stdout.strip()
     patch_dir = _make_patch_dir(repo, tmp_path, base)
+    ok_cmd = f'"{sys.executable}" -c "raise SystemExit(0)"' if sys.platform == "win32" else "true"
+    bad_cmd = f'"{sys.executable}" -c "raise SystemExit(1)"' if sys.platform == "win32" else "false"
     result = run_script(
         "verify_stack.py", "--repo", str(repo), "--base", base,
         "--patches", str(patch_dir),
-        "--smoke-command", "true", "--full-command", "false",
+        "--smoke-command", ok_cmd, "--full-command", bad_cmd,
     )
     assert result.returncode == 1
     payload = json.loads((patch_dir / "stack_verify.json").read_text(encoding="utf-8"))
@@ -734,10 +736,12 @@ def test_verify_stack_skips_full_after_smoke_failure(tmp_path: Path):
     repo = make_git_repo(tmp_path)
     base = git(repo, "rev-parse", "HEAD").stdout.strip()
     patch_dir = _make_patch_dir(repo, tmp_path, base)
+    ok_cmd = f'"{sys.executable}" -c "raise SystemExit(0)"' if sys.platform == "win32" else "true"
+    bad_cmd = f'"{sys.executable}" -c "raise SystemExit(1)"' if sys.platform == "win32" else "false"
     result = run_script(
         "verify_stack.py", "--repo", str(repo), "--base", base,
         "--patches", str(patch_dir),
-        "--smoke-command", "false", "--full-command", "true",
+        "--smoke-command", bad_cmd, "--full-command", ok_cmd,
     )
     assert result.returncode == 1
     payload = json.loads((patch_dir / "stack_verify.json").read_text(encoding="utf-8"))

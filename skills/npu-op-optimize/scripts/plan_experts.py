@@ -642,6 +642,19 @@ def build_plan(
                 })
 
     stack_candidates.sort(key=lambda x: (x["edit_layer"], x["priority_rank"], str(x["id"])))
+    layer0_warmstart = [
+        {
+            "id": it["id"],
+            "name": it["name"],
+            "expert_role": it["expert_role"],
+            "edit_layer": 0,
+            "priority_rank": it["priority_rank"],
+            "file_line": it.get("file_line") or "",
+            "note": "P5a/FIFO 队列启动前先冻结为统一起点基线",
+        }
+        for it in stack_candidates
+        if it.get("warmstart")
+    ]
     stack_order = [
         {
             "order": idx,
@@ -682,6 +695,7 @@ def build_plan(
 
     return {
         "schema_version": "2.0",
+        "execution_mode": "single_concurrency_fifo_queue",
         "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "mode": mode,
         "world_size": world_size,
@@ -702,6 +716,7 @@ def build_plan(
         "experts": experts_payload,
         "active_experts": active_experts,
         "pruned_experts": pruned_experts,
+        "layer0_warmstart": layer0_warmstart,
         "waves": waves,
         "stack_order": stack_order,
         "conflict_groups": conflict_groups,
@@ -711,12 +726,103 @@ def build_plan(
             "active_expert_count": len(active_experts),
             "pruned_expert_count": len(pruned_experts),
             "total_input_items": len(raw_items),
+            "layer0_warmstart_count": len(layer0_warmstart),
             "scheduled_item_count": len(stack_order),
             "deferred_lossy_count": len(deferred_lossy),
             "unassigned_item_count": len(unassigned_items),
             "wave_count": len(waves),
             "conflict_group_count": len(conflict_groups),
         },
+    }
+
+
+def build_optimization_candidates(
+    plan: dict[str, Any],
+    analysis: dict[str, Any] | None,
+    mode: str,
+) -> dict[str, Any]:
+    """从 expert_plan 与 optimization_analysis 自动派生符合 validate_artifacts::check_candidates 的候选清单。"""
+    raw_by_id: dict[str, dict[str, Any]] = {}
+    if isinstance(analysis, dict) and isinstance(analysis.get("items"), list):
+        for raw in analysis["items"]:
+            if isinstance(raw, dict) and raw.get("id"):
+                raw_by_id[str(raw["id"])] = raw
+
+    valid_intrusion = {"none", "low", "medium", "high"}
+    candidates: list[dict[str, Any]] = []
+    used_ids: set[str] = set()
+    rank = 1
+
+    def _norm_gain(val: Any) -> str:
+        if isinstance(val, list) and len(val) == 2:
+            return f"{val[0]}%-{val[1]}%"
+        if isinstance(val, (int, float)) and not isinstance(val, bool):
+            return f"{val}%"
+        return str(val) if val else "pending_measurement"
+
+    for entry in plan.get("stack_order") or []:
+        cid = str(entry.get("id") or "")
+        if not cid or cid in used_ids:
+            continue
+        used_ids.add(cid)
+        raw = raw_by_id.get(cid) or {}
+        intr = str(raw.get("intrusion") or "low").strip().lower()
+        if intr not in valid_intrusion:
+            intr = "low"
+        scope = str(raw.get("file_line") or raw.get("stage") or entry.get("expert_role") or "unknown")
+        candidates.append({
+            "id": cid,
+            "category": "non_invasive",
+            "priority_rank": rank,
+            "name": str(raw.get("name") or entry.get("name") or cid),
+            "why": str((raw.get("evidence") or {}).get("detail") if isinstance(raw.get("evidence"), dict) else raw.get("why") or f"{entry.get('expert_role')} 无损优化项"),
+            "change": str(raw.get("change") or raw.get("name") or entry.get("name") or cid),
+            "expected_gain": _norm_gain(raw.get("expected_gain_pct")),
+            "expected_gain_basis": str(raw.get("gain_basis") or "profiling_share_x_elimination"),
+            "change_scope": scope,
+            "rollback": str(raw.get("rollback") or "关闭对应开关或 git revert"),
+            "intrusion": intr,
+            "expert_role": entry.get("expert_role"),
+            "edit_layer": entry.get("edit_layer"),
+            "warmstart": bool(entry.get("warmstart", False)),
+            "experiment_spec": {
+                "patch": f"patches/{cid}.patch",
+                "command": "manage_worktree_lease.py run",
+                "protocol": "p2_baseline_pair",
+                "repeats": 3,
+                "jitter_threshold_pct": 5,
+                "precision_threshold": 0.999,
+            },
+        })
+        rank += 1
+
+    for lossy in plan.get("deferred_lossy_items") or []:
+        cid = str(lossy.get("id") or "")
+        if not cid or cid in used_ids:
+            continue
+        used_ids.add(cid)
+        raw = raw_by_id.get(cid) or {}
+        candidates.append({
+            "id": cid,
+            "category": "invasive_pending_decision",
+            "priority_rank": rank,
+            "name": str(lossy.get("name") or raw.get("name") or cid),
+            "why": str(lossy.get("reason") or LOSSY_REASON),
+            "change": str(raw.get("change") or lossy.get("name") or cid),
+            "expected_gain": _norm_gain(raw.get("expected_gain_pct")),
+            "expected_gain_basis": str(raw.get("gain_basis") or "theoretical"),
+            "change_scope": str(raw.get("file_line") or lossy.get("category") or "invasive"),
+            "rollback": str(raw.get("rollback") or "回退并保持无损配置"),
+            "intrusion": "high",
+        })
+        rank += 1
+
+    return {
+        "schema_version": "1.0",
+        "mode": mode if mode in ("inference", "training") else "inference",
+        "generated_by": "plan_experts.py",
+        "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "items": candidates,
     }
 
 
@@ -749,6 +855,13 @@ def render_markdown(plan: dict[str, Any]) -> str:
         lines.append(
             f"| `{role}` | {ex['edit_layer']} | {status} | `{ex['lease_mode']}` | `{ex['precision_gate']}` | {ids} | {reason} |"
         )
+
+    lines.extend(["", "## 2.5 Layer 0 前置 Warm-start 冻结基线", ""])
+    if plan.get("layer0_warmstart"):
+        for w0 in plan["layer0_warmstart"]:
+            lines.append(f"- `{w0['id']}` · {w0['name']}（{w0['note']}）")
+    else:
+        lines.append("- 无额外 Layer 0 Warm-start 项。")
 
     lines.extend(["", "## 3. 异构卡租约波次（Wave Schedule）", ""])
     if not plan["waves"]:
@@ -871,16 +984,25 @@ def main() -> int:
     os.makedirs(artifacts_dir, exist_ok=True)
     json_path = os.path.join(artifacts_dir, "expert_plan.json")
     md_path = os.path.join(args.out_dir, "expert_plan.md")
+    candidates_path = os.path.join(artifacts_dir, "optimization_candidates.json")
+
+    analysis_obj = _load_json(args.analysis_json or os.path.join(args.out_dir, "artifacts", "optimization_analysis.json"))
+    candidates_payload = build_optimization_candidates(plan, analysis_obj, plan["mode"])
 
     with open(json_path, "w", encoding="utf-8") as handle:
         json.dump(plan, handle, ensure_ascii=False, indent=2)
     with open(md_path, "w", encoding="utf-8") as handle:
         handle.write(render_markdown(plan))
+    with open(candidates_path, "w", encoding="utf-8") as handle:
+        json.dump(candidates_payload, handle, ensure_ascii=False, indent=2)
 
     print(json.dumps({
         "ok": True,
         "expert_plan_json": json_path,
         "expert_plan_md": md_path,
+        "optimization_candidates_json": candidates_path,
+        "execution_mode": plan["execution_mode"],
+        "layer0_warmstart_count": len(plan["layer0_warmstart"]),
         "active_experts": plan["active_experts"],
         "pruned_experts": [p["expert_role"] for p in plan["pruned_experts"]],
         "deferred_lossy_count": plan["summary"]["deferred_lossy_count"],

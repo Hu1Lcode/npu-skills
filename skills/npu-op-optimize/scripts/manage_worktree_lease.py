@@ -251,14 +251,20 @@ def cmd_run(args: argparse.Namespace) -> int:
             timed_out = True
             returncode = 124
             try:
-                os.killpg(proc.pid, signal.SIGTERM)
+                if hasattr(os, "killpg"):
+                    os.killpg(proc.pid, signal.SIGTERM)
+                else:
+                    proc.terminate()
             except OSError:
                 proc.terminate()
             try:
                 stdout_text, stderr_text = proc.communicate(timeout=2.0)
             except subprocess.TimeoutExpired:
                 try:
-                    os.killpg(proc.pid, signal.SIGKILL)
+                    if hasattr(os, "killpg"):
+                        os.killpg(proc.pid, getattr(signal, "SIGKILL", signal.SIGTERM))
+                    else:
+                        proc.kill()
                 except OSError:
                     proc.kill()
                 try:
