@@ -1,0 +1,1169 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>npu-skills · Ascend NPU Infra RSI 全景架构（main @ 27f08fa）</title>
+  <style>
+    /* Standalone theme tokens only apply when opened outside the host IDE (no :root overrides). */
+    body[data-standalone-theme="dark"] {
+      --background: #0d1117;
+      --content: #131922;
+      --card: #161b22;
+      --card-border: #262f3b;
+      --border: #30363d;
+      --foreground: #e6edf3;
+      --muted-foreground: #8b949e;
+      --primary: #58a6ff;
+      --link: #58a6ff;
+      --success: #3fb950;
+      --warning: #d29922;
+      --error: #f85149;
+      --chart-1: #58a6ff;
+      --chart-2: #a371f7;
+      --chart-3: #39c5cf;
+      --chart-4: #f0883e;
+    }
+    body[data-standalone-theme="light"] {
+      --background: #f5f7fa;
+      --content: #f8fafc;
+      --card: #ffffff;
+      --card-border: #e5e7eb;
+      --border: #d1d5db;
+      --foreground: #111827;
+      --muted-foreground: #6b7280;
+      --primary: #2563eb;
+      --link: #2563eb;
+      --success: #16a34a;
+      --warning: #d97706;
+      --error: #dc2626;
+      --chart-1: #2563eb;
+      --chart-2: #7c3aed;
+      --chart-3: #0891b2;
+      --chart-4: #ea580c;
+    }
+
+    *, *::before, *::after { box-sizing: border-box; }
+    html { font-size: 14px; }
+    body {
+      margin: 0;
+      padding: 0;
+      background: var(--background);
+      color: var(--foreground);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", Roboto, "Helvetica Neue", Arial, sans-serif;
+      line-height: 1.5;
+      -webkit-font-smoothing: antialiased;
+    }
+    code, .mono {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
+    }
+    code { font-size: 0.92em; }
+    h1, h2, h3, p, ul { margin: 0; }
+    ul { padding: 0; list-style: none; }
+    button, select, input { font-family: inherit; font-size: inherit; color: inherit; }
+    button { cursor: pointer; background: transparent; border: none; }
+
+    .container {
+      max-width: 1152px;
+      margin: 0 auto;
+      padding: 24px 20px 36px;
+      display: flex;
+      flex-direction: column;
+      gap: 20px;
+      min-width: 0;
+    }
+
+    /* Surfaces */
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 20px;
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+      min-width: 0;
+    }
+    .header-card { padding: 22px 24px; }
+    .sub-card {
+      background: var(--content);
+      border: 1px solid var(--card-border);
+      border-radius: 10px;
+      padding: 12px 14px;
+      min-width: 0;
+    }
+    .inner-card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 12px;
+      min-width: 0;
+    }
+    .zone-box {
+      background: var(--content);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 14px 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .zone-warning { border-color: var(--warning); }
+    .border-success { border-color: var(--success); }
+    .border-error { border-color: var(--error); }
+    .border-warning { border-color: var(--warning); }
+    .border-primary { border-color: var(--primary); }
+    .border-chart-3 { border-color: var(--chart-3); }
+    .border-chart-4 { border-color: var(--chart-4); }
+
+    /* Flex / spacing helpers */
+    .flex-between {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 10px;
+    }
+    .flex-between-center {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .flex-wrap-gap {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+    }
+    .flex-wrap-gap-sm {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px;
+    }
+    .stack-xs { display: flex; flex-direction: column; gap: 6px; }
+    .stack-sm { display: flex; flex-direction: column; gap: 10px; }
+    .stack-md { display: flex; flex-direction: column; gap: 14px; }
+    .stack-lg { display: flex; flex-direction: column; gap: 18px; }
+    .min-w-0 { min-width: 0; }
+    .pt-1 { padding-top: 4px; }
+    .mt-1 { margin-top: 4px; }
+    .mt-2 { margin-top: 6px; }
+    .mb-1 { margin-bottom: 4px; }
+
+    /* Grids */
+    .grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
+    .grid-2-sm { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+    .grid-3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+    .grid-4 { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }
+    .grid-5 { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 10px; }
+    .grid-6 { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 10px; }
+
+    /* Typography */
+    .title-xl { font-size: 22px; font-weight: 700; letter-spacing: -0.02em; color: var(--foreground); line-height: 1.3; }
+    .title-md { font-size: 15px; font-weight: 600; color: var(--foreground); line-height: 1.4; }
+    .title-sm { font-size: 13px; font-weight: 600; color: var(--foreground); }
+    .text-body { font-size: 13px; color: var(--muted-foreground); line-height: 1.6; max-width: 960px; }
+    .text-xs { font-size: 12px; }
+    .text-sm-muted { font-size: 12px; color: var(--muted-foreground); line-height: 1.55; }
+    .text-muted { color: var(--muted-foreground); }
+    .text-fg { color: var(--foreground); }
+    .text-link { color: var(--link); }
+    .text-success { color: var(--success); }
+    .text-warning { color: var(--warning); }
+    .text-error { color: var(--error); }
+    .section-label {
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--muted-foreground);
+      letter-spacing: 0.02em;
+    }
+    .kpi-label { font-size: 12px; color: var(--muted-foreground); }
+    .kpi-val { font-size: 18px; font-weight: 700; font-variant-numeric: tabular-nums; margin-top: 3px; color: var(--foreground); }
+    .kpi-sub { font-size: 12px; margin-top: 2px; }
+    .stat-val { font-size: 14px; font-weight: 700; color: var(--foreground); margin-top: 2px; }
+    .font-semibold { font-weight: 600; }
+    .font-medium { font-weight: 500; }
+    .leading-relaxed { line-height: 1.6; }
+    .break-words { overflow-wrap: anywhere; }
+
+    /* Badges & pills */
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      padding: 2px 8px;
+      border-radius: 6px;
+      font-size: 12px;
+      line-height: 1.35;
+      white-space: nowrap;
+      border: 1px solid var(--border);
+      color: var(--muted-foreground);
+      background: transparent;
+    }
+    .pill { border-radius: 999px; padding: 2px 10px; }
+    .badge-single {
+      border-color: var(--chart-1);
+      color: var(--foreground);
+      background: color-mix(in srgb, var(--chart-1) 14%, transparent);
+    }
+    .badge-multi {
+      border-color: var(--warning);
+      color: var(--foreground);
+      background: color-mix(in srgb, var(--warning) 16%, transparent);
+    }
+    .badge-scout {
+      border-color: var(--chart-3);
+      color: var(--foreground);
+      background: color-mix(in srgb, var(--chart-3) 16%, transparent);
+    }
+    .badge-judge {
+      border-color: var(--chart-4);
+      color: var(--foreground);
+      background: color-mix(in srgb, var(--chart-4) 16%, transparent);
+    }
+    .badge-gate {
+      border-color: var(--error);
+      color: var(--foreground);
+      background: color-mix(in srgb, var(--error) 14%, transparent);
+    }
+    .badge-ok {
+      border-color: var(--success);
+      color: var(--foreground);
+      background: color-mix(in srgb, var(--success) 15%, transparent);
+    }
+
+    /* Theme toggle button (visible only in standalone browser) */
+    .theme-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 5px 11px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--content);
+      color: var(--foreground);
+      font-size: 12px;
+      font-weight: 500;
+      transition: border-color 150ms ease, background 150ms ease;
+    }
+    .theme-btn:hover { border-color: var(--primary); }
+    .hidden { display: none !important; }
+
+    /* Tabs */
+    .tab-bar {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      border-bottom: 1px solid var(--border);
+      overflow-x: auto;
+      white-space: nowrap;
+      padding: 0 2px;
+    }
+    .tab-btn {
+      padding: 10px 13px;
+      font-size: 13px;
+      border-bottom: 2px solid transparent;
+      color: var(--muted-foreground);
+      transition: color 150ms ease, border-color 150ms ease;
+      white-space: nowrap;
+    }
+    .tab-btn:hover { color: var(--foreground); }
+    .tab-active {
+      border-bottom-color: var(--primary);
+      color: var(--foreground);
+      font-weight: 600;
+    }
+
+    /* Interactive stage cards */
+    .stage-card {
+      text-align: left;
+      width: 100%;
+      background: var(--content);
+      border: 1px solid var(--card-border);
+      border-radius: 10px;
+      padding: 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+      transition: border-color 150ms ease, box-shadow 150ms ease;
+    }
+    .stage-card-elevated {
+      background: var(--card);
+      border-color: var(--border);
+    }
+    .stage-card:hover { border-color: var(--primary); }
+    .stage-active {
+      box-shadow: 0 0 0 2px var(--primary);
+      border-color: var(--primary);
+    }
+    .stage-detail-box {
+      background: var(--content);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    /* Filter chips */
+    .filter-btn {
+      padding: 4px 11px;
+      border-radius: 999px;
+      font-size: 12px;
+      border: 1px solid var(--border);
+      color: var(--muted-foreground);
+      background: transparent;
+      transition: border-color 150ms ease, color 150ms ease, background 150ms ease;
+    }
+    .filter-btn:hover { color: var(--foreground); border-color: var(--primary); }
+    .filter-btn.is-active {
+      border-color: var(--chart-1);
+      color: var(--foreground);
+      background: color-mix(in srgb, var(--chart-1) 14%, transparent);
+      font-weight: 600;
+    }
+
+    /* Form controls */
+    .field {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      font-size: 12px;
+      min-width: 0;
+    }
+    .field-label { color: var(--muted-foreground); }
+    .control {
+      width: 100%;
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 6px 8px;
+      color: var(--foreground);
+      font-size: 12px;
+      outline: none;
+    }
+    .control:focus { border-color: var(--primary); }
+    .control-content { background: var(--content); }
+    .check-label {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding-top: 16px;
+      font-size: 12px;
+      cursor: pointer;
+      user-select: none;
+    }
+    .check-inline {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 12px;
+      cursor: pointer;
+      user-select: none;
+    }
+    input[type="checkbox"] { accent-color: var(--primary); width: 14px; height: 14px; margin: 0; }
+
+    /* Progress bars */
+    .bar-track {
+      width: 100%;
+      height: 10px;
+      border-radius: 6px;
+      background: var(--content);
+      border: 1px solid var(--card-border);
+      overflow: hidden;
+      margin-top: 3px;
+    }
+    .bar-fill { height: 100%; border-radius: 6px; transition: width 220ms ease; }
+    .bar-base { background: var(--chart-1); }
+    .bar-final { background: var(--chart-2); }
+    .bar-thw { background: var(--success); }
+
+    /* List rows */
+    .row-item {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 7px 10px;
+      font-size: 12px;
+    }
+    .row-error { border-color: var(--error); }
+    .bullet-list { display: flex; flex-direction: column; gap: 7px; font-size: 12px; line-height: 1.5; }
+
+    /* Footer */
+    .footer {
+      border-top: 1px solid var(--border);
+      padding-top: 12px;
+      font-size: 12px;
+      color: var(--muted-foreground);
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    /* Responsive breakpoints */
+    @media (max-width: 1024px) {
+      .grid-6 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+      .grid-5 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+      .grid-4 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    }
+    @media (max-width: 768px) {
+      .grid-2, .grid-3, .grid-5 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .container { padding: 14px 12px 24px; gap: 14px; }
+      .card, .header-card { padding: 14px; }
+      .title-xl { font-size: 18px; }
+    }
+    @media (max-width: 520px) {
+      .grid-6, .grid-5, .grid-4, .grid-3, .grid-2, .grid-2-sm { grid-template-columns: 1fr; }
+      .check-label { padding-top: 4px; }
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+
+    <!-- Header -->
+    <header class="card header-card">
+      <div class="flex-between">
+        <div class="stack-xs min-w-0">
+          <div class="flex-wrap-gap-sm">
+            <span class="badge pill badge-ok mono">main @ 27f08fa</span>
+            <span class="badge pill mono">Hu1Lcode/npu-skills</span>
+            <span class="badge pill badge-single">L0 薄总控 + L1 队列管家 + 四权分离</span>
+            <span class="badge pill badge-multi">lossless_only=true · best_effort 支持 · max_rounds=3</span>
+          </div>
+          <h1 class="title-xl">npu-skills · 昇腾 NPU Infra RSI 端到端调优技能集</h1>
+          <p class="text-body">
+            面向 DiT 生成模型与 cosmos 类 World Model（推理与训练）的 7 个解耦 Skill（<strong>36 个脚本</strong>）。现已完成<strong>三级上下文隔离</strong>升级：
+            <strong>L0 薄总控（Thin Orchestrator）</strong>仅发作业与收作业（目标 20k–40k 上下文），各阶段由一次性纯净 Worker 执行；阶段五/六/七整体委托 <strong>L1 独立队列管家</strong>托管<strong>异步 FIFO 流水线（Scout 并发入队 → 单并发一次性 Executor → 独立 Hard-Gate Verifier → 原专家并发复核/回流）</strong>，并完成 A1–A4 四项契约闭环与 <strong>273/273 pytest</strong> 全绿验证。
+          </p>
+        </div>
+        <button type="button" id="theme-toggle" class="theme-btn hidden" title="切换浅色 / 深色主题">🌙 深色</button>
+      </div>
+
+      <!-- KPI Row -->
+      <div class="grid-6 pt-1">
+        <div class="sub-card">
+          <div class="kpi-label">自动化回归测试</div>
+          <div class="kpi-val">273 / 273</div>
+          <div class="kpi-sub text-success">23 模块 · 含零 Mock E2E</div>
+        </div>
+        <div class="sub-card">
+          <div class="kpi-label">可执行脚本总数</div>
+          <div class="kpi-val">36 个 · 7 Skill</div>
+          <div class="kpi-sub text-muted">新增 opt_queue.py</div>
+        </div>
+        <div class="sub-card">
+          <div class="kpi-label">经验库（Scheme A）</div>
+          <div class="kpi-val">78 条 · 3 域 7 片</div>
+          <div class="kpi-sub text-muted">roofline 13 · env 18 · opt 47</div>
+        </div>
+        <div class="sub-card">
+          <div class="kpi-label">执行隔离架构</div>
+          <div class="kpi-val">L0 / L1 / L2</div>
+          <div class="kpi-sub text-warning">四权分离 · 零轮询污染</div>
+        </div>
+        <div class="sub-card">
+          <div class="kpi-label">基线与熔断门禁</div>
+          <div class="kpi-val">抖动 ≤ 5%</div>
+          <div class="kpi-sub text-muted">max_rev=2 · max_rounds=3</div>
+        </div>
+        <div class="sub-card">
+          <div class="kpi-label">终局交付与顺序</div>
+          <div class="kpi-val">HTML + 14 MD</div>
+          <div class="kpi-sub text-success">先 R5 校验 · 再 --prune</div>
+        </div>
+      </div>
+    </header>
+
+    <!-- Tab Bar -->
+    <nav class="tab-bar" aria-label="视图切换">
+      <button type="button" data-tab="sop" class="tab-btn tab-active">1. 薄总控与四权分离 SOP</button>
+      <button type="button" data-tab="roofline" class="tab-btn">2. Roofline v2.0 &amp; best_effort</button>
+      <button type="button" data-tab="queue" class="tab-btn">3. 异步 FIFO 队列模拟器</button>
+      <button type="button" data-tab="experience" class="tab-btn">4. 经验闭环（78 条 · 累计账本）</button>
+      <button type="button" data-tab="deliverables" class="tab-btn">5. P8 终局交付与前置门禁</button>
+      <button type="button" data-tab="skills" class="tab-btn">6. 7 大 Skill &amp; 12 护栏</button>
+    </nav>
+
+    <!-- TAB 1: SOP -->
+    <section id="tab-sop" class="tab-panel stack-md">
+      <div class="card">
+        <div class="flex-between-center">
+          <div class="stack-xs">
+            <h2 class="title-md">L0 薄总控 → 一次性纯净 Worker → L1 独立队列管家 → 阶段八 P5b（最多 3 轮）</h2>
+            <p class="text-sm-muted">每阶段仅交一份 ≤30 行 <code class="mono">handoff</code> 与新暗坑（<code class="mono">running_notes.md ≤50 行</code>），主 Agent 亲手跑硬验收；点击任意卡片查看详情。</p>
+          </div>
+          <div class="flex-wrap-gap-sm">
+            <span class="badge badge-single">L0 薄总控 / L2 单阶段</span>
+            <span class="badge badge-scout">阶段五 并发只读</span>
+            <span class="badge badge-multi">阶段六 单并发实测</span>
+            <span class="badge badge-judge">独立门禁 / 原专家</span>
+            <span class="badge badge-gate">硬门禁</span>
+          </div>
+        </div>
+
+        <div class="stack-sm">
+          <div class="section-label">阶段 A · 入口、建档、基线与 Roofline v2.0（L0 派发 L2 一次性 Worker，干完即毁）</div>
+          <div class="grid-5">
+            <button type="button" data-stage="R0" class="stage-card stage-active">
+              <div class="flex-between-center text-xs"><span class="mono font-semibold">R0–R2</span><span class="badge badge-single">L0 主控</span></div>
+              <div class="text-xs font-medium mt-1">路由 + 门禁 + 经验召回</div>
+              <div class="text-xs text-muted">check_task_inputs · route_task</div>
+            </button>
+            <button type="button" data-stage="P0" class="stage-card">
+              <div class="flex-between-center text-xs"><span class="mono font-semibold">P0</span><span class="badge badge-single">Worker-P0</span></div>
+              <div class="text-xs font-medium mt-1">环境摸排 + 主控 freeze</div>
+              <div class="text-xs text-muted">dispatch-pack · SHA-256</div>
+            </button>
+            <button type="button" data-stage="P1" class="stage-card">
+              <div class="flex-between-center text-xs"><span class="mono font-semibold">P1</span><span class="badge badge-single">Worker-P1</span></div>
+              <div class="text-xs font-medium mt-1">静态调用链 + Hook 采样</div>
+              <div class="text-xs text-muted">probe_model_info.py</div>
+            </button>
+            <button type="button" data-stage="P2" class="stage-card">
+              <div class="flex-between-center text-xs"><span class="mono font-semibold">P2</span><span class="badge badge-gate">抖动 ≤5%</span></div>
+              <div class="text-xs font-medium mt-1">无打点基线 + prof/baseline</div>
+              <div class="text-xs text-muted">cv_pct / noise_floor</div>
+            </button>
+            <button type="button" data-stage="P3" class="stage-card">
+              <div class="flex-between-center text-xs"><span class="mono font-semibold">P3</span><span class="badge badge-gate">SLO / BE</span></div>
+              <div class="text-xs font-medium mt-1">硬件校准 + Roofline v2.0</div>
+              <div class="text-xs text-muted">exit 3 阻断 · best_effort</div>
+            </button>
+          </div>
+
+          <div class="zone-box zone-warning">
+            <div class="flex-between-center">
+              <div class="flex-wrap-gap text-xs font-semibold">
+                <span class="badge badge-multi">L1 独立队列管家 · 主 Agent 零轮询</span>
+                <span>阶段五 / 六 / 七 · 异步 FIFO 优化流水线（四权分离）</span>
+              </div>
+              <span class="text-xs text-muted mono">opt_queue.py · 排空后 L0 一次性收卷</span>
+            </div>
+            <div class="grid-5">
+              <button type="button" data-stage="P4_PROF" class="stage-card stage-card-elevated">
+                <div class="flex-between-center text-xs"><span class="mono font-semibold">P4 Prof</span><span class="badge badge-single">L2 单阶段</span></div>
+                <div class="text-xs font-medium mt-1">profile_summary.json</div>
+                <div class="text-xs text-muted">A3 症状链路已打通</div>
+              </button>
+              <button type="button" data-stage="S5_SCOUT" class="stage-card stage-card-elevated">
+                <div class="flex-between-center text-xs"><span class="mono font-semibold">阶段五</span><span class="badge badge-scout">4× 并发只读</span></div>
+                <div class="text-xs font-medium mt-1">边分析边 enqueue FIFO</div>
+                <div class="text-xs text-muted">入队即拦截有损项</div>
+              </button>
+              <button type="button" data-stage="S6_EXEC" class="stage-card stage-card-elevated">
+                <div class="flex-between-center text-xs"><span class="mono font-semibold">阶段六</span><span class="badge badge-multi">单并发新建</span></div>
+                <div class="text-xs font-medium mt-1">claim → 实测+P6 → 释放</div>
+                <div class="text-xs text-muted">每项 1 个纯净 Executor</div>
+              </button>
+              <button type="button" data-stage="S6_GATE" class="stage-card stage-card-elevated">
+                <div class="flex-between-center text-xs"><span class="mono font-semibold">独立门禁</span><span class="badge badge-gate">独立 Verifier</span></div>
+                <div class="text-xs font-medium mt-1">verify-frozen + gate-check</div>
+                <div class="text-xs text-muted">绝不由主控/管家代跑</div>
+              </button>
+              <button type="button" data-stage="S7_REV" class="stage-card stage-card-elevated">
+                <div class="flex-between-center text-xs"><span class="mono font-semibold">阶段七</span><span class="badge badge-judge">原专家并发</span></div>
+                <div class="text-xs font-medium mt-1">accept / discard / revise</div>
+                <div class="text-xs text-muted">rev≤2 · delta 去重 · 预算</div>
+              </button>
+            </div>
+          </div>
+
+          <div class="section-label">阶段 C · 阶段八 P5b 串行叠加、多轮闭环、集成验收与先 R5 后 --prune</div>
+          <div class="grid-4">
+            <button type="button" data-stage="P5B" class="stage-card">
+              <div class="flex-between-center text-xs"><span class="mono font-semibold">阶段八 P5b</span><span class="badge badge-single">Worker-P5b</span></div>
+              <div class="text-xs font-medium mt-1">Layer 0→4 叠加 + 两级分诊</div>
+              <div class="text-xs text-muted">双源兼容 opt_queue.json</div>
+            </button>
+            <button type="button" data-stage="LOOP" class="stage-card">
+              <div class="flex-between-center text-xs"><span class="mono font-semibold">Round 2 / 3</span><span class="badge badge-multi">自动重采</span></div>
+              <div class="text-xs font-medium mt-1">next-round 瓶颈迁移深扫</div>
+              <div class="text-xs text-muted">prof/round_k · 硬上限 3 轮</div>
+            </button>
+            <button type="button" data-stage="P7" class="stage-card">
+              <div class="flex-between-center text-xs"><span class="mono font-semibold">P7 / P7.5</span><span class="badge badge-gate">独立审计</span></div>
+              <div class="text-xs font-medium mt-1">revert 感知补丁 + prof/final</div>
+              <div class="text-xs text-muted">分级精度 + Shape 泛化</div>
+            </button>
+            <button type="button" data-stage="P8" class="stage-card">
+              <div class="flex-between-center text-xs"><span class="mono font-semibold">P8 / R5</span><span class="badge badge-ok">A1 顺序已修</span></div>
+              <div class="text-xs font-medium mt-1">先 R5 校验 · 再 --prune</div>
+              <div class="text-xs text-muted">final_report.html + promote</div>
+            </button>
+          </div>
+        </div>
+
+        <div id="stage-detail" class="stage-detail-box"></div>
+      </div>
+    </section>
+
+    <!-- TAB 2: ROOFLINE V2.0 -->
+    <section id="tab-roofline" class="tab-panel hidden stack-md">
+      <div class="grid-2">
+        <div class="card">
+          <div class="flex-between-center">
+            <h2 class="title-md">1. 硬件实测校准 + 无 SLO <code class="mono">best_effort</code> 模式</h2>
+            <span class="badge badge-ok mono">calibrate_hardware.py</span>
+          </div>
+          <p class="text-sm-muted">
+            内置 <code class="mono">hardware_specs.json</code>，上板先跑 Cube GEMM / HBM Copy / Vector 微基准校验异常（<code class="mono">exit 3</code> → <code class="mono">hardware_anomaly=true</code> 硬阻断 P5，除非用户显式确认 <code class="mono">agent/hardware_decision.json</code>）。
+          </p>
+          <div class="sub-card border-success stack-xs">
+            <div class="text-xs font-semibold">无 SLO 压榨模式（<code>--target best_effort</code> / <code>--no-slo</code>）</div>
+            <div class="text-sm-muted">
+              即使暂无明确 SLO 目标，也<strong>强制完成 P3 硬件校准与 Roofline v2.0 三层下界</strong>（校验有效 <code class="mono">bounds.T_emp.value_ms &gt; 0</code>），多轮循环按距 <code class="mono">T_hw_achievable &lt; 10%</code> / 连续停滞 / 3 轮上限自然收敛（禁用 <code class="mono">--slo-achieved</code> 提前结束）。
+            </div>
+          </div>
+          <div class="grid-2-sm text-xs">
+            <div class="sub-card"><div class="text-muted">Vector 基准模式</div><div class="mono mt-1">eager_chained_fma</div></div>
+            <div class="sub-card"><div class="text-muted">Hook 自动采样</div><div class="mono mt-1">probe_model_info.py</div></div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="flex-between-center">
+            <h2 class="title-md">2. 理论最大值与物理达成率预览</h2>
+            <span class="badge badge-single mono">final_report.html 同公式</span>
+          </div>
+          <div class="grid-3">
+            <label class="field"><span class="field-label">Baseline (ms)</span><input id="rf-base" type="number" min="1" value="35105" class="control control-content mono" /></label>
+            <label class="field"><span class="field-label">Final (ms)</span><input id="rf-final" type="number" min="1" value="29192" class="control control-content mono" /></label>
+            <label class="field"><span class="field-label">T_hw (ms)</span><input id="rf-thw" type="number" min="1" value="11563" class="control control-content mono" /></label>
+          </div>
+          <div id="rf-preview" class="stack-sm pt-1"></div>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2 class="title-md">3. 分段可加三层下界 + 6 桶诊断 + 长尾 4 大 <code class="mono">op_families</code></h2>
+        <div class="grid-6 text-xs">
+          <div class="sub-card"><div class="mono font-semibold">cube_compute</div><div class="text-muted mt-1">矩阵乘算力核</div></div>
+          <div class="sub-card"><div class="mono font-semibold">vector_compute</div><div class="text-muted mt-1">逐元素/规约核</div></div>
+          <div class="sub-card"><div class="mono font-semibold">memory_bound</div><div class="text-muted mt-1">HBM 访存受限</div></div>
+          <div class="sub-card"><div class="mono font-semibold">launch_latency</div><div class="text-muted mt-1">小算子下发瓶颈</div></div>
+          <div class="sub-card"><div class="mono font-semibold">comm</div><div class="text-muted mt-1">HCCL 集合通信</div></div>
+          <div class="sub-card border-error"><div class="mono font-semibold text-error">eliminable_overhead</div><div class="text-muted mt-1">AI_CPU/TransData/Cast</div></div>
+        </div>
+        <p class="text-sm-muted">
+          P4 <code class="mono">profile_summary.py</code> 默认同步输出 <code class="mono">artifacts/profile_summary.json</code>（A3 已修通），为 <code class="mono">route_task.py</code> 精准提取 <code class="mono">layout_format</code> / <code class="mono">dtype_cast</code> / <code class="mono">host_sync</code> / <code class="mono">aicpu</code> 症状。
+        </p>
+      </div>
+    </section>
+
+    <!-- TAB 3: ASYNC FIFO QUEUE SIMULATOR -->
+    <section id="tab-queue" class="tab-panel hidden stack-md">
+      <div class="card">
+        <div class="flex-between">
+          <div class="stack-xs">
+            <h2 class="title-md">异步 FIFO 优化队列 &amp; 四权分离状态机模拟器（<code class="mono">opt_queue.py</code>）</h2>
+            <p class="text-sm-muted">复现真实脚本逻辑：入队拦截有损（共享 <code class="mono">expert_rules.json</code>）、严格单并发 <code class="mono">claim</code>、独立 <code class="mono">gate-check</code> 锁死、<code class="mono">screen→full</code> 自动重入队与 <code class="mono">max_revisions=2</code> 熔断。</p>
+          </div>
+          <span class="badge badge-ok mono">L0 零轮询 · 排空合闸进 P5b</span>
+        </div>
+
+        <div class="sub-card grid-6">
+          <label class="field">
+            <span class="field-label">运行规模 world_size</span>
+            <select id="q-ws" class="control">
+              <option value="1">1 卡（裁 comm_parallel）</option>
+              <option value="4" selected>4 卡（4 专家全开）</option>
+            </select>
+          </label>
+          <label class="field">
+            <span class="field-label">阶段六测试档位 tier</span>
+            <select id="q-tier" class="control">
+              <option value="full" selected>full（完整 E2E）</option>
+              <option value="screen">screen（L1 快筛）</option>
+            </select>
+          </label>
+          <label class="field">
+            <span class="field-label">独立 Hard-Gate 结果</span>
+            <select id="q-gate" class="control">
+              <option value="pass" selected>全部通过</option>
+              <option value="prec_fail">精度 cosine &lt; 0.999</option>
+              <option value="jitter_fail">抖动 &gt; 5%</option>
+              <option value="anchor_fail">只读锚点漂移</option>
+            </select>
+          </label>
+          <label class="field">
+            <span class="field-label">当前改版次数 revision</span>
+            <select id="q-rev" class="control">
+              <option value="0" selected>0（首版 v1）</option>
+              <option value="1">1（二版 v2）</option>
+              <option value="2">2（三版 v3 · 触顶）</option>
+            </select>
+          </label>
+          <label class="check-label"><input id="q-lossless" type="checkbox" checked /><span>默认无损拦截</span></label>
+          <label class="check-label"><input id="q-nested" type="checkbox" checked /><span>支持嵌套 L1 管家</span></label>
+        </div>
+
+        <div id="q-output" class="stack-sm"></div>
+      </div>
+    </section>
+
+    <!-- TAB 4: EXPERIENCE -->
+    <section id="tab-experience" class="tab-panel hidden stack-md">
+      <div class="card">
+        <div class="flex-between">
+          <div class="stack-xs">
+            <h2 class="title-md">78 条经验 · Scheme A（3 领域 × 7 物理分片）· 累计召回账本</h2>
+            <p class="text-sm-muted">已将 5 条 DrivingSDK Patcher 迁移至 <code class="mono">env-setup.json</code> 并完成脱敏清洗；新增 <code class="mono">experience_recall_history.json</code> 防止阶段覆写丢弃 P0/P3 召回记录。</p>
+          </div>
+          <span class="badge badge-ok mono">roofline 13 · env 18 · opt 47</span>
+        </div>
+
+        <div class="grid-4 text-xs">
+          <div class="sub-card stack-xs"><div class="mono font-semibold">1. P0 / P3 分阶段隔离</div><div class="text-muted"><code>--stage P0</code> 查 env+硬作用域；<code>--stage P3</code> 仅查 <code>roofline-profiling.json</code>。</div></div>
+          <div class="sub-card border-chart-3 stack-xs"><div class="mono font-semibold">2. P4/P5 专家分片内联</div><div class="text-muted"><code>--stage P4</code> 仅召回 <code>optimization/</code>，内联 <code>common</code> + 专家专属卡片进 <code>scout_plan.json</code>。</div></div>
+          <div class="sub-card border-warning stack-xs"><div class="mono font-semibold">3. 累计账本 &amp; 反模式边界</div><div class="text-muted"><code>experience_recall_history.json</code> 累计去重；局部无 E2E 收益<strong>不写死为全局反模式</strong>。</div></div>
+          <div class="sub-card border-success stack-xs"><div class="mono font-semibold">4. 先 R5 本地回写 · 再 Promote</div><div class="text-muted"><code>harvest_experience.py --draft</code> → 写本地 Skill 库 → <code>experience.py promote</code> 脱敏回合 Git。</div></div>
+        </div>
+
+        <div class="flex-between-center pt-1">
+          <h3 class="title-sm">3 领域 × 7 分片真实分布（实测 JSON 校验）</h3>
+          <div class="flex-wrap-gap-sm">
+            <button type="button" data-ecat="all" class="exp-filter filter-btn is-active">全部 (78)</button>
+            <button type="button" data-ecat="roofline_profiling" class="exp-filter filter-btn">roofline_profiling (13)</button>
+            <button type="button" data-ecat="env_setup" class="exp-filter filter-btn">env_setup (18)</button>
+            <button type="button" data-ecat="optimization" class="exp-filter filter-btn">optimization (47)</button>
+          </div>
+        </div>
+        <div id="exp-grid" class="grid-3 text-xs"></div>
+      </div>
+    </section>
+
+    <!-- TAB 5: P8 DELIVERABLES -->
+    <section id="tab-deliverables" class="tab-panel hidden stack-md">
+      <div class="card">
+        <div class="flex-between">
+          <div class="stack-xs">
+            <h2 class="title-md">P8 终局交付顺序（A1 已修复：先 R5 校验 → 后 <code class="mono">finalize_deliverables.py --prune</code>）</h2>
+            <p class="text-sm-muted"><code class="mono">--prune</code> 自带前置安全门禁：若 <code class="mono">p5b_stack.json</code> 仍有未结案分诊或缺失 <code class="mono">agent/experience_harvest.json</code> 将拒绝清理。</p>
+          </div>
+          <div class="flex-wrap-gap">
+            <label class="check-inline"><input id="del-prune" type="checkbox" checked /><span>启用 <code>--prune</code></span></label>
+            <label class="check-inline"><input id="del-no-patches" type="checkbox" /><span>加 <code>--no-keep-patches</code></span></label>
+          </div>
+        </div>
+        <div id="del-output" class="grid-2"></div>
+      </div>
+    </section>
+
+    <!-- TAB 6: SKILLS & GUARDRAILS -->
+    <section id="tab-skills" class="tab-panel hidden stack-md">
+      <div class="card">
+        <div class="flex-between-center">
+          <h2 class="title-md">7 大解耦 Skill 矩阵（36 个可执行脚本 · 全部 &lt; 19,950 字符）</h2>
+          <div class="flex-wrap-gap-sm">
+            <button type="button" data-filter="all" class="skill-filter filter-btn is-active">全部</button>
+            <button type="button" data-filter="orchestrator" class="skill-filter filter-btn">总控</button>
+            <button type="button" data-filter="analysis" class="skill-filter filter-btn">分析诊断</button>
+            <button type="button" data-filter="execution" class="skill-filter filter-btn">队列/执行</button>
+            <button type="button" data-filter="verify" class="skill-filter filter-btn">验证基准</button>
+          </div>
+        </div>
+        <div id="skills-grid" class="grid-2"></div>
+      </div>
+
+      <div class="card">
+        <h2 class="title-md">Infra RSI 十二道工程护栏</h2>
+        <div class="grid-4 text-xs">
+          <div class="sub-card"><div class="font-semibold">1. 三级隔离 + 暗坑接力</div><p class="text-muted mt-1"><code>dispatch-pack</code> + <code>running_notes.md ≤50 行</code>。</p></div>
+          <div class="sub-card"><div class="font-semibold">2. 四权分离 FIFO 队列</div><p class="text-muted mt-1">Scout / 单并发 Executor / Hard-Gate / 原专家。</p></div>
+          <div class="sub-card"><div class="font-semibold">3. 防死循环三重熔断</div><p class="text-muted mt-1"><code>max_revisions=2</code> · delta 去重 · 全局预算。</p></div>
+          <div class="sub-card"><div class="font-semibold">4. 抖动 ≤5% + AB/BA CI</div><p class="text-muted mt-1"><code>cv_pct</code> / <code>noise_floor_pct</code> + Student-t 95%。</p></div>
+          <div class="sub-card"><div class="font-semibold">5. SHA-256 冻结锚点</div><p class="text-muted mt-1"><code>freeze / verify-frozen</code> 全阶段防篡改。</p></div>
+          <div class="sub-card"><div class="font-semibold">6. 硬件异常 exit 3 阻断</div><p class="text-muted mt-1"><code>hardware_anomaly=true</code> 须用户放行进 P5。</p></div>
+          <div class="sub-card"><div class="font-semibold">7. 无损规则单源共享</div><p class="text-muted mt-1"><code>expert_rules.json</code> 统一拦截量化/Cache。</p></div>
+          <div class="sub-card"><div class="font-semibold">8. screen → full 强制升级</div><p class="text-muted mt-1">L1 快筛禁止直进阶段八 P5b。</p></div>
+          <div class="sub-card"><div class="font-semibold">9. P5b 两级冲突分诊置换</div><p class="text-muted mt-1"><code>swap/adapt</code> 须实测胜出且保护 <code>enabler</code>。</p></div>
+          <div class="sub-card"><div class="font-semibold">10. revert 感知补丁链</div><p class="text-muted mt-1"><code>make_patches</code> 自动剔除已 revert commit。</p></div>
+          <div class="sub-card"><div class="font-semibold">11. R5 累计回写与安全 prune</div><p class="text-muted mt-1">缺 <code>experience_harvest.json</code> 拒绝清理。</p></div>
+          <div class="sub-card"><div class="font-semibold">12. 零孤立 · 字符预算守卫</div><p class="text-muted mt-1">273 pytest 全绿 · 主控 <code>SKILL.md</code> &lt; 18.8k。</p></div>
+        </div>
+      </div>
+    </section>
+
+    <footer class="footer">
+      <span>npu-skills · commit <code class="mono">27f08faffaeeb2d6047e3cfeea8996f0d7c2d0da</code></span>
+      <span>7 Skill · 36 脚本 · 273 tests passed · 78 经验（roofline 13 / env 18 / opt 47）· 100% 离线自包含</span>
+    </footer>
+  </div>
+
+  <script>
+    // Auto-enable standalone theme tokens when opened directly in a browser (not inside host IDE).
+    (function initStandaloneTheme() {
+      const hostBg = getComputedStyle(document.documentElement).getPropertyValue("--background").trim();
+      const btn = document.getElementById("theme-toggle");
+      if (hostBg) return; // Host IDE already injected theme tokens.
+
+      function apply(mode) {
+        document.body.setAttribute("data-standalone-theme", mode);
+        if (btn) btn.textContent = mode === "dark" ? "☀️ 浅色" : "🌙 深色";
+      }
+      const prefersDark = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches;
+      let current = prefersDark ? "dark" : "light";
+      try {
+        const saved = localStorage.getItem("npu-skills-theme");
+        if (saved === "dark" || saved === "light") current = saved;
+      } catch (e) {}
+      apply(current);
+      if (btn) {
+        btn.classList.remove("hidden");
+        btn.addEventListener("click", () => {
+          current = current === "dark" ? "light" : "dark";
+          try { localStorage.setItem("npu-skills-theme", current); } catch (e) {}
+          apply(current);
+        });
+      }
+    })();
+
+    const STAGE_INFO = {
+      R0: {
+        title: "R0–R2 · 统一入口、L1–L4 门禁与冷启动经验召回",
+        badge: "L0 薄总控（常驻）", badgeClass: "badge-single",
+        skill: "npu-model-tuning",
+        scripts: ["check_task_inputs.py", "route_task.py"],
+        outputs: ["agent/input_check.json", "agent/route.json", "agent/experience_recall.json", "agent/experience_recall_history.json"],
+        note: "缺参直接问用户（禁止猜测）。后续 P0/P3/P4 分阶段隔离刷新 recall 视图，同时累计写入 experience_recall_history.json 供 R5 闭环回写。"
+      },
+      P0: {
+        title: "P0 · 环境摸排、建分支/备份与主控亲手 SHA-256 锚点冻结",
+        badge: "L2 Worker-P0（一次性）", badgeClass: "badge-single",
+        skill: "npu-model-tuning",
+        scripts: ["sop_state.py init --orchestration-mode thin_orchestrator", "dispatch-pack --stage P0", "env_check.py", "check_cards.py", "sop_state.py freeze"],
+        outputs: ["agent/state.json", "agent/running_notes.md", "artifacts/env_info.json", "artifacts/model_info.json", "artifacts/frozen_files.json", "env_intake_report.md"],
+        note: "环境脏日志全部隔离在 Worker-P0 内；主 Agent 收卷后亲手执行 freeze 与 validate_artifacts --stage P0，并用 sop_state.py note 摘录新暗坑。"
+      },
+      P1: {
+        title: "P1 · 静态调用链拆解与 1-step Forward Hook 采样",
+        badge: "L2 Worker-P1（一次性）", badgeClass: "badge-single",
+        skill: "npu-pipeline-analysis",
+        scripts: ["scan_pipeline.py", "probe_model_info.py", "check_pipeline_breakdown.py"],
+        outputs: ["pipeline_breakdown.md", "artifacts/pipeline_scan.json", "artifacts/model_info.json"],
+        note: "最小拆解粒度为模型组件级（不拆 DiT 内部 block），产出纯文本结构图与流程图（禁用 Mermaid）。"
+      },
+      P2: {
+        title: "P2 · 无打点权威基线（抖动 ≤ 5%）+ prof/baseline 快照",
+        badge: "L2 Worker-P2 + 硬门禁", badgeClass: "badge-gate",
+        skill: "npu-baseline-benchmark",
+        scripts: ["baseline_stats.py", "stage_timer.py", "check_cards.py"],
+        outputs: ["baseline.json", "baseline_report.md", "artifacts/baseline_stats.json", "artifacts/probes.patch", "prof/baseline/manifest.json"],
+        note: "推理 1+3 抖动 ≤ 5%、训练 20 step 后 10 步；probes.patch 测完立即还原源码；prof/baseline 供 P3/P4/P7.5 共用。"
+      },
+      P3: {
+        title: "P3 · 硬件实测校准与 Roofline v2.0 三层下界（支持 best_effort 无 SLO）",
+        badge: "L2 Worker-P3 + SLO 门禁", badgeClass: "badge-gate",
+        skill: "npu-optimization-analysis",
+        scripts: ["route_task.py --stage P3", "calibrate_hardware.py", "compute_slo_bounds.py", "check_slo_feasibility.py"],
+        outputs: ["artifacts/hardware_calibration.json", "artifacts/slo_feasibility.json", "slo_feasibility.md"],
+        note: "硬件异常 exit 3（hardware_anomaly=true）阻断 P5；marginal/infeasible 由主 Agent 转问用户；best_effort 无 SLO 模式依然强制算完 Roofline v2.0。"
+      },
+      P4_PROF: {
+        title: "P4 Prof · 瓶颈诊断与 artifacts/profile_summary.json（A3 已打通）",
+        badge: "L2 Worker-P4-Prof", badgeClass: "badge-single",
+        skill: "npu-profiling",
+        scripts: ["profile_summary.py --json <out_dir>/artifacts/profile_summary.json", "profile_compare.py"],
+        outputs: ["profiling_analysis.md", "artifacts/profile_summary.json"],
+        note: "Round 1 复用 prof/baseline/，Round 2/3 采 prof/round_<k>/；缺失 profile_summary.json 时 validate_artifacts --stage P4 给出明确 warning。"
+      },
+      S5_SCOUT: {
+        title: "阶段五 · 4× Scout Workers 并发只读深扫（边分析边 FIFO 入队）",
+        badge: "L2 · 4× 并发只读", badgeClass: "badge-scout",
+        skill: "npu-optimization-analysis + opt_queue.py",
+        scripts: ["plan_p4_scouts.py plan", "plan_experts.py（A2/A4）", "opt_queue.py enqueue", "opt_queue.py mark-scout-done"],
+        outputs: ["artifacts/p4_scouts/scout_<role>.json", "artifacts/optimization_candidates.json", "artifacts/opt_queue.json"],
+        note: "每发现 1 个无损优化点立即入队，无需互等全部专家读完代码；入队瞬间自动调用 expert_rules.json 拦截有损项；plan_experts.py 顶层剥离 layer0_warmstart[] 并自动生成 optimization_candidates.json。"
+      },
+      S6_EXEC: {
+        title: "阶段六 · 严格单并发、每项新建即毁 Executor Worker",
+        badge: "L2 · 严格单并发", badgeClass: "badge-multi",
+        skill: "npu-op-optimize",
+        scripts: ["opt_queue.py claim", "manage_worktree_lease.py", "cost_ledger.py record", "opt_queue.py complete-exec"],
+        outputs: ["experiment_reports/<id>.md", "artifacts/experiment_reports.json", "artifacts/opt_queue.json"],
+        note: "彻底消除多卡争抢与宿主机串扰；每次从冻结 Layer 0 基线建隔离 worktree 单变量实测并跑 P6 红线，complete-exec 后立刻释放槽位并销毁 Executor。"
+      },
+      S6_GATE: {
+        title: "独立硬门禁 · 一次性 Hard-Gate Verifier Worker（与阶段六异步并行）",
+        badge: "L2 · 独立 Verifier", badgeClass: "badge-gate",
+        skill: "npu-op-optimize + npu-model-tuning",
+        scripts: ["sop_state.py verify-frozen", "check_experiment_reports.py", "opt_queue.py gate-check"],
+        outputs: ["opt_queue.json[item].hard_gate"],
+        note: "绝不由 Root 主 Agent 或 L1 队列管家代跑！校验锚点、P6、精度 ≥0.999、抖动 ≤5% 与显著性；tier=screen 通过时自动向队尾追加 tier_required=full 跟进项（不消耗 revision）。"
+      },
+      S7_REV: {
+        title: "阶段七 · 原提出专家异步多并发复核与改版回流",
+        badge: "L2 · 原专家多并发", badgeClass: "badge-judge",
+        skill: "npu-optimization-analysis + opt_queue.py",
+        scripts: ["opt_queue.py review-commit --decision accept|discard|revise"],
+        outputs: ["opt_queue.json[item].review_decision"],
+        note: "hard_gate.allow_accept=false 时硬锁死禁止 accept；revise 受三重熔断约束（max_revisions=2、delta_from_prev 必填去重、全局 max_experiments 封顶）。"
+      },
+      P5B: {
+        title: "阶段八 P5b · 串行叠加 + 两级专家冲突分诊与实测胜者置换",
+        badge: "L2 Worker-P5b（每轮新建）", badgeClass: "badge-single",
+        skill: "npu-op-optimize",
+        scripts: ["manage_stack_p5b.py init/extend/record/escalate/resolve"],
+        outputs: ["artifacts/p5b_stack.json", "optimization_ledger.md", "invasive_candidates.md"],
+        note: "双源兼容 opt_queue.json 与传统 experiment_review.json；跨层 Layer 0→4、同层实测降序、禁 screen；swap/adapt 须实测净胜且保护活跃 enabler。"
+      },
+      LOOP: {
+        title: "Round 2 / 3 · 多轮瓶颈迁移自动重采（硬上限 3 轮）",
+        badge: "L0 判定 + 重采", badgeClass: "badge-multi",
+        skill: "npu-model-tuning",
+        scripts: ["sop_state.py next-round --gain-pct --current-metric-ms"],
+        outputs: ["prof/round_2/", "prof/round_3/", "agent/state.json"],
+        note: "未达 SLO（或 best_effort 仍有余量）且距 T_hw_achievable ≥10%、未连续停滞、未满 3 轮时自动回流 P4 Prof + 新 L1 队列管家。"
+      },
+      P7: {
+        title: "P7 / P7.5 · revert 感知纯净补丁 + 分级精度 + 独立 Profiling 审计",
+        badge: "L2 Worker-P7 / P7.5", badgeClass: "badge-gate",
+        skill: "npu-precision-compare + npu-profiling",
+        scripts: ["make_patches.py", "verify_stack.py", "compare_outputs.py", "check_training_invariants.py", "check_shape_generalization.py", "profile_compare.py"],
+        outputs: ["patches/", "precision_report.md", "prof/final/", "final_profiling_analysis.md", "optimization_verification.md"],
+        note: "make_patches 自动剔除已 revert commit 并拒收残留打点；P7.5 严格校验 baseline/final manifest 同口径。"
+      },
+      P8: {
+        title: "P8 → R4/R5 → finalize_deliverables.py --prune（A1 顺序已修）",
+        badge: "L2 Worker-P8 + L0 收口", badgeClass: "badge-ok",
+        skill: "npu-model-tuning",
+        scripts: ["cost_ledger.py summary", "harvest_experience.py --draft", "validate_artifacts.py --stage P8/R5", "finalize_deliverables.py --prune"],
+        outputs: ["final_report.html", "14 份阶段 MD", "prof/final/", "patches/", "agent/experience_harvest.json"],
+        note: "严禁提前 --prune！主 Agent 校验 P8 与 R5 全部通过后才运行 finalize_deliverables.py --prune 生成离线 HTML 并安全清理临时目录。"
+      }
+    };
+
+    const EXP_SUBS = [
+      { cat: "roofline_profiling", sub: "roofline-profiling.json", count: 13, role: "P1–P4(prof)", prec: "n/a", desc: "Roofline v2.0 建模、硬件校准、基线抖动、冷启动与 Profiler 诊断经验。" },
+      { cat: "env_setup", sub: "env-setup.json", count: 18, role: "仅 P0 兜底", prec: "n/a", desc: "CANN/驱动/ABI/容器依赖/CUDA API 迁移与 5 条 DrivingSDK Patcher（已从 common 迁入并脱敏）。" },
+      { cat: "optimization", sub: "optimization/common.json", count: 4, role: "common (L0)", prec: "lossless", desc: "跨专家通用方法论、分层顺序与无损守卫红线。" },
+      { cat: "optimization", sub: "optimization/cpu_host.json", count: 11, role: "cpu_host (L1)", prec: "lossless", desc: "消除 Host 同步、静态缓存、DataLoader 异步预取与调度减负。" },
+      { cat: "optimization", sub: "optimization/npu_compute.json", count: 16, role: "npu_compute (L2)", prec: "lossless/op_approx", desc: "融合算子、AICPU 消除、FP16 FRACTAL_NZ 预转、npu_prefetch 与 Cube 对齐。" },
+      { cat: "optimization", sub: "optimization/comm_parallel.json", count: 9, role: "comm_parallel (L3)", prec: "lossless/op_approx", desc: "HCCL 通信掩盖、FSDP/TP 调优与网桥 br-* 等 6 类多卡运行坑。" },
+      { cat: "optimization", sub: "optimization/memory_graph.json", count: 7, role: "memory_graph (L4)", prec: "lossless/op_approx", desc: "ACLGraph 静态图捕获、DLO allocator、碎片治理与重计算经验。" }
+    ];
+
+    const SKILLS = [
+      { name: "npu-model-tuning", cat: "orchestrator", role: "L0 薄总控 · 13 脚本", scripts: "route_task / check_task_inputs / sop_state (dispatch-pack, note) / env_check / check_cards / experience / harvest_experience / validate_artifacts / make_patches / verify_stack / cost_ledger / skill_eval / finalize_deliverables", desc: "唯一入口 R0–R5、L0 派单与硬验收、78 条经验库与 P8 离线 HTML 收口（SKILL.md 16,415 字符）。" },
+      { name: "npu-pipeline-analysis", cat: "analysis", role: "P1 静态拆解 · 3 脚本", scripts: "scan_pipeline / probe_model_info / check_pipeline_breakdown", desc: "组件级调用链拆解（file:line）+ 1-step Forward Hook 采样。" },
+      { name: "npu-baseline-benchmark", cat: "verify", role: "P2 基线 · 2 脚本", scripts: "baseline_stats / stage_timer", desc: "推理 1+3 抖动 ≤5%、训练 20 step 后 10 步、AB/BA 配对 95% CI 与 cv_pct/noise_floor_pct。" },
+      { name: "npu-profiling", cat: "analysis", role: "P4 / P7.5 诊断 · 3 脚本", scripts: "profile_summary (默认落盘 JSON) / profile_compare / npu_monitor", desc: "瓶颈分型、op_families 长尾聚合、Round k 与 final 同口径对比。" },
+      { name: "npu-optimization-analysis", cat: "analysis", role: "P3 Roofline + 阶段五/七 · 6 脚本", scripts: "calibrate_hardware / compute_slo_bounds / check_slo_feasibility / plan_p4_scouts / check_optimization_analysis / review_experiment_reports", desc: "硬件校准异常阻断、best_effort 无 SLO 支持、双轨阈值侦察与传统/队列复核规范。" },
+      { name: "npu-op-optimize", cat: "execution", role: "异步 FIFO 队列 + P5b · 6 脚本", scripts: "opt_queue / plan_experts (A2/A4) / manage_worktree_lease / manage_stack_p5b (双源兼容) / scan_fusion_ops / check_experiment_reports", desc: "入队有损拦截、阶段六单并发隔离实测、独立 gate-check、三重熔断与 P5b 两级分诊置换。" },
+      { name: "npu-precision-compare", cat: "verify", role: "P7 精度门禁 · 3 脚本", scripts: "compare_outputs / check_training_invariants / check_shape_generalization", desc: "分级精度门禁（lossless/op_approx/algorithmic）、训练不变量与多 Shape 泛化校验。" }
+    ];
+
+    // Tabs
+    document.querySelectorAll(".tab-btn").forEach(btn => {
+      btn.addEventListener("click", () => {
+        const target = btn.dataset.tab;
+        document.querySelectorAll(".tab-btn").forEach(b => b.classList.toggle("tab-active", b === btn));
+        document.querySelectorAll(".tab-panel").forEach(panel => panel.classList.toggle("hidden", panel.id !== "tab-" + target));
+      });
+    });
+
+    // Stage detail
+    function renderStage(key) {
+      const info = STAGE_INFO[key];
+      if (!info) return;
+      document.querySelectorAll(".stage-card").forEach(c => c.classList.toggle("stage-active", c.dataset.stage === key));
+      document.getElementById("stage-detail").innerHTML = `
+        <div class="flex-between-center">
+          <h3 class="title-sm">${info.title}</h3>
+          <span class="badge ${info.badgeClass}">${info.badge}</span>
+        </div>
+        <p class="text-sm-muted">${info.note}</p>
+        <div class="grid-3 text-xs pt-1">
+          <div class="inner-card"><div class="text-muted mb-1">归属 Skill</div><div class="mono">${info.skill}</div></div>
+          <div class="inner-card"><div class="text-muted mb-1">核心脚本</div><div class="mono leading-relaxed">${info.scripts.join("<br/>")}</div></div>
+          <div class="inner-card"><div class="text-muted mb-1">主要产物</div><div class="mono leading-relaxed">${info.outputs.join("<br/>")}</div></div>
+        </div>`;
+    }
+    document.querySelectorAll(".stage-card").forEach(c => c.addEventListener("click", () => renderStage(c.dataset.stage)));
+    renderStage("R0");
+
+    // Roofline preview
+    function updateRfPreview() {
+      const base = Math.max(1, parseFloat(document.getElementById("rf-base").value) || 35105);
+      const fin = Math.max(1, parseFloat(document.getElementById("rf-final").value) || 29192);
+      const thw = Math.max(1, parseFloat(document.getElementById("rf-thw").value) || 11563);
+      const maxV = Math.max(base, fin, thw);
+      const sp = base / fin;
+      const theoSp = base / thw;
+      const att = (thw / fin) * 100;
+      const maxTput = 1000 / thw;
+      document.getElementById("rf-preview").innerHTML = `
+        <div class="grid-3 text-xs">
+          <div class="sub-card"><div class="text-muted">理论最大加速</div><div class="stat-val mono">${theoSp.toFixed(2)}x</div></div>
+          <div class="sub-card"><div class="text-muted">理论最大吞吐</div><div class="stat-val mono">${maxTput.toFixed(3)}/s</div></div>
+          <div class="sub-card border-primary"><div class="text-muted">物理达成率</div><div class="stat-val mono">${att.toFixed(1)}%</div></div>
+        </div>
+        <div class="stack-xs text-xs">
+          <div><div class="flex-between-center"><span>Baseline</span><span class="mono">${base.toFixed(0)} ms (1.00x)</span></div><div class="bar-track"><div class="bar-fill bar-base" style="width:${(base/maxV*100).toFixed(1)}%"></div></div></div>
+          <div><div class="flex-between-center"><span>Final 实测</span><span class="mono">${fin.toFixed(0)} ms (${sp.toFixed(2)}x)</span></div><div class="bar-track"><div class="bar-fill bar-final" style="width:${(fin/maxV*100).toFixed(1)}%"></div></div></div>
+          <div><div class="flex-between-center"><span>T_hw 物理极限</span><span class="mono">${thw.toFixed(0)} ms (${theoSp.toFixed(2)}x)</span></div><div class="bar-track"><div class="bar-fill bar-thw" style="width:${(thw/maxV*100).toFixed(1)}%"></div></div></div>
+        </div>`;
+    }
+    ["rf-base", "rf-final", "rf-thw"].forEach(id => document.getElementById(id).addEventListener("input", updateRfPreview));
+    updateRfPreview();
+
+    // Async FIFO Queue Simulator
+    function runQueueSim() {
+      const ws = parseInt(document.getElementById("q-ws").value, 10);
+      const tier = document.getElementById("q-tier").value;
+      const gate = document.getElementById("q-gate").value;
+      const rev = parseInt(document.getElementById("q-rev").value, 10);
+      const losslessOnly = document.getElementById("q-lossless").checked;
+      const nested = document.getElementById("q-nested").checked;
+
+      const scouts = ws > 1 ? ["cpu_host", "npu_compute", "comm_parallel", "memory_graph"] : ["cpu_host", "npu_compute", "memory_graph"];
+      const gateBlocked = gate !== "pass";
+      const gateReason = gate === "prec_fail"
+        ? "precision_below_threshold (cosine < 0.999)"
+        : gate === "jitter_fail"
+          ? "jitter_exceeded (> 5%)"
+          : gate === "anchor_fail"
+            ? "frozen_anchor_modified"
+            : "全部硬门禁通过";
+      const isScreenPromote = !gateBlocked && tier === "screen";
+      const allowAccept = !gateBlocked && tier === "full";
+      const canRevise = rev < 2;
+
+      const items = [
+        { id: "OPT-001", expert: "cpu_host", title: "消除 nonzero 隐式同步", gain: "4.0%", lossy: false },
+        { id: "OPT-002", expert: "npu_compute", title: "RMSNorm + SwiGLU 融合", gain: "8.5%", lossy: false },
+        { id: "LOSSY-001", expert: "npu_compute", title: "W8A8 / RainFusion 稀疏", gain: "15.0%", lossy: true },
+        ...(ws > 1 ? [{ id: "OPT-003", expert: "comm_parallel", title: "HCCL ReduceScatter 掩盖", gain: "6.2%", lossy: false }] : []),
+        { id: "OPT-004", expert: "memory_graph", title: "ACLGraph 静态图捕获", gain: "9.1%", lossy: false }
+      ];
+      const queued = items.filter(i => !losslessOnly || !i.lossy);
+      const deferred = items.filter(i => losslessOnly && i.lossy);
+      const gateBorder = gateBlocked ? "border-error" : isScreenPromote ? "border-warning" : "border-success";
+
+      document.getElementById("q-output").innerHTML = `
+        <div class="grid-4 text-xs">
+          <div class="sub-card border-chart-3 stack-xs">
+            <div class="font-semibold">① 阶段五 · 侦察入队</div>
+            <div class="text-muted">${scouts.length} 专家并发只读</div>
+            <div class="mono text-fg">${scouts.join(" / ")}</div>
+            <div class="text-muted">入队即过 expert_rules.json</div>
+          </div>
+          <div class="sub-card border-warning stack-xs">
+            <div class="font-semibold">② 阶段六 · 单并发实测</div>
+            <div class="text-muted">模式：<code>${nested ? "L1 队列管家托管" : "降级：主控仅调 next-action"}</code></div>
+            <div class="text-fg">严格单并发 <code>claim</code>（防抢卡/串扰）</div>
+            <div class="text-muted">tier = <code>${tier}</code> · 每项新建即毁 Executor</div>
+          </div>
+          <div class="sub-card ${gateBorder} stack-xs">
+            <div class="font-semibold">③ 独立 Hard-Gate Verifier</div>
+            <div class="text-fg"><code>allow_accept = ${allowAccept}</code></div>
+            <div class="text-muted">${isScreenPromote ? "screen 通过 → 自动队尾追加 full 跟进项（不耗 revision）" : gateReason}</div>
+          </div>
+          <div class="sub-card border-chart-4 stack-xs">
+            <div class="font-semibold">④ 阶段七 · 原专家复核</div>
+            <div class="text-fg">${allowAccept ? "✅ 可 accept 进 P5b / discard / " + (canRevise ? "revise" : "<s>revise</s>") : isScreenPromote ? "⏳ 已转 promoted_to_full 等 full 实测" : "🔒 禁 accept！仅可 discard / " + (canRevise ? "revise" : "<s>revise</s>")}</div>
+            <div class="text-muted">${canRevise ? `rev=${rev} &lt; max_revisions=2（须带非空 delta_from_prev）` : "⛔ 已达 max_revisions=2（v1..v3），熔断禁再入队"}</div>
+          </div>
+        </div>
+        <div class="grid-2 text-xs">
+          <div class="sub-card stack-xs">
+            <div class="font-semibold">FIFO 优化点队列（<code>artifacts/opt_queue.json</code> · ${queued.length} 项）</div>
+            ${queued.map((it, idx) => `<div class="row-item mono"><span>#${idx + 1} ${it.id} · ${it.title}</span><span class="badge badge-single">${it.expert} · ${it.gain}</span></div>`).join("")}
+          </div>
+          <div class="sub-card stack-xs">
+            <div class="font-semibold">入队即拦截（<code>deferred_lossy_items[]</code> · ${deferred.length} 项）</div>
+            ${deferred.length ? deferred.map(d => `<div class="row-item row-error"><span><strong class="mono">${d.id}</strong> ${d.title}</span><span class="text-error">零卡时分流</span></div>`).join("") : `<div class="text-warning">⚠ --allow-lossy 已开启，需用户显式审批。</div>`}
+            <div class="text-muted mt-1">排空合闸条件：<code>scouts_active==0 &amp;&amp; queued==0 &amp;&amp; running==0 &amp;&amp; awaiting_hard_gate==0 &amp;&amp; in_review==0</code> → L0 亲手 <code>audit + verify-frozen + export-p5b</code>。</div>
+          </div>
+        </div>`;
+    }
+    ["q-ws", "q-tier", "q-gate", "q-rev", "q-lossless", "q-nested"].forEach(id => document.getElementById(id).addEventListener("change", runQueueSim));
+    runQueueSim();
+
+    // Experience Taxonomy
+    function renderExp(cat) {
+      const list = cat === "all" ? EXP_SUBS : EXP_SUBS.filter(x => x.cat === cat);
+      document.getElementById("exp-grid").innerHTML = list.map(e => `
+        <div class="sub-card stack-xs">
+          <div class="flex-between-center">
+            <code class="mono font-semibold text-fg">${e.sub}</code>
+            <span class="badge ${e.cat === "optimization" ? "badge-ok" : e.cat === "env_setup" ? "badge-multi" : "badge-single"} mono">${e.count}</span>
+          </div>
+          <div class="text-muted">${e.cat} · ${e.role} · ${e.prec}</div>
+          <div class="text-fg leading-relaxed">${e.desc}</div>
+        </div>`).join("");
+    }
+    document.querySelectorAll(".exp-filter").forEach(btn => {
+      btn.addEventListener("click", () => {
+        document.querySelectorAll(".exp-filter").forEach(b => b.classList.toggle("is-active", b === btn));
+        renderExp(btn.dataset.ecat);
+      });
+    });
+    renderExp("all");
+
+    // P8 Deliverables
+    function renderDeliverables() {
+      const prune = document.getElementById("del-prune").checked;
+      const noPatches = document.getElementById("del-no-patches").checked;
+      const kept = [
+        "final_report.html（离线自包含 HTML + Roofline v2.0 理论极限与达成率）",
+        "14 份阶段 MD 报告 + final_report.md + final_summary.json",
+        "prof/final/（与 prof/baseline/manifest.json 同口径）",
+        ...(!noPatches ? ["patches/（001-*.patch、all.patch、index.json、stack_verify.json）"] : [])
+      ];
+      const removed = [
+        ...(noPatches ? ["patches/（按 --no-keep-patches 一并清理）"] : []),
+        "agent/context_packs/、agent/handoffs/、agent/running_notes.md 等过程调度文件",
+        "artifacts/（opt_queue.json、p4_scouts、worktrees、leases、tests、backups、中间 JSON）",
+        "experiment_reports/（单点临时小报告）",
+        "prof/baseline/、prof/round_2/、prof/round_3/、backup_src/"
+      ];
+      document.getElementById("del-output").innerHTML = `
+        <div class="sub-card border-success stack-sm text-xs">
+          <div class="font-semibold">保留白名单（KEPT · ${kept.length} 类）</div>
+          <ul class="bullet-list">${kept.map(k => `<li>✅ ${k}</li>`).join("")}</ul>
+          <div class="text-muted">执行顺序：<code>validate P8</code> → <code>R5 harvest_experience + validate R5</code> → <code>finalize_deliverables.py --prune</code></div>
+        </div>
+        <div class="sub-card stack-sm text-xs">
+          <div class="font-semibold">${prune ? "执行 --prune 后自动清理" : "未启用 --prune（暂保留）"}（${removed.length} 类）</div>
+          <ul class="bullet-list text-muted">${removed.map(r => `<li>${prune ? "🗑️" : "📦"} ${r}</li>`).join("")}</ul>
+        </div>`;
+    }
+    ["del-prune", "del-no-patches"].forEach(id => document.getElementById(id).addEventListener("change", renderDeliverables));
+    renderDeliverables();
+
+    // Skills Matrix
+    function renderSkills(filter) {
+      const list = filter === "all" ? SKILLS : SKILLS.filter(s => s.cat === filter);
+      document.getElementById("skills-grid").innerHTML = list.map(s => `
+        <div class="sub-card stack-xs">
+          <div class="flex-between-center">
+            <code class="mono font-semibold text-fg">${s.name}</code>
+            <span class="badge badge-ok mono">100/100 A*</span>
+          </div>
+          <div class="text-xs font-medium text-link">${s.role}</div>
+          <div class="text-xs mono text-muted break-words">${s.scripts}</div>
+          <p class="text-xs text-muted leading-relaxed">${s.desc}</p>
+        </div>`).join("");
+    }
+    document.querySelectorAll(".skill-filter").forEach(btn => {
+      btn.addEventListener("click", () => {
+        document.querySelectorAll(".skill-filter").forEach(b => b.classList.toggle("is-active", b === btn));
+        renderSkills(btn.dataset.filter);
+      });
+    });
+    renderSkills("all");
+  </script>
+</body>
+</html>

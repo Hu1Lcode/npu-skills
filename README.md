@@ -14,6 +14,8 @@
 
 ## 架构与数据流
 
+> 可直接用浏览器离线打开 [交互式离线架构总览](./docs/npu_skills_overview.html)（零外链、自包含 CSS、支持深浅主题切换），直观查看 L0 薄总控、L1 独立队列管家、FIFO 异步四权分离与经验库分片。
+
 ```mermaid
 flowchart LR
     U["用户调用 npu-model-tuning"] --> R0["L0 主 Agent: R0-R2<br/>路由 / L1-L4 门禁 / 经验召回"]
@@ -165,6 +167,7 @@ npu-skills/
 ├── requirements-dev.txt
 ├── docs/
 │   ├── artifact-contracts.md              # 阶段产物契约、JSON Schema 与 P8 保留白名单
+│   ├── npu_skills_overview.html           # 离线自包含交互式架构总览页（零外链，支持深浅主题切换）
 │   ├── quality-baseline.md                # SkillEvaluator 历史快照与 pytest 回归基线
 │   └── task-input-contract.md             # L1–L4 统一任务输入契约（含 best_effort 模式）
 ├── tests/                                 # 23 个测试模块 / 273 项自动化测试（含零 Mock 端到端集成测试）
